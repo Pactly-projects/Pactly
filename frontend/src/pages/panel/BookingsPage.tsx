@@ -14,6 +14,7 @@ import { TryAmount } from "../../components/TryAmount";
 import { bookingProofUrl, buildReleaseMailto } from "../../lib/releaseMailto";
 import { shortenStellarId, stellarExplorerContractUrl, stellarExplorerTransactionUrl, trustlessWorkViewerUrl } from "../../lib/stellar";
 import { formatSlotDay, formatSlotTime } from "../../lib/time";
+import { shouldShowTrustlineWarning } from "../../lib/trustlineWarning";
 import { SignInPanel } from "../../components/SignInPanel";
 import { getSession, signOut, type Session } from "../../wallet";
 import type { ProviderBookingListItem } from "../../api/types";
@@ -80,7 +81,7 @@ export function BookingsPage() {
           title="Bookings"
           lede="Sign in to see your incoming bookings."
         />
-        <SignInPanel onSignedIn={setSession} />
+        <SignInPanel onSignedIn={setSession} onRateLimited={(waitMs) => setError(`Too many failed sign-in attempts. Please wait ${Math.ceil(waitMs / 1000)} second${Math.ceil(waitMs / 1000) !== 1 ? "s" : ""} before trying again.`)} />
       </div>
     );
   }
@@ -115,6 +116,7 @@ export function BookingsPage() {
   const bookings = bookingsQuery.data?.bookings ?? [];
   const active = bookings.filter((booking) => !booking.isExpiredHold);
   const expired = bookings.filter((booking) => booking.isExpiredHold);
+  const showTrustlineWarning = shouldShowTrustlineWarning(bookingsQuery.data?.trustline);
 
   return (
     <div className="page">
@@ -132,6 +134,15 @@ export function BookingsPage() {
           </>
         }
       />
+
+      {showTrustlineWarning && (
+        <div className="banner banner--alert" role="status">
+          <p>
+            Your wallet isn't ready to receive USDC yet, so clients can't lock a deposit with you. Your
+            existing bookings are still listed below.
+          </p>
+        </div>
+      )}
 
       {active.length === 0 && (
         <div className="banner" role="status">
@@ -166,6 +177,11 @@ export function BookingsPage() {
                     <td className="tabular-nums">{shortenStellarId(booking.clientWalletAddress)}</td>
                     <td className="tabular-nums">
                       <TryAmount amount={booking.deposit.amount} />
+                      {booking.anchorTransactionId && (
+                        <div style={{ overflowWrap: "anywhere", userSelect: "all" }} title="Bank transfer reference">
+                          Ref: {booking.anchorTransactionId}
+                        </div>
+                      )}
                     </td>
                     <td className="tabular-nums">
                       <TryAmount amount={booking.balance.amount} /> · {BALANCE_STATE_LABEL[booking.balanceState]}
@@ -217,9 +233,11 @@ export function BookingsPage() {
                         balance={booking.balance}
                         balanceState={booking.balanceState}
                         slotStartsAt={booking.slotStartsAt}
+                        disputeDeadline={booking.disputeDeadline}
                         cancelDeadline={booking.cancelDeadline}
                         serverTime={booking.serverTime}
                         session={session}
+                        receivingAddress={booking.receivingAddress}
                         onActionSubmitted={() => bookingsQuery.refetch()}
                         onUnauthorized={handleSignOut}
                       />
@@ -254,6 +272,7 @@ export function BookingsPage() {
                 heading="Client id"
                 subheading={shortenStellarId(booking.clientWalletAddress)}
                 slotStartsAt={booking.slotStartsAt}
+                disputeDeadline={booking.disputeDeadline}
                 deposit={booking.deposit}
                 balance={booking.balance}
                 escrowState={booking.escrowState}
@@ -264,6 +283,7 @@ export function BookingsPage() {
                 serverTime={booking.serverTime}
                 contractId={booking.contractId}
                 balancePaymentTxHash={booking.balancePaymentTxHash}
+                anchorTransactionId={booking.anchorTransactionId}
                 session={session}
                 onActionSubmitted={() => bookingsQuery.refetch()}
                 onUnauthorized={handleSignOut}
@@ -289,6 +309,7 @@ export function BookingsPage() {
                 heading="Client id"
                 subheading={shortenStellarId(booking.clientWalletAddress)}
                 slotStartsAt={booking.slotStartsAt}
+                disputeDeadline={booking.disputeDeadline}
                 deposit={booking.deposit}
                 balance={booking.balance}
                 escrowState={booking.escrowState}
@@ -299,6 +320,7 @@ export function BookingsPage() {
                 serverTime={booking.serverTime}
                 contractId={booking.contractId}
                 balancePaymentTxHash={booking.balancePaymentTxHash}
+                anchorTransactionId={booking.anchorTransactionId}
                 session={session}
                 onActionSubmitted={() => bookingsQuery.refetch()}
                 onUnauthorized={handleSignOut}
