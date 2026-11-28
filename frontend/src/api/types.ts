@@ -14,10 +14,32 @@ export interface Category {
   slug: string;
 }
 
+export interface CloseProviderDateResponse {
+  date: string;
+  endDate: string;
+  dayCount: number;
+  /** UTC epoch seconds of the local day's start/end. */
+  rangeStart: number;
+  rangeEnd: number;
+  releasedHoldCount: number;
+  releasedBookingIds: string[];
+  closedSlotCount: number;
+  /** Funded bookings left alone -- the shop resolves these from Bookings. */
+  needsResolution: Array<{ bookingId: string; slotStartsAt: number }>;
+}
+
 /** `GET /categories`'s Story 3.2 shape -- every category plus
  * `providerCount` (approved providers only). */
 export interface CategoryWithProviderCount extends Category {
   providerCount: number;
+}
+
+/** Issue #65: a break cut out of one weekday's hours, named in the shop's
+ * own wall clock. `weekday` is 0 (Sunday) through 6 (Saturday). */
+export interface ProviderBreak {
+  weekday: number;
+  startMinute: number;
+  endMinute: number;
 }
 
 export interface ProviderProfile {
@@ -36,11 +58,25 @@ export interface ProviderProfile {
   deposit: Money;
   depositRateBps: number;
   cancellationWindowHours: number;
+  maxBookingDaysAhead: number | null;
   bufferMinutes: number;
   verifiedSessionCount: number;
+  /** Issue #2: shown beside the verified-session line; zero is shown. */
+  providerCancellationCount: number;
   isApproved: boolean;
+  /** Issue #62: the shop has paused new bookings. `slots` is empty while
+   * this is `true`; existing bookings are unaffected. */
+  bookingsPaused: boolean;
+  /** Issues #64/#65: the shop's IANA timezone for slot labels and breaks. */
+  timezone: string;
+  /** Issue #140: true when shop has been suspended by an administrator. */
+  isSuspended?: boolean;
+  /** Issue #140: admin's reason for the suspension, if suspended. */
+  suspensionReason?: string | null;
   /** UTC epoch seconds, ascending. */
   slots: number[];
+  /** Issue #65: present on the owner's own profile only. */
+  breaks?: ProviderBreak[];
 }
 
 export interface CategoriesResponse {
@@ -60,17 +96,34 @@ export interface ProviderCard {
   location: string;
   sessionFormat: string;
   sessionLengthMinutes: number;
+  serviceCount: number;
   price: Money;
   deposit: Money;
   cancellationWindowHours: number;
   verifiedSessionCount: number;
   providerCancellationCount: number;
+  /** Issue #62: discovery shows the shop as not taking bookings while this
+   * is `true` (and `earliestSlots` is empty). */
+  bookingsPaused: boolean;
+  /** Issue #64: the shop's IANA timezone for its slot labels. */
+  timezone: string;
   /** UTC epoch seconds, ascending, at most three. */
   earliestSlots: number[];
+  timeZone?: string;
+  publicHours?: Array<{ weekday: string; hours: string }>;
+}
+
+/** Issue #30: what an empty text search offers -- the nearest category
+ * that has approved shops and up to three of them. Absent when no approved
+ * shop exists at all (the empty state then stays empty). */
+export interface EmptySearchSuggestions {
+  category: Category;
+  providers: ProviderCard[];
 }
 
 export interface ProvidersResponse {
   providers: ProviderCard[];
+  suggestions?: EmptySearchSuggestions;
 }
 
 /** `GET /providers/suggest?q=`'s Story 3.3 shape -- mirrors
@@ -102,6 +155,8 @@ export interface DiscoverFiltersParams {
   maxPrice?: string;
   maxDepositBps?: number;
   when?: DiscoverAvailability;
+  /** Issue #138: sort order, e.g. "soonest" / "next-slot" vs "default" */
+  sort?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -168,21 +223,51 @@ export interface BookingView {
   lifecycle: { contractId?: string; action?: EscrowLifecycleAction; outcome?: "refund-client" | "pay-provider" };
   pendingAction: PendingActionKind;
   holdExpiresAt: number | null;
+  /** `"shop-closed-date"` only when the shop closed this date and released
+   * this unpaid hold early -- no deposit was taken. */
+  holdReleasedReason: "shop-closed-date" | null;
   contractId: string | null;
+  /** Issue #5: `true` once the deploy behind `contractId` is confirmed on
+   * chain -- the booking then has a real escrow that simply has no deposit
+   * in it yet, which is a different fact from "created" and a different
+   * button from "Lock with Pactly". */
+  deploySubmitted: boolean;
+  /** Issue #7: every contract id a deploy ever returned for this booking,
+   * oldest first, with the one the booking currently settles against marked
+   * active. Empty for a booking that has never deployed. */
+  contractHistory: { contractId: string; active: boolean }[];
   deposit: Money;
   balance: Money;
   price: Money;
   slotStartsAt: number | null;
+  disputeDeadline: number | null;
   cancelDeadline: number;
   /** UTC epoch seconds -- server clock at response time. Resynced on every
    * refetch so the free-cancellation countdown stays aligned with the
    * clock that will accept or refuse a cancel. */
   serverTime: number;
+  /** UTC epoch seconds when the chain state was last reconciled successfully,
+   * or `null` if it has never been checked successfully. */
+  lastReconciledAt: number | null;
   provider: BookingProviderSummary;
   /** Story 3.7: the on-chain transaction hash once the balance was paid
    * through Pactly (`null` for unpaid or paid-in-cash) -- drives the
    * balance row's own Stellar Expert link. */
   balancePaymentTxHash: string | null;
+  /** The anchor's transaction id for the local-currency deposit, `null`
+   * when none was started. Client and shop only. */
+  anchorTransactionId: string | null;
+  /** Story 3.8: the client's private note on this booking (visible to the
+   * shop and the client on the booking detail page, never on the public
+   * profile or discovery). */
+  note: string | null;
+  /** Issue #77: the shop's late note on this booking (up to 140 chars).
+   * Visible to the booking's client and provider, never on the public
+   * profile or discovery. */
+  lateNote: string | null;
+  /** Issue #158: the address stored for this booking's shop -- the escrow's
+   * receiver, shown (and copyable) for both sides. */
+  receivingAddress: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +289,7 @@ export interface BookingListItemBase {
   id: string;
   /** UTC epoch seconds -- `null` only for a pre-3.4 booking with no slot. */
   slotStartsAt: number | null;
+  disputeDeadline: number | null;
   deposit: Money;
   balance: Money;
   price: Money;
@@ -214,6 +300,9 @@ export interface BookingListItemBase {
   /** Story 3.7: the on-chain transaction hash once the balance was paid
    * through Pactly (`null` for unpaid or paid-in-cash). */
   balancePaymentTxHash: string | null;
+  /** The anchor's transaction id for the local-currency deposit, `null`
+   * when none was started. Client and shop only. */
+  anchorTransactionId: string | null;
   /** UTC epoch seconds. */
   cancelDeadline: number;
   /** UTC epoch seconds -- server clock at response time. */
@@ -221,10 +310,18 @@ export interface BookingListItemBase {
   contractId: string | null;
   /** UTC epoch seconds. */
   holdExpiresAt: number | null;
+  /** UTC epoch seconds when the shop declined this hold, `null` otherwise. */
+  declinedAt: number | null;
   /** The AD-13 hold's own window has passed with no chain evidence at all --
    * shown under a separate, collapsed "Expired holds" group, never mixed
    * into the main list (the spec's own "Always" rule). */
   isExpiredHold: boolean;
+  /** UTC epoch seconds -- when the provider marked the client as arrived,
+   * `null` until marked. */
+  arrivedAt: number | null;
+  /** Issue #158: the address stored for this booking's shop (the escrow's
+   * receiver), `null` only when the shop's profile is gone. */
+  receivingAddress: string | null;
 }
 
 export interface ClientBookingListItem extends BookingListItemBase {
@@ -243,8 +340,34 @@ export interface MyBookingsResponse {
   bookings: ClientBookingListItem[];
 }
 
+/** The provider dashboard's own wallet readiness: `null` when the read
+ * could not be answered, in which case no warning is shown. */
+export interface ProviderTrustlineStatus {
+  hasTrustline: boolean | null;
+}
+
 export interface ProviderBookingsResponse {
   bookings: ProviderBookingListItem[];
+  trustline: ProviderTrustlineStatus;
+}
+
+// ---------------------------------------------------------------------------
+// Issue #31: the in-app event list (lock, release, dispute, resolve).
+// ---------------------------------------------------------------------------
+
+export type EscrowEventType = "lock" | "release" | "dispute" | "resolve";
+
+export interface EscrowEvent {
+  id: string;
+  bookingId: string;
+  walletAddress: string;
+  type: EscrowEventType;
+  /** UTC epoch seconds. */
+  createdAt: number;
+}
+
+export interface MyEventsResponse {
+  events: EscrowEvent[];
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +408,10 @@ export type DisputeOpenerRole = "client" | "provider";
 export interface OpenDisputeResponse extends ActionResponse {
   reason: DisputeReason;
   suggestedOutcome?: DisputeOutcome;
+  /** Issue #22: the note the opener attached (free text, may be empty). */
+  note?: string;
+  /** Issue #22: the SHA-256 hex evidence hash the opener attached (or undefined). */
+  evidenceHash?: string;
 }
 
 /** `POST /admin/bookings/:id/resolve`'s response. */
@@ -308,6 +435,12 @@ export interface AdminDisputeListItem {
   clientWalletAddress: string;
   /** UTC epoch seconds -- `null` only for a pre-3.4 booking with no slot. */
   slotStartsAt: number | null;
+  /** Free-text note the opener attached (may be empty, max 500 chars,
+   * leading/trailing spaces trimmed before count). */
+  note?: string;
+  /** SHA-256 hex evidence hash the opener attached (64 lowercase hex chars,
+   * displayed as plain text, not a clickable link). */
+  evidenceHash?: string;
   /** Story 3.6 (review round): `"resolve"` while an admin's resolve is
    * already awaiting chain confirmation for this booking -- the admin UI
    * hides/disables the row rather than let a second resolve be built. */
@@ -352,6 +485,7 @@ export interface QuoteResponse {
   fiat: {
     amount: string;
     currency: string;
+    decimals: number;
   };
   /** UTC epoch seconds. */
   quotedAt: number;
@@ -368,7 +502,8 @@ export interface QuoteResponse {
  * booking, never used to compute a deposit server-side (AD-7). */
 export interface RateResponse {
   rate: string;
-  currency: "TRY";
+  currency: string;
+  decimals: number;
   /** UTC epoch seconds. */
   quotedAt: number;
 }
@@ -405,6 +540,52 @@ export type OpenLocalDepositResponse = { needsTrustline: true; unsignedXdr: stri
 export interface AnchorChallengeResponse {
   authenticated: boolean;
   unsignedXdr?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Issue #1 (Story 2.3): provider cash-out. Mirrors
+// `backend/src/services/cashOut.ts`'s view shapes.
+// ---------------------------------------------------------------------------
+
+export interface CashOutLimits {
+  min?: string;
+  max?: string;
+  currency?: string;
+}
+
+export interface CashOutBalance {
+  /** Integer string, USDC smallest units; `"0"` without a trustline. */
+  balance: string;
+  asset: string;
+  /** Whether the wallet can hold the anchor's USDC at all. */
+  hasTrustline: boolean;
+  limits?: CashOutLimits;
+}
+
+export type CashOutStatus = "awaiting_signature" | "waiting" | "sent" | "paid_out" | "failed";
+
+export interface CashOutView {
+  id: string;
+  status: CashOutStatus;
+  statusLabel: string;
+  amount: Money;
+  fiat: { amount: string; currency: string };
+  anchorTransactionId: string;
+  moreInfoUrl?: string;
+  /** UTC epoch seconds. */
+  createdAt: number;
+  sentAt?: number;
+  reason?: string;
+  stale?: boolean;
+}
+
+export interface CashOutsResponse {
+  cashOuts: CashOutView[];
+}
+
+export interface StartCashOutResponse {
+  cashOutId: string;
+  unsignedXdr: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -474,6 +655,45 @@ export interface AdminApplicationsResponse {
 export type ProviderApplicationOutcome = "approve" | "reject";
 
 // ---------------------------------------------------------------------------
+// Saved shops: a client's personal list of shops they want to book again.
+// ---------------------------------------------------------------------------
+
+export interface SaveShopResponse {
+  savedShopId: string;
+}
+
+export interface UnsaveShopResponse {
+  unsaved: boolean;
+}
+
+export interface IsShopSavedResponse {
+  isSaved: boolean;
+}
+
+export interface SavedShop {
+  id: string;
+  provider: {
+    id: string;
+    displayName: string;
+    title: string;
+    location: string;
+    categoryId: string;
+    sessionFormat: string;
+    sessionLengthMinutes: number;
+    priceAmount: string;
+    depositRateBps: number;
+    cancellationWindowHours: number;
+    isApproved: boolean;
+    verifiedSessionCount: number;
+  };
+  savedAt: number;
+}
+
+export interface SavedShopsResponse {
+  shops: SavedShop[];
+}
+
+// ---------------------------------------------------------------------------
 // Shop reports: clients can report a shop to admins.
 // ---------------------------------------------------------------------------
 
@@ -496,4 +716,27 @@ export interface ShopReport {
 
 export interface ShopReportsListResponse {
   reports: ShopReport[];
+}
+
+// ---------------------------------------------------------------------------
+// Public booking proof (shareable, no sign-in)
+// ---------------------------------------------------------------------------
+
+export interface ProofShop {
+  displayName: string;
+  title: string;
+  location: string;
+}
+
+export interface ProofResponse {
+  id: string;
+  status: "locked" | "released" | "cancelled";
+  shop: ProofShop;
+  slotStartsAt: number | null;
+  deposit: Money;
+  contractId: string;
+  /** Issue #157: the transaction that moved the deposit, once the escrow
+   * has been released. `null` before release, and when a release happened
+   * without a stored hash (never the anchor cash-out id). */
+  releaseTxHash: string | null;
 }

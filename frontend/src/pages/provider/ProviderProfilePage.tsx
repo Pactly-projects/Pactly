@@ -1,7 +1,14 @@
 import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 
-import { submitShopReport, usePublicProviderProfile } from "../../api/hooks";
+import {
+  joinWaitlist,
+  saveShop,
+  submitShopReport,
+  unsaveShop,
+  useIsShopSaved,
+  usePublicProviderProfile,
+} from "../../api/hooks";
 import { ApiError } from "../../api/client";
 import { DepositPill } from "../../components/DepositPill";
 import { ProviderHeader } from "../../components/ProviderHeader";
@@ -9,7 +16,7 @@ import { SlotChip } from "../../components/SlotChip";
 import { TryAmount } from "../../components/TryAmount";
 import { providerPhotoSrc } from "../../lib/providerPhotos";
 import { formatSessionFormat } from "../../lib/sessionFormat";
-import { groupSlotsByDay } from "../../lib/time";
+import { formatSlotDay, groupSlotsByDay } from "../../lib/time";
 import { getSession, type Session } from "../../wallet";
 
 /** `/providers/:id` -- a public profile, no sign-in required
@@ -19,13 +26,24 @@ import { getSession, type Session } from "../../wallet";
 export function ProviderProfilePage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { data: profile, isLoading, error } = usePublicProviderProfile(id);
-  
   const [session] = useState<Session | undefined>(() => getSession());
+  const { data: savedData, refetch: refetchSaved } = useIsShopSaved(id, session);
+  const [savingState, setSavingState] = useState<"idle" | "saving" | "unsaving">("idle");
+  const [saveNotice, setSaveNotice] = useState<string | undefined>();
+
+  const isSaved = savedData?.isSaved ?? false;
+
   const [showReportDialog, setShowReportDialog] = useState(false);
   const [reportReason, setReportReason] = useState("");
   const [reportSubmitting, setReportSubmitting] = useState(false);
   const [reportNotice, setReportNotice] = useState<{ text: string; isError: boolean } | undefined>();
+
+  // Waitlist state
+  const [showWaitlistDialog, setShowWaitlistDialog] = useState(false);
+  const [waitlistDate, setWaitlistDate] = useState<string | undefined>();
+  const [waitlistNote, setWaitlistNote] = useState("");
+  const [waitlistSubmitting, setWaitlistSubmitting] = useState(false);
+  const [waitlistNotice, setWaitlistNotice] = useState<{ text: string; isError: boolean } | undefined>();
 
   // `?slot=<epochSeconds>` pre-selects that slot when it matches an open
   // one; any other value (unknown, stale, malformed) is silently ignored
@@ -43,6 +61,37 @@ export function ProviderProfilePage() {
     const next = new URLSearchParams(searchParams);
     next.set("slot", String(startsAt));
     setSearchParams(next, { replace: true });
+  }
+
+  async function handleSaveToggle(): Promise<void> {
+    if (!session || !id) return;
+
+    setSavingState(isSaved ? "unsaving" : "saving");
+    setSaveNotice(undefined);
+
+    try {
+      if (isSaved) {
+        await unsaveShop(id, session.token);
+        setSaveNotice("Removed from saved shops");
+      } else {
+        await saveShop(id, session.token);
+        setSaveNotice("Saved!");
+      }
+      await refetchSaved();
+      setTimeout(() => setSaveNotice(undefined), 2000);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === "SHOP_NOT_APPROVED") {
+          setSaveNotice("This shop is not taking bookings");
+        } else {
+          setSaveNotice("Something went wrong");
+        }
+      } else {
+        setSaveNotice("Connection dropped. Try again.");
+      }
+    } finally {
+      setSavingState("idle");
+    }
   }
 
   async function handleReportSubmit(): Promise<void> {
@@ -78,6 +127,48 @@ export function ProviderProfilePage() {
     }
   }
 
+  async function handleWaitlistSubmit(): Promise<void> {
+    if (!session || !id || !waitlistDate) return;
+    
+    setWaitlistSubmitting(true);
+    setWaitlistNotice(undefined);
+    
+    try {
+      await joinWaitlist(id, waitlistDate, waitlistNote.trim() || undefined, session);
+      setWaitlistNotice({ text: "You've been added to the waitlist. The shop will see your request.", isError: false });
+      setWaitlistNote("");
+      setTimeout(() => {
+        setShowWaitlistDialog(false);
+        setWaitlistNotice(undefined);
+      }, 2000);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === "ALREADY_WAITLISTED") {
+          setWaitlistNotice({ text: "You're already on the waitlist for this date.", isError: true });
+        } else if (err.code === "SLOTS_AVAILABLE") {
+          setWaitlistNotice({ text: "This date now has open slots. Please book one instead.", isError: true });
+        } else if (err.code === "INVALID_DATE") {
+          setWaitlistNotice({ text: "Invalid date format.", isError: true });
+        } else if (err.code === "INVALID_NOTE") {
+          setWaitlistNotice({ text: "Note must be 300 characters or less.", isError: true });
+        } else if (err.code === "PROVIDER_NOT_FOUND") {
+          setWaitlistNotice({ text: "This shop is no longer available.", isError: true });
+        } else {
+          setWaitlistNotice({ text: "Something went wrong. Try again.", isError: true });
+        }
+      } else {
+        setWaitlistNotice({ text: "Connection dropped. Try again.", isError: true });
+      }
+    } finally {
+      setWaitlistSubmitting(false);
+    }
+  }
+
+  function openWaitlistDialog(date: string): void {
+    setWaitlistDate(date);
+    setShowWaitlistDialog(true);
+  }
+
   if (isLoading) {
     return (
       <div className="page">
@@ -106,7 +197,9 @@ export function ProviderProfilePage() {
 
   const dayGroups = groupSlotsByDay(profile.slots);
   
+  const canSave = session && profile.isApproved;
   const canReport = session && profile.isApproved;
+  const canWaitlist = session && profile.isApproved && !profile.bookingsPaused;
 
   return (
     <div className="page">
@@ -117,8 +210,32 @@ export function ProviderProfilePage() {
         categoryName={profile.category.name}
         isApproved={profile.isApproved}
         verifiedSessionCount={profile.verifiedSessionCount}
+        providerCancellationCount={profile.providerCancellationCount}
         photoSrc={providerPhotoSrc(profile.id)}
       />
+
+      {profile.bookingsPaused && (
+        <div className="banner banner--notice" style={{ marginTop: "var(--space-4)" }}>
+          <p>This shop has paused new bookings.</p>
+        </div>
+      )}
+
+      {canSave && (
+        <div style={{ marginTop: "var(--space-4)", display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
+          <button
+            type="button"
+            className="button-secondary"
+            onClick={handleSaveToggle}
+            disabled={savingState !== "idle"}
+            style={{ fontSize: "var(--text-14)" }}
+          >
+            {savingState === "saving" && "Saving..."}
+            {savingState === "unsaving" && "Removing..."}
+            {savingState === "idle" && (isSaved ? "★ Saved" : "☆ Save shop")}
+          </button>
+          {saveNotice && <span style={{ fontSize: "var(--text-14)", color: "var(--color-text-secondary)" }}>{saveNotice}</span>}
+        </div>
+      )}
 
       {canReport && (
         <div style={{ marginTop: "var(--space-4)" }}>
@@ -151,28 +268,50 @@ export function ProviderProfilePage() {
         </div>
 
         <div style={{ marginTop: "var(--space-4)" }}>
-          <DepositPill amount={profile.deposit.amount} cancellationWindowHours={profile.cancellationWindowHours} />
+          <DepositPill
+            amount={profile.deposit.amount}
+            depositRateBps={profile.depositRateBps}
+            cancellationWindowHours={profile.cancellationWindowHours}
+          />
         </div>
 
-        <div style={{ marginTop: "var(--space-6)" }}>
-          <h2 style={{ fontSize: "var(--text-18)" }}>Upcoming slots</h2>
-          {dayGroups.length === 0 ? (
-            <p className="banner">No open slots in the next 30 days. Check back soon.</p>
-          ) : (
-            dayGroups.map((group) => (
-              <div className="slot-day" key={group.dayLabel}>
-                <div className="slot-day__label">{group.dayLabel}</div>
-                <div className="slot-day__chips">
-                  {group.slots.map((startsAt) => (
-                    <SlotChip key={startsAt} startsAt={startsAt} selected={startsAt === selectedSlot} onSelect={selectSlot} />
-                  ))}
+        {!profile.bookingsPaused && (
+          <div style={{ marginTop: "var(--space-6)" }}>
+            <h2 style={{ fontSize: "var(--text-18)" }}>Upcoming slots · {profile.timezone}</h2>
+            {dayGroups.length === 0 ? (
+              <p className="banner">No open slots in the next 30 days. Check back soon.</p>
+            ) : (
+              dayGroups.map((group) => (
+                <div className="slot-day" key={group.dayLabel}>
+                  <div className="slot-day__label">{group.dayLabel}</div>
+                  <div className="slot-day__chips">
+                    {group.slots.map((startsAt) => (
+                      <SlotChip
+                        key={startsAt}
+                        startsAt={startsAt}
+                        selected={startsAt === selectedSlot}
+                        onSelect={selectSlot}
+                        timeZone={profile.timezone}
+                      />
+                    ))}
+                    {group.slots.length === 0 && canWaitlist && (
+                      <button
+                        type="button"
+                        className="button-secondary"
+                        style={{ fontSize: "var(--text-14)" }}
+                        onClick={() => openWaitlistDialog(group.dateISO)}
+                      >
+                        Join waitlist
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))
-          )}
-        </div>
+              ))
+            )}
+          </div>
+        )}
 
-        {selectedSlot !== undefined && (
+        {!profile.bookingsPaused && selectedSlot !== undefined && (
           <div style={{ marginTop: "var(--space-6)" }}>
             <Link to={`/book/${profile.id}?slot=${selectedSlot}`} className="button-primary" style={{ textDecoration: "none" }}>
               Continue
@@ -234,6 +373,67 @@ export function ProviderProfilePage() {
                   setReportNotice(undefined);
                 }}
                 disabled={reportSubmitting}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showWaitlistDialog && waitlistDate && (
+        <div className="modal-overlay" onClick={() => setShowWaitlistDialog(false)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ marginBottom: "var(--space-4)" }}>Join waitlist for {waitlistDate}</h2>
+            <p style={{ marginBottom: "var(--space-4)", color: "var(--color-text-secondary)" }}>
+              This date has no open slots. Add yourself to the waitlist and the shop will see your request.
+            </p>
+            
+            {waitlistNotice && (
+              <div className={waitlistNotice.isError ? "banner banner--alert" : "banner"} style={{ marginBottom: "var(--space-4)" }}>
+                <p>{waitlistNotice.text}</p>
+              </div>
+            )}
+            
+            <textarea
+              value={waitlistNote}
+              onChange={(e) => setWaitlistNote(e.target.value)}
+              placeholder="Optional note for the shop (max 300 characters)"
+              maxLength={300}
+              rows={4}
+              style={{
+                width: "100%",
+                padding: "var(--space-3)",
+                fontSize: "var(--text-16)",
+                fontFamily: "inherit",
+                border: "1px solid var(--color-border)",
+                borderRadius: "var(--radius-2)",
+                marginBottom: "var(--space-2)",
+              }}
+              disabled={waitlistSubmitting}
+            />
+            
+            <p style={{ fontSize: "var(--text-14)", color: "var(--color-text-secondary)", marginBottom: "var(--space-4)" }}>
+              {waitlistNote.length}/300 characters
+            </p>
+            
+            <div style={{ display: "flex", gap: "var(--space-3)" }}>
+              <button
+                type="button"
+                className="button-primary"
+                onClick={handleWaitlistSubmit}
+                disabled={waitlistSubmitting}
+              >
+                {waitlistSubmitting ? "Adding…" : "Join waitlist"}
+              </button>
+              <button
+                type="button"
+                className="button-secondary"
+                onClick={() => {
+                  setShowWaitlistDialog(false);
+                  setWaitlistNotice(undefined);
+                }}
+                disabled={waitlistSubmitting}
               >
                 Cancel
               </button>

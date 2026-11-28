@@ -9,10 +9,21 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { openDatabase, closeDatabase, type OpenDatabaseResult } from "../src/db/client.js";
-import { categories, type BalanceState } from "../src/db/schema.js";
+import { availabilitySlots, categories, type BalanceState } from "../src/db/schema.js";
 import { insertProviderProfile } from "../src/db/providerProfiles.js";
 import { insertBooking } from "../src/db/bookings.js";
 import type { ChainEvent, EventName } from "../src/chain/events.js";
+import type { UsdcTrustlineDeps } from "../src/anchor/trustline.js";
+import type { UsdcAsset } from "../src/anchor/usdc.js";
+
+/** Issue #4: a stand-in for the anchor's own USDC, same shape
+ * `app-booking-balance.test.ts`'s `FAKE_USDC` uses -- the issuer is a real
+ * account id so an issuer comparison has something to compare. */
+export const FAKE_USDC: UsdcAsset = {
+  code: "USDC",
+  issuer: "GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H",
+  contractId: "CUSDCFAKE00000000000000000000000000000000000000000",
+};
 
 /** A real, migrated, throwaway SQLite database -- `openDatabase(":memory:")`
  * per the story's own test convention. */
@@ -54,6 +65,8 @@ export interface SeedProviderProfileOptions {
   priceAmount?: string;
   depositRateBps?: number;
   cancellationWindowHours?: number;
+  minimumNoticeMinutes?: number;
+  bufferMinutes?: number;
   /** Defaults to `false`, matching the real default -- a profile this
    * story creates is unapproved until Story 4.1/4.2 decides otherwise
    * (PRD Story 4.1 AC4: an unapproved profile must never appear in a
@@ -80,6 +93,8 @@ export async function seedProviderProfile(
     priceAmount: options.priceAmount ?? "10000000",
     depositRateBps: options.depositRateBps ?? 2000,
     cancellationWindowHours: options.cancellationWindowHours ?? 24,
+    minimumNoticeMinutes: options.minimumNoticeMinutes ?? 0,
+    bufferMinutes: options.bufferMinutes ?? 0,
     isApproved: options.isApproved ?? false,
     createdAt: Date.now(),
   });
@@ -102,6 +117,7 @@ export interface SeedBookingOptions {
   balanceAmount?: string;
   balanceState?: BalanceState;
   cancelDeadline?: number;
+  slotStartsAt?: number;
 }
 
 /** 32 lowercase hex characters -- the same shape `chain/client.ts`'s
@@ -117,6 +133,16 @@ export function randomBookingId(): string {
 export async function seedBooking(result: OpenDatabaseResult, options: SeedBookingOptions = {}): Promise<string> {
   const bookingId = options.bookingId ?? randomBookingId();
   const providerProfileId = options.providerProfileId ?? (await seedProviderProfile(result));
+  const slotId = options.slotStartsAt === undefined ? undefined : randomUUID();
+  if (slotId && options.slotStartsAt !== undefined) {
+    await result.db.insert(availabilitySlots).values({
+      id: slotId,
+      providerProfileId,
+      startsAt: options.slotStartsAt,
+      withdrawnAt: null,
+      createdAt: Date.now(),
+    });
+  }
   await insertBooking(result.db, {
     id: bookingId,
     providerProfileId,
@@ -125,11 +151,37 @@ export async function seedBooking(result: OpenDatabaseResult, options: SeedBooki
     depositAmount: options.depositAmount ?? "1000000",
     balanceAmount: options.balanceAmount,
     cancelDeadline: options.cancelDeadline ?? Math.floor(Date.now() / 1000) + 3600,
+    ...(slotId ? { slotId } : {}),
     balanceState: options.balanceState,
     createdAt: Date.now(),
   });
   return bookingId;
 }
+
+/** Issue #4: the wallet-readiness answers the new trustline gate needs,
+ * injected exactly the way `FAKE_USDC_DEPS` injects USDC discovery in
+ * `app-booking-balance.test.ts` -- so a test that was already exercising
+ * the deploy (or the approval) still reaches it, and a test that is
+ * specifically about readiness passes the other one. Neither ever opens a
+ * socket. */
+export const USDC_READY_WALLET_DEPS: UsdcTrustlineDeps = {
+  resolveUsdcAsset: async () => FAKE_USDC,
+  hasTrustline: async () => true,
+};
+
+export const USDC_MISSING_WALLET_DEPS: UsdcTrustlineDeps = {
+  resolveUsdcAsset: async () => FAKE_USDC,
+  hasTrustline: async () => false,
+};
+
+/** Issue #4 edge case: "a missing Horizon answer is a retryable error, not
+ * an approval" -- the same upstream failure every other network seam in
+ * this backend is tested with. */
+export const USDC_CHECK_UNAVAILABLE_WALLET_DEPS: UsdcTrustlineDeps = {
+  resolveUsdcAsset: async () => {
+    throw new Error("Could not reach tr-mock-anchor.fly.dev");
+  },
+};
 
 export function fakeChainEvent(event: {
   bookingId: string;

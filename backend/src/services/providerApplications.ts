@@ -16,21 +16,24 @@ import { randomUUID } from "node:crypto";
 
 import { getCategoryById, type CategoryRow } from "../db/categories.js";
 import type { Db } from "../db/client.js";
+import { insertAdminDecisionAuditSync } from "../db/adminDecisionAudit.js";
 import {
-  decideProviderApplication,
+  decideProviderApplicationSync,
   getLatestProviderApplicationByWallet,
   getProviderApplicationById,
   insertProviderApplication,
   listPendingProviderApplications,
+  updatePendingProviderApplication,
   type ProviderApplicationRow,
 } from "../db/providerApplications.js";
 import {
   getProviderProfileByWallet,
   insertProviderProfile,
-  setProviderProfileApproved,
+  setProviderProfileApprovedSync,
   updateProviderProfileFromApplication,
 } from "../db/providerProfiles.js";
 import type { ProviderApplicationState } from "../db/schema.js";
+import { requireUsdcTrustline, type UsdcTrustlineDeps } from "../anchor/trustline.js";
 import { computeDepositAmount, validateProviderRules } from "./profile.js";
 
 const ASSET = "USDC";
@@ -299,6 +302,79 @@ export async function applyAsProvider(db: Db, walletAddress: string, input: Prov
   return buildView(db, row, await categoryForRow(db, row));
 }
 
+/** `PUT /me/provider/application`: corrects the caller's own newest
+ * application while it is still pending. The target is always the wallet's
+ * newest application -- never an id from the request -- so another wallet's
+ * application is unreachable. Validation runs before any write, so an
+ * invalid edit changes nothing (neither the application nor its unapproved
+ * profile). The profile is updated too because it is what goes live on
+ * approval, and it stays unapproved: editing is not an approval. */
+export async function updateOwnProviderApplication(
+  db: Db,
+  walletAddress: string,
+  input: ProviderApplicationInput,
+): Promise<ProviderApplicationView> {
+  const latest = await getLatestProviderApplicationByWallet(db, walletAddress);
+  if (!latest) {
+    throw new NoProviderApplicationError();
+  }
+  if (latest.state !== "pending") {
+    throw new ProviderApplicationDecidedError();
+  }
+
+  const details = validateProviderApplication(input);
+  if (Object.keys(details).length === 0) {
+    const category = await getCategoryById(db, input.categoryId);
+    if (!category) {
+      details.categoryId = "Pick a category.";
+    }
+  }
+  if (Object.keys(details).length > 0) {
+    throw new InvalidProviderApplicationError(details);
+  }
+
+  const profile = await getProviderProfileByWallet(db, walletAddress);
+  if (!profile) {
+    // Unreachable in practice: applying creates the profile at the same
+    // time. Guarded rather than assumed, like the other reads in this file.
+    throw new NoProviderApplicationError();
+  }
+
+  const profileValues = {
+    categoryId: input.categoryId,
+    displayName: cleanText(input.name),
+    title: cleanText(input.title),
+    location: cleanText(input.location),
+    bio: cleanText(input.serviceDescription),
+    sessionFormat: input.sessionFormat,
+    sessionLengthMinutes: input.sessionLengthMinutes,
+    priceAmount: input.priceAmount,
+    depositRateBps: input.depositRateBps,
+    cancellationWindowHours: input.cancellationWindowHours,
+  };
+  const updated = await updatePendingProviderApplication(db, latest.id, {
+    name: profileValues.displayName,
+    title: profileValues.title,
+    categoryId: input.categoryId,
+    serviceDescription: profileValues.bio,
+    sessionFormat: input.sessionFormat,
+    sessionLengthMinutes: input.sessionLengthMinutes,
+    sessionPriceAmount: input.priceAmount,
+    depositRateBps: input.depositRateBps,
+    cancellationWindowHours: input.cancellationWindowHours,
+  });
+  if (!updated) {
+    // An admin decided the application between the read above and this
+    // write -- refuse the edit rather than touch a decided application or
+    // its live profile.
+    throw new ProviderApplicationDecidedError();
+  }
+  await updateProviderProfileFromApplication(db, profile.id, profileValues);
+
+  const row = (await getProviderApplicationById(db, latest.id))!;
+  return buildView(db, row, await categoryForRow(db, row));
+}
+
 /** `GET /me/provider/application`: the caller's newest application. */
 export async function getOwnProviderApplication(db: Db, walletAddress: string): Promise<ProviderApplicationView> {
   const row = await getLatestProviderApplicationByWallet(db, walletAddress);
@@ -320,15 +396,30 @@ export async function listPendingApplications(db: Db): Promise<AdminProviderAppl
 
 export type ProviderApplicationOutcome = "approve" | "reject";
 
+export interface DecideApplicationDeps {
+  /** Issue #4: the seams {@link requireUsdcTrustline} asks the network
+   * through -- defaults to the real anchor and Horizon reads, same shape as
+   * `services/booking.ts`'s own `LockDepositDeps.usdcTrustline`. */
+  usdcTrustline?: UsdcTrustlineDeps;
+}
+
 /** `POST /admin/applications/:id/decide`. Approving puts the applicant's
  * profile on the marketplace immediately (Story 4.2 AC3); rejecting needs
- * a reason (AC2) and leaves the profile unapproved. */
+ * a reason (AC2) and leaves the profile unapproved.
+ *
+ * Issue #4: approving first asks the chain whether the applicant's own
+ * wallet can hold USDC at all. A shop that cannot would take a release it
+ * has nowhere to put, so nothing is written -- neither the profile's
+ * `is_approved` bit nor the decision row -- unless that read answers yes.
+ * A Horizon that cannot answer refuses the same way, retryably (an
+ * approval must never ride on a missing answer). */
 export async function decideApplication(
   db: Db,
   id: string,
   outcome: ProviderApplicationOutcome,
   adminWallet: string,
   reason?: string,
+  deps: DecideApplicationDeps = {},
 ): Promise<AdminProviderApplicationView> {
   const row = await getProviderApplicationById(db, id);
   if (!row) {
@@ -350,18 +441,39 @@ export async function decideApplication(
       // listing that cannot exist.
       throw new ProviderApplicationNotFoundError();
     }
+    // Issue #4: asked before *either* write below, so a wallet that cannot
+    // hold the deposit leaves the application exactly as pending as it
+    // found it -- and the admin's own screen says what is missing.
+    await requireUsdcTrustline(profile.walletAddress, deps.usdcTrustline);
     await setProviderProfileApproved(db, profile.id, true);
   }
 
-  const decided = await decideProviderApplication(db, id, {
-    state: outcome === "approve" ? "approved" : "rejected",
-    decisionByWallet: adminWallet,
-    decisionAt: Date.now(),
-    rejectionReason: outcome === "reject" ? cleanReason : undefined,
+  const decisionAt = Date.now();
+  const state: Exclude<ProviderApplicationState, "pending"> = outcome === "approve" ? "approved" : "rejected";
+  const auditReason = outcome === "reject" ? cleanReason : cleanReason.length > 0 ? cleanReason : null;
+
+  db.transaction((tx) => {
+    if (outcome === "approve" && profile) {
+      setProviderProfileApprovedSync(tx, profile.id, true);
+    }
+    const decided = decideProviderApplicationSync(tx, id, {
+      state,
+      decisionByWallet: adminWallet,
+      decisionAt,
+      rejectionReason: outcome === "reject" ? cleanReason : undefined,
+    });
+    if (!decided) {
+      throw new ProviderApplicationDecidedError();
+    }
+    insertAdminDecisionAuditSync(tx, {
+      adminWallet,
+      action: outcome === "approve" ? "approve-application" : "reject-application",
+      targetId: id,
+      reason: auditReason,
+      decidedAt: decisionAt,
+    });
   });
-  if (!decided) {
-    throw new ProviderApplicationDecidedError();
-  }
+
   const updated = (await getProviderApplicationById(db, id))!;
   return { ...(await buildView(db, updated, await categoryForRow(db, updated))), walletAddress: updated.walletAddress };
 }

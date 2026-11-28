@@ -1545,6 +1545,14 @@ button {
   color: var(--color-escrow-text);
 }
 
+.escrow-lane__state-detail {
+  margin: 0;
+  font-size: var(--text-13);
+  color: var(--color-escrow-muted);
+  line-height: 1.5;
+  max-width: 220px;
+}
+
 .escrow-lane__countdown {
   margin: 0;
   font-size: var(--text-13);
@@ -1580,6 +1588,44 @@ button {
 .escrow-proof a {
   color: var(--color-stellar);
   text-decoration: underline;
+}
+
+/* Issue #158: the shop's escrow receiver, shown on the booking for both
+ * sides with a copy control. */
+.receiving-address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  font-size: var(--text-14);
+}
+
+.receiving-address__label {
+  color: var(--color-text-secondary);
+}
+
+.receiving-address__value {
+  font-family: var(--font-label);
+  overflow-wrap: anywhere;
+}
+
+.receiving-address__unset {
+  color: var(--color-text-secondary);
+  font-style: italic;
+}
+
+.escrow-history__entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0;
+}
+
+.escrow-history__entry b {
+  font-weight: 600;
+  color: var(--color-escrow-text);
 }
 
 .lock-button-group {
@@ -1818,6 +1864,28 @@ button {
 
 .booking-card__dispute-panel p {
   margin: 0;
+}
+
+.wallet-address-confirm {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  margin-block: var(--space-3);
+  background: var(--color-surface);
+}
+
+.wallet-address-confirm__title {
+  margin: 0 0 var(--space-2);
+  font-weight: 700;
+}
+
+.wallet-address-confirm__address {
+  margin: 0 0 var(--space-2);
+  word-break: break-all;
+}
+
+.wallet-address-confirm__show {
+  margin-bottom: var(--space-3);
 }
 
 .booking-card__notice {
@@ -2436,4 +2504,39 @@ button {
   gap: 8px;
   font-size: var(--text-12);
   color: var(--color-muted);
+}
+
+/* Escrow confirmation -- the step before signing: the escrow id the client
+ * is about to fund, copyable. Stacks full-width so it holds at any size. */
+.escrow-confirmation {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.escrow-confirmation__title {
+  margin: 0;
+  font-size: var(--text-13);
+  font-weight: 500;
+}
+
+.escrow-confirmation__text {
+  margin: 0;
+  font-size: var(--text-13);
+}
+
+.escrow-confirmation__id {
+  display: block;
+  padding: var(--space-2);
+  border: 1px solid currentColor;
+  font-size: var(--text-13);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.escrow-confirmation__copy,
+.escrow-confirmation__cancel {
+  color: var(--color-escrow-text);
+  border-color: var(--color-escrow-line);
 }

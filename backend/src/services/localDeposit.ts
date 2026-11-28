@@ -4,8 +4,6 @@
  * holds a key. Statuses are mapped to plain words here; SEP vocabulary
  * never leaves the route layer's JSON.
  */
-import { Horizon } from "@stellar/stellar-sdk";
-
 import { config } from "../config.js";
 import {
   AmountOutOfRangeError,
@@ -46,7 +44,6 @@ import {
   type BuildPaymentDeps,
   type SubmitPaymentDeps,
 } from "../payments/stellar.js";
-import { PaymentUnavailableError } from "../payments/errors.js";
 import {
   beginAnchorSep10,
   completeAnchorSep10,
@@ -71,6 +68,9 @@ export class SandboxOnlyError extends Error {
 }
 
 function requireHoldNotExpired(booking: BookingRow, now: number): void {
+  if (booking.declinedAt !== null) {
+    throw new BookingEscrowStateError(`Booking "${booking.id}" was declined by the shop`);
+  }
   if (
     booking.escrowState === null
     && booking.escrowContractId === null
@@ -117,21 +117,24 @@ function parseExpiresAt(isoOrUndefined: string | undefined, nowMs: number): numb
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : Math.floor(nowMs / 1000) + HOLD_DURATION_SECONDS;
 }
 
-function fiatToMinor(decimal: string): bigint | undefined {
+function fiatToMinor(decimal: string, decimals: number): bigint | undefined {
   if (!/^\d+(\.\d+)?$/.test(decimal.trim())) return undefined;
   const [whole = "0", fraction = ""] = decimal.trim().split(".");
-  return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0").slice(0, 2));
+  if (fraction.length > decimals) return undefined;
+  return BigInt(whole) * (10n ** BigInt(decimals)) + BigInt(fraction.padEnd(decimals, "0"));
 }
 
-/** SEP-6 deposit amount on this rail is TRY at 2 decimal places. */
-function toTwoDecimalPlaces(decimal: string): string {
-  const minor = fiatToMinor(decimal);
+function toConfiguredDecimalPlaces(decimal: string, decimals: number): string {
+  const minor = fiatToMinor(decimal, decimals);
   if (minor === undefined) {
     throw new AnchorQuoteUnavailableError(`Could not format the local-currency amount "${decimal}"`);
   }
-  const whole = minor / 100n;
-  const fraction = (minor % 100n).toString().padStart(2, "0");
-  return `${whole}.${fraction}`;
+  const divisor = 10n ** BigInt(decimals);
+  const whole = minor / divisor;
+  const fraction = decimals > 0
+    ? `.${(minor % divisor).toString().padStart(decimals, "0")}`
+    : "";
+  return `${whole}${fraction}`;
 }
 
 function defaultHorizonUrl(): string {
@@ -225,24 +228,6 @@ function authDeps(deps: LocalDepositDeps): GetOrRefreshAnchorJwtDeps {
   };
 }
 
-async function defaultHasTrustline(account: string, assetCode: string, assetIssuer: string): Promise<boolean> {
-  try {
-    const horizon = new Horizon.Server(defaultHorizonUrl());
-    const loaded = await horizon.loadAccount(account);
-    return loaded.balances.some(
-      (balance) =>
-        "asset_code" in balance && balance.asset_code === assetCode && balance.asset_issuer === assetIssuer,
-    );
-  } catch (error) {
-    const name = error instanceof Error ? error.name : "";
-    const message = error instanceof Error ? error.message : String(error);
-    if (name === "NotFoundError" || /not found|404/i.test(message)) {
-      return false;
-    }
-    throw new PaymentUnavailableError(`Could not reach Horizon to check the USDC trustline: ${message}`);
-  }
-}
-
 function snapshotBankDetails(details: BankDetails): string {
   return JSON.stringify(details);
 }
@@ -328,19 +313,21 @@ async function enforceLimits(
   }
   let fiatAmount: string;
   let currency: string;
+  let decimals: number;
   try {
     const quote = await fetchIndicativePrice({ amount: depositAmount }, { fetchImpl, now });
     fiatAmount = quote.fiat.amount;
     currency = quote.fiat.currency;
+    decimals = quote.fiat.decimals;
   } catch (error) {
     if (error instanceof AnchorQuoteUnavailableError) {
       return;
     }
     throw error;
   }
-  const amountMinor = fiatToMinor(fiatAmount);
-  const minMinor = limits.minAmount ? fiatToMinor(limits.minAmount) : undefined;
-  const maxMinor = limits.maxAmount ? fiatToMinor(limits.maxAmount) : undefined;
+  const amountMinor = fiatToMinor(fiatAmount, decimals);
+  const minMinor = limits.minAmount ? fiatToMinor(limits.minAmount, decimals) : undefined;
+  const maxMinor = limits.maxAmount ? fiatToMinor(limits.maxAmount, decimals) : undefined;
   if (amountMinor === undefined) return;
   if ((minMinor !== undefined && amountMinor < minMinor) || (maxMinor !== undefined && amountMinor > maxMinor)) {
     throw new AmountOutOfRangeError(limits.minAmount ?? "0", limits.maxAmount ?? "—", currency);
@@ -354,7 +341,7 @@ async function persistOpened(
   nowMs: number,
   extraStatus?: string,
 ): Promise<void> {
-  await setAnchorDeposit(db, bookingId, {
+  const stored = await setAnchorDeposit(db, bookingId, {
     id: opened.id,
     status: extraStatus ?? "pending_user_transfer_start",
     moreInfoUrl: opened.moreInfoUrl,
@@ -363,6 +350,11 @@ async function persistOpened(
     amountIn: opened.amountIn ?? null,
     updatedAt: Math.floor(nowMs / 1000),
   });
+  if (!stored) {
+    // The booking's previous anchor deposit completed while this one was
+    // being opened: its id is kept, never replaced by this new attempt.
+    throw new BookingEscrowStateError("This booking's local-currency transfer already completed.");
+  }
 }
 
 async function openAgainstAnchor(
@@ -375,15 +367,10 @@ async function openAgainstAnchor(
   const nowMs = deps.now?.() ?? Date.now();
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
   await ensureSep12Approved({ token, account: walletAddress }, { fetchImpl: deps.fetchImpl });
-  // A client-confirmed quote wins: it is the figure they actually approved
-  // on screen. Without one, fetch the anchor's current price as before.
-  const tryAmount =
-    confirmedTryAmount ??
-    toTwoDecimalPlaces(
-      (await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl, now: deps.now })).fiat.amount,
-    );
+  const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl });
+  const localAmount = toConfiguredDecimalPlaces(quote.fiat.amount, quote.fiat.decimals);
   const opened = await openSep6Deposit(
-    { token, account: walletAddress, amount: tryAmount, memo: booking.id.slice(0, 28) },
+    { token, account: walletAddress, amount: localAmount, memo: booking.id.slice(0, 28) },
     { fetchImpl: deps.fetchImpl },
   );
   await persistOpened(db, booking.id, opened, nowMs);
@@ -408,18 +395,36 @@ export async function openLocalDeposit(
     return toView(booking);
   }
 
+  // Story #19: retry a failed anchor deposit without starting a new hold
+  if (booking.anchorDepositId && booking.anchorDepositStatus && mapSep6Status(booking.anchorDepositStatus) === "failed") {
+    return retryFailedDeposit(db, booking, walletAddress, deps);
+  }
+
+  return startAnchorDeposit(db, booking, walletAddress, deps, nowSeconds);
+}
+
+/** Opens a new anchor deposit for a held booking (or asks for the USDC
+ * trustline first). The new anchor transaction id replaces any previous,
+ * not-completed one on the booking. */
+async function startAnchorDeposit(
+  db: Db,
+  booking: BookingRow,
+  walletAddress: string,
+  deps: LocalDepositDeps,
+  nowSeconds: number,
+): Promise<OpenLocalDepositResult> {
   await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
   await enforceLimits(booking.depositAmount, deps.fetchImpl, deps.now);
 
   const usdc = await resolveUsdcAsset({ fetchImpl: deps.fetchImpl });
-  const hasTrustline = deps.hasTrustline ?? defaultHasTrustline;
+  const hasTrustline = deps.hasTrustline ?? accountHasUsdcTrustline;
   const ready = await hasTrustline(walletAddress, usdc.code, usdc.issuer);
   if (!ready) {
     const built = await buildChangeTrustTransaction(
       { sourceAddress: walletAddress, assetCode: usdc.code, assetIssuer: usdc.issuer },
       deps.buildTrustline ?? {},
     );
-    await setAnchorTrustlineTxHash(db, bookingId, built.txHash);
+    await setAnchorTrustlineTxHash(db, booking.id, built.txHash);
     return { needsTrustline: true, unsignedXdr: built.unsignedXdr };
   }
 
@@ -430,6 +435,29 @@ export async function openLocalDeposit(
     ? await confirmedQuoteAmount(booking, deps.confirmedQuote, nowSeconds, deps)
     : undefined;
   return openAgainstAnchor(db, booking, walletAddress, deps, confirmedTryAmount);
+}
+
+/** Story #19: retry a failed anchor deposit without starting a new hold.
+ * The failed deposit's id stays on the booking until the anchor hands back
+ * a new one, so support can still trace the failed attempt meanwhile. */
+export async function retryFailedDeposit(
+  db: Db,
+  booking: BookingRow,
+  walletAddress: string,
+  deps: LocalDepositDeps,
+): Promise<OpenLocalDepositResult> {
+  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  requireHoldNotExpired(booking, nowSeconds);
+  if (booking.escrowState !== null) {
+    throw new BookingEscrowStateError("This booking's deposit is already locked.");
+  }
+  if (!booking.anchorDepositId) {
+    throw new BookingEscrowStateError("No anchor deposit found for this booking.");
+  }
+  if (!booking.anchorDepositStatus || mapSep6Status(booking.anchorDepositStatus) !== "failed") {
+    throw new BookingEscrowStateError("Deposit is not in a failed state and cannot be retried.");
+  }
+  return startAnchorDeposit(db, booking, walletAddress, deps, nowSeconds);
 }
 
 export async function submitLocalDepositTrustline(
@@ -513,7 +541,8 @@ export async function simulateLocalDeposit(
     throw new BookingEscrowStateError("No local-currency transfer is in progress for this booking.");
   }
   const rawAmount = booking.anchorDepositAmountIn ?? smallestUnitToStellarAmount(booking.depositAmount);
-  const amount = toTwoDecimalPlaces(rawAmount);
+  const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl });
+  const amount = toConfiguredDecimalPlaces(rawAmount, quote.fiat.decimals);
   await simulateSep6BankTransfer(booking.anchorDepositId, amount, { fetchImpl: deps.fetchImpl });
   return pollLocalDeposit(db, bookingId, walletAddress, deps);
 }

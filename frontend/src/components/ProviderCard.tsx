@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import type { ProviderCard as ProviderCardData } from "../api/types";
 import { providerPhotoSrc } from "../lib/providerPhotos";
 import { formatSessionFormat } from "../lib/sessionFormat";
+import { providerCardDetails } from "../lib/providerCardDetails";
 import { DepositPill } from "./DepositPill";
 import { TryAmount } from "./TryAmount";
 
@@ -52,6 +53,24 @@ export function ProviderCard({ provider, variant = "compact", index = 0 }: Provi
   const photoSrc = providerPhotoSrc(provider.id);
   const firstSlot = provider.earliestSlots[0];
   const lockHref = firstSlot ? `/book/${provider.id}?slot=${firstSlot}` : `/providers/${provider.id}`;
+  const weeklyHours = provider.publicHours ?? [];
+  const hasPublicHours = weeklyHours.some((day) => day.hours !== "Closed");
+  const publicHours = (
+    <div className="editorial-card__hours">
+      <strong>Public hours · {provider.timeZone ?? "UTC"}</strong>
+      {hasPublicHours ? (
+        <ul>
+          {weeklyHours.map((day) => (
+            <li key={day.weekday}>
+              <span>{day.weekday}</span> <span>{day.hours}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span>Hours unset</span>
+      )}
+    </div>
+  );
 
   const tile = photoSrc ? (
     <img src={photoSrc} alt="" />
@@ -78,7 +97,7 @@ export function ProviderCard({ provider, variant = "compact", index = 0 }: Provi
           <p className="editorial-featured__role">{provider.title}</p>
           <p className="editorial-featured__quote">
             {provider.verifiedSessionCount > 0
-              ? `“${provider.verifiedSessionCount} verified sessions, deposit held in escrow until the appointment is done.”`
+              ? `“${provider.verifiedSessionCount} verified ${provider.verifiedSessionCount === 1 ? "session" : "sessions"} · ${provider.providerCancellationCount} ${provider.providerCancellationCount === 1 ? "cancellation" : "cancellations"}”`
               : "“Deposit held in escrow until the appointment is done — no blind prepay.”"}
           </p>
           <div className="editorial-featured__meta">
@@ -88,21 +107,21 @@ export function ProviderCard({ provider, variant = "compact", index = 0 }: Provi
             </span>
             <span>
               <ClockIcon size={15} weight="fill" aria-hidden="true" />
-              {formatSessionFormat(provider.sessionFormat)} · {provider.sessionLengthMinutes} min
+              {formatSessionFormat(provider.sessionFormat)} · {details.lengthLabel}
             </span>
-            {provider.verifiedSessionCount > 0 ? (
-              <span>
-                <SealCheckIcon size={15} weight="fill" aria-hidden="true" />
-                {provider.verifiedSessionCount} verified
-              </span>
-            ) : null}
+            <span>
+              <SealCheckIcon size={15} weight="fill" aria-hidden="true" />
+              {provider.verifiedSessionCount} verified · {provider.providerCancellationCount} cancelled
+            </span>
           </div>
+          {publicHours}
         </div>
         <div className="editorial-featured__side">
           <span className="editorial-card__price" style={{ fontSize: "var(--text-18)" }}>
-            <TryAmount amount={provider.price.amount} />
+            {price}
           </span>
           <DepositPill variant="row" amount={provider.deposit.amount} cancellationWindowHours={provider.cancellationWindowHours} />
+          {provider.bookingsPaused ? <p className="editorial-card__role">Not taking bookings right now</p> : null}
           <Link to={lockHref} className="editorial-cta">
             {firstSlot ? "Lock with Pactly" : "View calendar"}
             <ArrowRightIcon size={16} weight="bold" aria-hidden="true" />
@@ -130,6 +149,7 @@ export function ProviderCard({ provider, variant = "compact", index = 0 }: Provi
             {provider.verifiedSessionCount > 0 ? <SealCheckIcon size={14} weight="fill" aria-label="Verified provider" /> : null}
           </h3>
           <p className="editorial-card__role">{provider.title}</p>
+          {provider.bookingsPaused ? <p className="editorial-card__role">Not taking bookings</p> : null}
         </div>
       </div>
       <div className="editorial-card__meta">
@@ -139,12 +159,20 @@ export function ProviderCard({ provider, variant = "compact", index = 0 }: Provi
         </span>
         <span>
           <ClockIcon size={13} aria-hidden="true" />
-          {provider.sessionLengthMinutes} min
+          {details.lengthLabel}
+        </span>
+        <span>
+          {provider.verifiedSessionCount} verified · {provider.providerCancellationCount} cancelled
         </span>
       </div>
+      {publicHours}
       <DepositPill variant="row" amount={provider.deposit.amount} cancellationWindowHours={provider.cancellationWindowHours} />
       <div className="editorial-card__foot">
-        <TryAmount amount={provider.price.amount} className="editorial-card__price" />
+        {details.hasPrice ? (
+          <TryAmount amount={provider.price.amount} className="editorial-card__price" />
+        ) : (
+          <span className="editorial-card__price">Price unset</span>
+        )}
         <Link to={lockHref} className="editorial-card__cta">
           {firstSlot ? "Lock" : "View"}
           <ArrowRightIcon size={14} weight="bold" aria-hidden="true" />

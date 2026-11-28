@@ -48,7 +48,7 @@ function isBookingActive(booking: Pick<typeof bookings.$inferSelect, "escrowStat
   if (booking.escrowState !== null) {
     return booking.escrowState !== "refunded";
   }
-  return booking.holdExpiresAt !== null && booking.holdExpiresAt >= now;
+  return booking.holdExpiresAt !== null && booking.holdExpiresAt > now;
 }
 
 export interface ListFutureSlotsOptions {
@@ -58,6 +58,8 @@ export interface ListFutureSlotsOptions {
    * days"). Omitted entirely for a provider's own view, which sees every
    * future slot regardless of how far out it is. */
   withinSeconds?: number;
+  /** Issue #36: minimum notice in minutes -- slots sooner than this are excluded. */
+  minimumNoticeMinutes?: number;
 }
 
 /** Every slot for `providerProfileId` that starts after `now`, ascending --
@@ -139,6 +141,37 @@ export async function listEarliestFutureSlotsByProvider(
     } else {
       result.set(row.providerProfileId, [row.startsAt]);
     }
+  }
+  return result;
+}
+
+/** Raw next-week slot pattern for public-hours summaries. Deliberately does
+ * not apply closed-date or booking overlays: those are one-off exceptions,
+ * not changes to the shop's public weekly pattern. */
+export async function listWeeklyPatternSlotsByProvider(
+  db: Db,
+  providerProfileIds: string[],
+  now: number,
+): Promise<Map<string, number[]>> {
+  const result = new Map<string, number[]>();
+  if (providerProfileIds.length === 0) return result;
+  const rows = await db
+    .select({
+      providerProfileId: availabilitySlots.providerProfileId,
+      startsAt: availabilitySlots.startsAt,
+    })
+    .from(availabilitySlots)
+    .where(and(
+      inArray(availabilitySlots.providerProfileId, providerProfileIds),
+      gt(availabilitySlots.startsAt, now),
+      lte(availabilitySlots.startsAt, now + 7 * 24 * 60 * 60),
+      isNull(availabilitySlots.withdrawnAt),
+    ))
+    .orderBy(asc(availabilitySlots.providerProfileId), asc(availabilitySlots.startsAt));
+  for (const row of rows) {
+    const slots = result.get(row.providerProfileId) ?? [];
+    slots.push(row.startsAt);
+    result.set(row.providerProfileId, slots);
   }
   return result;
 }
@@ -234,6 +267,64 @@ export async function listOpenSlotsInRange(
     )
     .orderBy(asc(availabilitySlots.startsAt));
   return rows.map((row) => row.startsAt);
+}
+
+/**
+ * Story: closing a date. Removes every future slot for `providerProfileId`
+ * that starts inside `[rangeStart, rangeEnd)`, leaving every other date
+ * exactly as it was -- concrete slots are this build's availability, so
+ * this is what "the weekly pattern stays as it was" means here. A slot an
+ * active booking still owns is left untouched (a funded booking the
+ * close-date action deliberately did not release); a slot referenced by an
+ * inactive booking is withdrawn rather than deleted, because the foreign
+ * key refuses the delete (same rule `replaceFutureSlots` follows).
+ *
+ * Synchronous end to end inside `db.transaction()`, like
+ * `replaceFutureSlots`. Returns how many slots were actually removed or
+ * withdrawn.
+ */
+export async function closeSlotsInRange(
+  db: Db,
+  providerProfileId: string,
+  rangeStart: number,
+  rangeEnd: number,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<number> {
+  let closed = 0;
+  db.transaction((tx) => {
+    const rows = tx
+      .select()
+      .from(availabilitySlots)
+      .where(
+        and(
+          eq(availabilitySlots.providerProfileId, providerProfileId),
+          gt(availabilitySlots.startsAt, now),
+          gte(availabilitySlots.startsAt, rangeStart),
+          lt(availabilitySlots.startsAt, rangeEnd),
+          isNull(availabilitySlots.withdrawnAt),
+        ),
+      )
+      .all();
+
+    for (const slot of rows) {
+      const bookingsForSlot = tx
+        .select({ escrowState: bookings.escrowState, holdExpiresAt: bookings.holdExpiresAt })
+        .from(bookings)
+        .where(eq(bookings.slotId, slot.id))
+        .all();
+      if (bookingsForSlot.some((booking) => isBookingActive(booking, now))) {
+        continue;
+      }
+
+      if (bookingsForSlot.length === 0) {
+        tx.delete(availabilitySlots).where(eq(availabilitySlots.id, slot.id)).run();
+      } else {
+        tx.update(availabilitySlots).set({ withdrawnAt: now }).where(eq(availabilitySlots.id, slot.id)).run();
+      }
+      closed += 1;
+    }
+  });
+  return closed;
 }
 
 /**

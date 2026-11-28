@@ -1,6 +1,6 @@
 import { asc, desc, and, eq } from "drizzle-orm";
 
-import type { Db } from "./client.js";
+import type { Db, DbOrTx } from "./client.js";
 import { providerApplications, type ProviderApplicationState } from "./schema.js";
 
 export type ProviderApplicationRow = typeof providerApplications.$inferSelect;
@@ -54,6 +54,34 @@ export async function listPendingProviderApplications(db: Db): Promise<ProviderA
     .orderBy(asc(providerApplications.createdAt), asc(providerApplications.id));
 }
 
+export interface ProviderApplicationEditValues {
+  name: string;
+  title: string;
+  categoryId: string;
+  serviceDescription: string;
+  sessionFormat: string;
+  sessionLengthMinutes: number;
+  /** Integer string, smallest unit (AD-7). */
+  sessionPriceAmount: string;
+  depositRateBps: number;
+  cancellationWindowHours: number;
+}
+
+/** Corrects a still-pending application in place. Returns `false` when an
+ * admin decided it first (or it does not exist), so an edit can never
+ * overwrite an approved or rejected application. */
+export async function updatePendingProviderApplication(
+  db: Db,
+  id: string,
+  values: ProviderApplicationEditValues,
+): Promise<boolean> {
+  const result = await db
+    .update(providerApplications)
+    .set(values)
+    .where(and(eq(providerApplications.id, id), eq(providerApplications.state, "pending")));
+  return result.changes > 0;
+}
+
 export interface ProviderApplicationDecision {
   state: Exclude<ProviderApplicationState, "pending">;
   decisionByWallet: string;
@@ -65,7 +93,11 @@ export interface ProviderApplicationDecision {
  * when the row was already decided (or does not exist), so a second admin
  * click can never overwrite the first decision. */
 export async function decideProviderApplication(db: Db, id: string, decision: ProviderApplicationDecision): Promise<boolean> {
-  const result = await db
+  return decideProviderApplicationSync(db, id, decision);
+}
+
+export function decideProviderApplicationSync(db: DbOrTx, id: string, decision: ProviderApplicationDecision): boolean {
+  const result = db
     .update(providerApplications)
     .set({
       state: decision.state,
@@ -73,6 +105,7 @@ export async function decideProviderApplication(db: Db, id: string, decision: Pr
       decisionAt: decision.decisionAt,
       rejectionReason: decision.rejectionReason ?? null,
     })
-    .where(and(eq(providerApplications.id, id), eq(providerApplications.state, "pending")));
+    .where(and(eq(providerApplications.id, id), eq(providerApplications.state, "pending")))
+    .run();
   return result.changes > 0;
 }

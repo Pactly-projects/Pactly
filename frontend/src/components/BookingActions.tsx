@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ApiError } from "../api/client";
 import {
@@ -6,14 +6,20 @@ import {
   buildBalancePayment,
   completeAppointment,
   markBalancePaidCash,
+  markBookingArrived,
   openDispute,
   releaseDeposit,
   submitBalancePayment,
   submitSignedTransaction,
+  withdrawDispute,
 } from "../api/hooks";
+import { isDisputeWindowOpen } from "../lib/serverDispute";
 import { isFreeCancelOpen } from "../lib/serverCancel";
 import { LOCAL_CURRENCY_UNAVAILABLE_NOTE } from "../lib/money";
-import { signXdr, type Session } from "../wallet";
+import { getSession, signXdr, type Session } from "../wallet";
+import { signingAddressMismatch } from "../lib/walletConfirmation";
+import { WalletAddressConfirm } from "./WalletAddressConfirm";
+import { ReceivingAddress } from "./ReceivingAddress";
 import { useFormatTry } from "./TryAmount";
 import type {
   ActionResponse,
@@ -47,17 +53,30 @@ export interface BookingActionsProps {
   balance: Money;
   balanceState: BalanceState;
   /** UTC epoch seconds -- `null` for a pre-3.4 booking with no slot. Gates
-   * "Pay balance": the spec's own "Always" rule, "only before the
-   * appointment starts". */
+   * appointment-timed actions, including "Pay balance" and the dispute
+   * window. */
   slotStartsAt: number | null;
+  /** UTC epoch seconds calculated by the server; `null` when the slot time is unknown. */
+  disputeDeadline: number | null;
+  /** UTC epoch seconds -- when the provider marked the client as arrived,
+   * `null` until marked. */
+  arrivedAt: number | null;
   /** UTC epoch seconds -- absent/null means no free-cancellation deadline
    * (no countdown; cancel stays available). */
   cancelDeadline?: number | null;
-  /** UTC epoch seconds from the booking payload. Together with
-   * `cancelDeadline`, decides whether the free-cancel action is still
-   * open -- never the browser clock alone. Resynced on each refetch. */
+  /** UTC epoch seconds from the booking payload. Drives cancellation and
+   * dispute-window display timing; never trust the browser clock alone.
+   * Resynced on each refetch. */
   serverTime?: number;
   session?: Session;
+  /** Issue #44: the wallet address that opened the dispute (when one is
+   * open and unresolved). Used to show "Withdraw dispute" to the opener
+   * only. */
+  disputeOpenedByWallet?: string | null;
+  /** Issue #158: the address stored for this booking's shop, shown (and
+   * copyable) on the booking for the client and the shop alike. Never a
+   * newly generated address -- the same one the escrow already pays. */
+  receivingAddress?: string | null;
   /** Called once an action's signed transaction has actually been relayed
    * (escrow actions), or once a balance action's own final outcome is
    * known -- the caller's own cue to refetch its list/view. May return the
@@ -123,14 +142,22 @@ type DisputeStep =
  * later), `submitBalancePayment` itself polls to a final on-chain result,
  * which can take up to the built transaction's own 5-minute timeout --
  * "Confirm with your passkey…" would sit there, wrong, for all of it. */
-type BalanceActionKind = "pay-balance" | "confirming-balance" | "mark-cash";
+type BalanceActionKind = "pay-balance" | "confirming-balance" | "mark-cash" | "mark-arrived";
+
+type WalletConfirm =
+  | { kind: "complete"; address: string }
+  | { kind: "approve"; address: string }
+  | { kind: "release"; address: string }
+  | { kind: "dispute"; address: string; reason: DisputeReason }
+  | { kind: "pay-balance"; address: string };
 
 /**
  * The role-correct action buttons for one booking (Story 3.6): "Mark
  * appointment complete" (provider, from `funded` only), "Approve" (client,
  * from `funded` or `completed`), "Release deposit" (provider, from
  * `approved`), and "Open a dispute" (either side, from any pre-dispute
- * state) -- each reuses 3.4's own `signXdr` + `submitSignedTransaction`
+ * state during the seven days starting at the appointment) -- each reuses
+ * 3.4's own `signXdr` + `submitSignedTransaction`
  * pair. Shared by `BookingCard.tsx` (My bookings, and the panel's card view
  * below 1024px) and `BookingsPage.tsx`'s desktop table, so the
  * sign-and-submit flow for every action lives in exactly one place. No
@@ -149,9 +176,12 @@ export function BookingActions({
   balance,
   balanceState,
   slotStartsAt,
+  disputeDeadline,
+  arrivedAt,
   cancelDeadline,
   serverTime,
   session,
+  receivingAddress,
   onActionSubmitted,
   onUnauthorized,
 }: BookingActionsProps) {
@@ -159,24 +189,33 @@ export function BookingActions({
   const [notice, setNotice] = useState<{ text: string; alert?: boolean } | undefined>(undefined);
   const [disputeStep, setDisputeStep] = useState<DisputeStep>({ kind: "idle" });
   const [confirmingCash, setConfirmingCash] = useState(false);
+  const [walletConfirm, setWalletConfirm] = useState<WalletConfirm | undefined>();
   const [syncedAtMs, setSyncedAtMs] = useState(() => Date.now());
   const [, setTick] = useState(0);
+  const errorNoticeRef = useRef<HTMLParagraphElement | null>(null);
+
+  useEffect(() => {
+    if (notice?.alert) {
+      errorNoticeRef.current?.focus();
+    }
+  }, [notice]);
 
   useEffect(() => {
     setSyncedAtMs(Date.now());
-  }, [serverTime, cancelDeadline]);
+  }, [serverTime, cancelDeadline, slotStartsAt]);
 
   useEffect(() => {
-    if (cancelDeadline == null || serverTime == null) return;
+    if (serverTime == null) return;
     const interval = setInterval(() => setTick((n) => n + 1), 1_000);
     return () => clearInterval(interval);
-  }, [cancelDeadline, serverTime]);
+  }, [serverTime]);
   /** Review follow-up (item 8): an ambiguous `PAYMENT_UNAVAILABLE` after the
    * client already signed means Pactly itself does not yet know whether the
    * payment landed -- "Pay balance" stays hidden/disabled until a refetch
    * of this booking confirms it is still `unpaid`, so the client can never
    * fire a second real payment while the first one's outcome is unknown. */
   const [verifyingBalance, setVerifyingBalance] = useState(false);
+  const [withdrawConfirm, setWithdrawConfirm] = useState(false);
   const formatTryAmount = useFormatTry();
 
   function describeFailure(error: unknown): string {
@@ -204,24 +243,58 @@ export function BookingActions({
     return "Connection dropped. Nothing changed.";
   }
 
+  function walletAddressIsCurrent(shownAddress: string): boolean {
+    return !signingAddressMismatch(shownAddress, session?.walletAddress)
+      && !signingAddressMismatch(shownAddress, getSession()?.walletAddress);
+  }
+
+  async function confirmWalletAction(): Promise<void> {
+    if (!walletConfirm || !session) return;
+    if (!walletAddressIsCurrent(walletConfirm.address)) {
+      setNotice({ text: "The signing wallet changed. Refresh and try again.", alert: true });
+      setWalletConfirm(undefined);
+      return;
+    }
+    switch (walletConfirm.kind) {
+      case "complete":
+        await runAction("complete", () => completeAppointment(id, session), "Marked complete. Waiting for it to confirm.");
+        break;
+      case "approve":
+        await runAction("approve", () => approveAppointment(id, session), "Approved. Waiting for it to confirm.");
+        break;
+      case "release":
+        await runAction("release", () => releaseDeposit(id, session), "Released. Waiting for it to confirm.");
+        break;
+      case "dispute":
+        await pickDisputeReason(walletConfirm.reason);
+        break;
+      case "pay-balance":
+        await handlePayBalance();
+        break;
+    }
+    setWalletConfirm(undefined);
+  }
+
   async function runAction(
     kind: ActionKind,
-    build: () => Promise<ActionResponse | ReleaseDepositResponse>,
+    build: (assertionToken?: string) => Promise<ActionResponse>,
     successNotice: string,
+    freshPasskey = false,
   ): Promise<void> {
     if (!session || busyAction) return;
     setBusyAction(kind);
     setNotice(undefined);
     try {
-      const built = await build();
-      // A release the chain already shows as applied has nothing left to
-      // sign or submit -- never ask for a second signature against an
-      // escrow that already paid.
-      if (!("unsignedXdr" in built)) {
-        setNotice({ text: "This deposit is already released." });
-        onActionSubmitted?.();
-        return;
+      let assertionToken: string | undefined;
+      if (freshPasskey) {
+        try {
+          assertionToken = await assertMoneyAction(session);
+        } catch {
+          setNotice({ text: "You didn't sign. Nothing changed -- try again whenever you're ready." });
+          return;
+        }
       }
+      const built = await build(assertionToken);
       let signedXdr: string;
       try {
         signedXdr = await signXdr(built.unsignedXdr, session.walletAddress);
@@ -245,6 +318,11 @@ export function BookingActions({
 
   async function confirmDispute(): Promise<void> {
     if (disputeStep.kind !== "confirming" || !session) return;
+    if (signingAddressMismatch(session.walletAddress, getSession()?.walletAddress)) {
+      setNotice({ text: "The signing wallet changed. Refresh and try again.", alert: true });
+      setDisputeStep({ kind: "idle" });
+      return;
+    }
     setBusyAction("dispute");
     setNotice(undefined);
     try {
@@ -275,7 +353,14 @@ export function BookingActions({
     setBusyAction("dispute");
     setNotice(undefined);
     try {
-      const result = await openDispute(id, reason, session);
+      let assertionToken: string;
+      try {
+        assertionToken = await assertMoneyAction(session);
+      } catch {
+        setNotice({ text: "You didn't sign. Nothing changed -- try again whenever you're ready." });
+        return;
+      }
+      const result = await openDispute(id, reason, session, assertionToken);
       setDisputeStep({ kind: "confirming", reason, suggestedOutcome: result.suggestedOutcome, unsignedXdr: result.unsignedXdr });
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -385,13 +470,38 @@ export function BookingActions({
     }
   }
 
+  async function handleWithdrawDispute(): Promise<void> {
+    if (!session || busyAction) return;
+    setBusyAction("withdraw-dispute");
+    setNotice(undefined);
+    setWithdrawConfirm(false);
+    try {
+      const result = await withdrawDispute(id, session);
+      if (result.escrowState === "locked") {
+        setNotice({ text: "Dispute withdrawn. The booking is back to locked." });
+      } else {
+        setNotice({ text: "Dispute could not be withdrawn -- it may have already been resolved." });
+      }
+      onActionSubmitted?.();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
+      setNotice({ text: describeFailure(error), alert: true });
+    } finally {
+      setBusyAction(undefined);
+    }
+  }
+
   const action = lifecycle.action;
   const isPending = Boolean(pendingAction);
   const canAct = Boolean(session) && escrowState === "locked" && !isPending;
   const canComplete = canAct && viewer === "provider" && action === "funded";
   const canApprove = canAct && viewer === "client" && (action === "funded" || action === "completed");
   const canRelease = canAct && viewer === "provider" && action === "approved";
-  const canDispute = canAct && action !== "disputed" && action !== "released" && action !== "resolved";
+  const canOpenAction = canAct && action !== "disputed" && action !== "released" && action !== "resolved";
+  const canDispute = canOpenAction && isDisputeWindowOpen({ slotStartsAt, disputeDeadline, serverTime, syncedAtMs });
   // A missing deadline means there is no free-cancel window to gate on --
   // the cancel shortcut stays available. When both values are present,
   // openness follows the server clock (plus local elapsed since sync).
@@ -400,11 +510,18 @@ export function BookingActions({
       ? true
       : isFreeCancelOpen({ cancelDeadline, serverTime, syncedAtMs });
   const freeWindowEnded = cancelDeadline != null && serverTime != null && !freeCancelOpen;
-  const canFreeCancel = canDispute && freeCancelOpen;
+  const canFreeCancel = canOpenAction && freeCancelOpen;
   const hasBalanceToPay = balance.amount !== "0";
   const appointmentNotStarted = slotStartsAt === null || slotStartsAt > Math.floor(Date.now() / 1000);
   const canPayBalance = canAct && viewer === "client" && balanceState === "unpaid" && hasBalanceToPay && appointmentNotStarted && !verifyingBalance;
   const canMarkCash = canAct && viewer === "provider" && balanceState === "unpaid" && hasBalanceToPay;
+  // Issue #44: can withdraw dispute if the viewer is the opener and the dispute is unresolved
+  const canWithdrawDispute = Boolean(session) && 
+    escrowState !== "refunded" && 
+    escrowState !== "released" && 
+    lifecycle.action === "disputed" && 
+    disputeOpenedByWallet === session.walletAddress && 
+    !isPending;
   const isBusy = busyAction !== undefined;
 
   if (isPending) {
@@ -415,6 +532,15 @@ export function BookingActions({
     const canRetryRelease = pendingAction === "release" && viewer === "provider" && Boolean(session);
     return (
       <div className="booking-actions">
+        {walletConfirm && (
+          <WalletAddressConfirm
+            address={walletConfirm.address}
+            confirmLabel="Confirm and release"
+            busy={isBusy}
+            onConfirm={() => void confirmWalletAction()}
+            onCancel={() => setWalletConfirm(undefined)}
+          />
+        )}
         {!notice && (
           <p className="booking-card__notice" aria-live="polite">
             {canRetryRelease
@@ -428,20 +554,20 @@ export function BookingActions({
               type="button"
               className="button-primary"
               disabled={isBusy}
-              onClick={() =>
-                void runAction(
-                  "release",
-                  () => releaseDeposit(id, session!),
-                  "Release sent again. Waiting for it to confirm.",
-                )
-              }
+              onClick={() => setWalletConfirm({ kind: "release", address: session!.walletAddress })}
             >
               {busyAction === "release" ? "Confirm with your passkey…" : "Retry release"}
             </button>
           </div>
         )}
         {notice && (
-          <p className={`booking-card__notice${notice.alert ? " booking-card__notice--alert" : ""}`} aria-live="polite">
+          <p
+            ref={notice.alert ? errorNoticeRef : undefined}
+            className={`booking-card__notice${notice.alert ? " booking-card__notice--alert" : ""}`}
+            role={notice.alert ? "alert" : undefined}
+            aria-live={notice.alert ? "assertive" : "polite"}
+            tabIndex={notice.alert ? -1 : undefined}
+          >
             {notice.text}
           </p>
         )}
@@ -454,30 +580,52 @@ export function BookingActions({
     !canApprove &&
     !canRelease &&
     !canDispute &&
+    !canFreeCancel &&
     !canPayBalance &&
     !canMarkCash &&
+    !canMarkArrived &&
     !confirmingCash &&
     disputeStep.kind === "idle" &&
-    !notice
+    !notice &&
+    !arrivedAt &&
+    !receivingAddress
   ) {
     return null;
   }
 
   return (
     <div className="booking-actions">
-      {freeWindowEnded && canDispute && disputeStep.kind === "idle" && (
+      <ReceivingAddress address={receivingAddress} />
+      {walletConfirm && (
+        <WalletAddressConfirm
+          address={walletConfirm.address}
+          confirmLabel={
+            walletConfirm.kind === "dispute"
+              ? "Confirm and open dispute"
+              : walletConfirm.kind === "pay-balance"
+                ? "Confirm and pay"
+                : walletConfirm.kind === "release"
+                  ? "Confirm and release"
+                  : "Confirm and continue"
+          }
+          busy={isBusy}
+          onConfirm={() => void confirmWalletAction()}
+          onCancel={() => setWalletConfirm(undefined)}
+        />
+      )}
+      {freeWindowEnded && canOpenAction && disputeStep.kind === "idle" && (
         <p className="booking-card__notice" aria-live="polite">
           The free-cancellation window has ended.
         </p>
       )}
-      {disputeStep.kind === "idle" && (canComplete || canApprove || canRelease || canDispute) && (
+      {disputeStep.kind === "idle" && (canComplete || canApprove || canRelease || canDispute || canFreeCancel) && (
         <div className="booking-card__actions">
           {canComplete && (
             <button
               type="button"
               className="button-primary"
               disabled={isBusy}
-              onClick={() => void runAction("complete", () => completeAppointment(id, session!), "Marked complete. Waiting for it to confirm.")}
+              onClick={() => setWalletConfirm({ kind: "complete", address: session!.walletAddress })}
             >
               {busyAction === "complete" ? "Confirm with your passkey…" : "Mark appointment complete"}
             </button>
@@ -487,7 +635,7 @@ export function BookingActions({
               type="button"
               className="button-primary"
               disabled={isBusy}
-              onClick={() => void runAction("approve", () => approveAppointment(id, session!), "Approved. Waiting for it to confirm.")}
+              onClick={() => setWalletConfirm({ kind: "approve", address: session!.walletAddress })}
             >
               {busyAction === "approve" ? "Confirm with your passkey…" : "Approve"}
             </button>
@@ -497,28 +645,32 @@ export function BookingActions({
               type="button"
               className="button-primary"
               disabled={isBusy}
-              onClick={() => void runAction("release", () => releaseDeposit(id, session!), "Released. Waiting for it to confirm.")}
+              onClick={() => setWalletConfirm({ kind: "release", address: session!.walletAddress })}
             >
               {busyAction === "release" ? "Confirm with your passkey…" : "Release deposit"}
             </button>
           )}
-          {canDispute && (
+          {(canDispute || canFreeCancel) && (
             <>
               {canFreeCancel && (
                 <button
                   type="button"
                   className="button-ghost"
                   disabled={isBusy}
-                  onClick={() =>
-                    void pickDisputeReason(viewer === "client" ? "client-cancel" : "provider-cancel")
-                  }
+                  onClick={() => setWalletConfirm({
+                    kind: "dispute",
+                    address: session!.walletAddress,
+                    reason: viewer === "client" ? "client-cancel" : "provider-cancel",
+                  })}
                 >
                   {busyAction === "dispute" ? "Opening…" : "Cancel booking"}
                 </button>
               )}
-              <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setDisputeStep({ kind: "picking-reason" })}>
-                Open a dispute
-              </button>
+              {canDispute && (
+                <button type="button" className="button-ghost" disabled={isBusy} aria-label="Open a dispute" onClick={() => setDisputeStep({ kind: "picking-reason" })}>
+                  Open a dispute
+                </button>
+              )}
             </>
           )}
         </div>
@@ -528,7 +680,7 @@ export function BookingActions({
         <div className="booking-card__balance-actions">
           <p className="booking-card__balance-note">{LOCAL_CURRENCY_UNAVAILABLE_NOTE}</p>
           <div className="booking-card__actions">
-            <button type="button" className="button-primary" disabled={isBusy} onClick={() => void handlePayBalance()}>
+            <button type="button" className="button-primary" disabled={isBusy} onClick={() => setWalletConfirm({ kind: "pay-balance", address: session!.walletAddress })}>
               {busyAction === "pay-balance"
                 ? "Confirm with your passkey…"
                 : busyAction === "confirming-balance"
@@ -541,20 +693,34 @@ export function BookingActions({
 
       {canMarkCash && !confirmingCash && disputeStep.kind === "idle" && (
         <div className="booking-card__actions">
-          <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setConfirmingCash(true)}>
+          <button type="button" className="button-ghost" disabled={isBusy} aria-label="Mark paid in person" onClick={() => setConfirmingCash(true)}>
             Mark paid in person
           </button>
         </div>
+      )}
+
+      {canMarkArrived && !confirmingCash && disputeStep.kind === "idle" && (
+        <div className="booking-card__actions">
+          <button type="button" className="button-primary" disabled={isBusy} onClick={() => void handleMarkArrived()}>
+            {busyAction === "mark-arrived" ? "Marking…" : "Mark client arrived"}
+          </button>
+        </div>
+      )}
+
+      {arrivedAt && viewer === "client" && (
+        <p className="booking-card__notice" aria-live="polite">
+          Marked arrived
+        </p>
       )}
 
       {confirmingCash && (
         <div className="booking-card__dispute-panel">
           <p>Confirm this client already paid the {formatTryAmount(balance.amount)} balance in person.</p>
           <div className="booking-card__actions">
-            <button type="button" className="button-primary" disabled={isBusy} onClick={() => void handleMarkCash()}>
+            <button type="button" className="button-primary" disabled={isBusy} aria-label="Confirm paid in person" onClick={() => void handleMarkCash()}>
               {busyAction === "mark-cash" ? "Saving…" : "Confirm, paid in person"}
             </button>
-            <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setConfirmingCash(false)}>
+            <button type="button" className="button-ghost" disabled={isBusy} aria-label="Cancel" onClick={() => setConfirmingCash(false)}>
               Never mind
             </button>
           </div>
@@ -565,12 +731,36 @@ export function BookingActions({
         <div className="booking-card__dispute-panel">
           <p>What's this about?</p>
           <div className="booking-card__actions">
+            <label>
+              Note (optional)
+              <input
+                className="input"
+                value={disputeNote}
+                onChange={(e) => setDisputeNote(e.target.value)}
+                placeholder="Add a note about this dispute"
+              />
+            </label>
+            <label>
+              Evidence hash (optional)
+              <input
+                className="input"
+                value={disputeEvidenceHash}
+                onChange={(e) => setDisputeEvidenceHash(e.target.value)}
+                placeholder="SHA-256 hash of a document (64 hex chars)"
+              />
+            </label>
             {DISPUTE_REASON_OPTIONS[viewer].map((option) => (
-              <button key={option.value} type="button" className="button-ghost" disabled={isBusy} onClick={() => void pickDisputeReason(option.value)}>
+              <button
+                key={option.value}
+                type="button"
+                className="button-ghost"
+                disabled={isBusy}
+                onClick={() => setWalletConfirm({ kind: "dispute", address: session!.walletAddress, reason: option.value })}
+              >
                 {option.label}
               </button>
             ))}
-            <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setDisputeStep({ kind: "idle" })}>
+            <button type="button" className="button-ghost" disabled={isBusy} aria-label="Cancel" onClick={() => setDisputeStep({ kind: "idle" })}>
               Never mind
             </button>
           </div>
@@ -581,21 +771,47 @@ export function BookingActions({
         <div className="booking-card__dispute-panel">
           <p>{policyStatement(disputeStep.suggestedOutcome, formatTryAmount(deposit.amount), viewer)}</p>
           <p>This needs resolution. Pactly will resolve it as the named dispute resolver -- nothing moves until then.</p>
-          <div className="booking-card__actions">
-            <button type="button" className="button-primary" disabled={isBusy} onClick={() => void confirmDispute()}>
-              {busyAction === "dispute" ? "Confirm with your passkey…" : "Confirm and open dispute"}
-            </button>
-            <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setDisputeStep({ kind: "idle" })}>
-              Never mind
-            </button>
-          </div>
+          <WalletAddressConfirm
+            address={session!.walletAddress}
+            confirmLabel={busyAction === "dispute" ? "Confirm with your passkey…" : "Confirm and open dispute"}
+            cancelLabel="Never mind"
+            busy={isBusy}
+            onConfirm={() => void confirmDispute()}
+            onCancel={() => setDisputeStep({ kind: "idle" })}
+          />
         </div>
       )}
 
       {notice && (
-        <p className={`booking-card__notice${notice.alert ? " booking-card__notice--alert" : ""}`} aria-live="polite">
+        <p
+          ref={notice.alert ? errorNoticeRef : undefined}
+          className={`booking-card__notice${notice.alert ? " booking-card__notice--alert" : ""}`}
+          role={notice.alert ? "alert" : undefined}
+          aria-live={notice.alert ? "assertive" : "polite"}
+          tabIndex={notice.alert ? -1 : undefined}
+        >
           {notice.text}
         </p>
+      )}
+
+      {canWithdrawDispute && disputeStep.kind === "idle" && (
+        <div className="booking-card__dispute-panel">
+          <p>You opened this dispute. You can withdraw it to restore the booking to locked -- the deposit stays where it was, and the dispute note remains on record.</p>
+          {withdrawConfirm ? (
+            <div className="booking-card__actions">
+              <button type="button" className="button-primary" disabled={isBusy} onClick={() => void handleWithdrawDispute()}>
+                {busyAction === "withdraw-dispute" ? "Withdrawing…" : "Confirm withdrawal"}
+              </button>
+              <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setWithdrawConfirm(false)}>
+                Never mind
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setWithdrawConfirm(true)}>
+              Withdraw dispute
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

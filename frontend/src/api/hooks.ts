@@ -2,6 +2,7 @@
  * for provider/category data. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { apiGet, apiPost, apiPut, ApiError, apiDelete } from "./client";
 import { apiDelete, apiGet, apiPost, apiPut, ApiError } from "./client";
 import type {
   ActionResponse,
@@ -10,6 +11,7 @@ import type {
   BalancePaymentSubmitResponse,
   BookingView,
   CategoriesResponse,
+  CloseProviderDateResponse,
   DiscoverFiltersParams,
   DisputeOutcome,
   DisputeReason,
@@ -17,8 +19,11 @@ import type {
   HoldSlotResponse,
   LockResponse,
   MyBookingsResponse,
+  MyEventsResponse,
   OpenDisputeResponse,
+  ProofResponse,
   ProviderBookingsResponse,
+  ProviderBreak,
   ProviderProfile,
   ProvidersResponse,
   QuoteResponse,
@@ -36,11 +41,17 @@ import type {
   OwnProviderApplicationResponse,
   ProviderApplicationInput,
   ProviderApplicationOutcome,
+  ProviderReview,
   RateResponse,
+  SaveShopResponse,
+  UnsaveShopResponse,
+  IsShopSavedResponse,
+  SavedShopsResponse,
   ShopReportSubmitResponse,
   ShopReportsListResponse,
+  ClosedDatesResponse,
+  ProviderProfileEditInput,
 } from "./types";
-import { FALLBACK_TRY_PER_USDC } from "../lib/money";
 import type { Session } from "../wallet";
 
 export function useCategories() {
@@ -74,6 +85,7 @@ function buildProvidersPath(filters: DiscoverFiltersParams): string {
   if (filters.maxPrice !== undefined) params.set("maxPrice", filters.maxPrice);
   if (filters.maxDepositBps !== undefined) params.set("maxDepositBps", String(filters.maxDepositBps));
   if (filters.when) params.set("when", filters.when);
+  if (filters.sort) params.set("sort", filters.sort);
   const query = params.toString();
   return query ? `/providers?${query}` : "/providers";
 }
@@ -106,12 +118,12 @@ export function useProviderSuggestions(query: string) {
   });
 }
 
-/** The public `GET /providers/:id` view -- no auth, no retry on a 404
+/** The public `GET /providers/:id` view -- optional auth, no retry on a 404
  * (an unapproved/unknown id will not become approved by retrying). */
-export function usePublicProviderProfile(id: string | undefined) {
+export function usePublicProviderProfile(id: string | undefined, token?: string) {
   return useQuery({
-    queryKey: ["providers", id],
-    queryFn: () => apiGet<ProviderProfile>(`/providers/${id}`),
+    queryKey: ["providers", id, token],
+    queryFn: () => apiGet<ProviderProfile>(`/providers/${id}`, token),
     enabled: Boolean(id),
     retry: false,
   });
@@ -160,6 +172,7 @@ export interface ProviderRulesInput {
   priceAmount: string;
   depositRateBps: number;
   cancellationWindowHours: number;
+  maxBookingDaysAhead: number | null;
   bufferMinutes: number;
 }
 
@@ -167,6 +180,42 @@ export function useUpdateProviderRules(session: Session | undefined) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: ProviderRulesInput) => apiPut<ProviderProfile>("/me/provider/rules", input, session?.token),
+    onSuccess: (profile) => {
+      queryClient.setQueryData(OWN_PROVIDER_KEY(session?.walletAddress), profile);
+    },
+  });
+}
+
+/** Issue #62: `PUT /me/provider/pause` -- the shop's own pause/resume of
+ * new bookings (idempotent on the server; the response seeds the cache). */
+export function useSetProviderBookingsPaused(session: Session | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (paused: boolean) => apiPut<ProviderProfile>("/me/provider/pause", { paused }, session?.token),
+    onSuccess: (profile) => {
+      queryClient.setQueryData(OWN_PROVIDER_KEY(session?.walletAddress), profile);
+    },
+  });
+}
+
+/** Issue #64: `PUT /me/provider/timezone` -- the shop's own IANA zone for
+ * slot labels. Stored instants are untouched. */
+export function useUpdateProviderTimezone(session: Session | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (timezone: string) => apiPut<ProviderProfile>("/me/provider/timezone", { timezone }, session?.token),
+    onSuccess: (profile) => {
+      queryClient.setQueryData(OWN_PROVIDER_KEY(session?.walletAddress), profile);
+    },
+  });
+}
+
+/** Issue #65: `PUT /me/provider/breaks` -- replaces the shop's weekly
+ * breaks; the response carries the pruned slot set too. */
+export function useUpdateProviderBreaks(session: Session | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (breaks: ProviderBreak[]) => apiPut<ProviderProfile>("/me/provider/breaks", { breaks }, session?.token),
     onSuccess: (profile) => {
       queryClient.setQueryData(OWN_PROVIDER_KEY(session?.walletAddress), profile);
     },
@@ -183,52 +232,21 @@ export function useUpdateProviderAvailability(session: Session | undefined) {
   });
 }
 
-const CLOSED_DATES_KEY = (walletAddress: string | undefined) => ["me", "provider", "closed-dates", walletAddress] as const;
-
-/** The shop's one-off closures. Kept separate from the slot pattern so
- * closing a day never edits the repeating week. */
-export function useClosedDates(session: Session | undefined) {
-  return useQuery({
-    queryKey: CLOSED_DATES_KEY(session?.walletAddress),
-    queryFn: () => apiGet<ClosedDatesResponse>("/me/provider/closed-dates", session?.token),
-    enabled: Boolean(session),
-    retry: false,
-  });
-}
-
-export function useCloseDate(session: Session | undefined) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (date: string) => apiPut<ClosedDatesResponse>(`/me/provider/closed-dates/${date}`, {}, session?.token),
-    onSuccess: (result) => {
-      queryClient.setQueryData(CLOSED_DATES_KEY(session?.walletAddress), result);
-      queryClient.invalidateQueries({ queryKey: ["providers"] });
-    },
-  });
-}
-
-export function useReopenDate(session: Session | undefined) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (date: string) => apiDelete<ClosedDatesResponse>(`/me/provider/closed-dates/${date}`, session?.token),
-    onSuccess: (result) => {
-      queryClient.setQueryData(CLOSED_DATES_KEY(session?.walletAddress), result);
-      queryClient.invalidateQueries({ queryKey: ["providers"] });
-    },
-  });
-}
-
-/** An approved shop's text edits. The response has the original price and
- * deposit, so the form can show what stayed frozen. */
-export function useUpdateProviderProfile(session: Session | undefined) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: ProviderProfileEditInput) => apiPut<ProviderProfile>("/me/provider/profile", input, session?.token),
-    onSuccess: (profile) => {
-      queryClient.setQueryData(OWN_PROVIDER_KEY(session?.walletAddress), profile);
-      queryClient.invalidateQueries({ queryKey: ["providers"] });
-    },
-  });
+/** `POST /me/provider/availability/close-date` -- closes one local calendar
+ * date: its unpaid holds are released (no deposit is taken from those
+ * clients) and its open slots are removed. A funded booking is never
+ * released; the response names it in `needsResolution`. */
+export function closeProviderDate(
+  date: string,
+  session: Session,
+  endDate: string = date,
+  tzOffsetMinutes = new Date().getTimezoneOffset(),
+): Promise<CloseProviderDateResponse> {
+  return apiPost<CloseProviderDateResponse>(
+    "/me/provider/availability/close-date",
+    { date, endDate, tzOffsetMinutes },
+    session.token,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -265,12 +283,33 @@ export function useHoldSlot() {
   });
 }
 
+/** `POST /bookings/:id/reschedule` -- move a locked booking to another open
+ * slot of the same shop while inside its free-cancellation window. The
+ * escrow contract, amount and parties are untouched; no second escrow is
+ * deployed. */
+export function rescheduleBooking(bookingId: string, slotStartsAt: number, session: Session): Promise<BookingView> {
+  return apiPost<BookingView>(`/bookings/${bookingId}/reschedule`, { slotStartsAt }, session.token);
+}
+
 export function lockDeposit(bookingId: string, session: Session, rebuild = false): Promise<LockResponse> {
   return apiPost<LockResponse>(`/bookings/${bookingId}/lock`, rebuild ? { rebuild: true } : {}, session.token);
 }
 
-export function fundDeposit(bookingId: string, session: Session): Promise<FundResponse> {
-  return apiPost<FundResponse>(`/bookings/${bookingId}/fund`, {}, session.token);
+export function fundDeposit(bookingId: string, session: Session, assertionToken?: string): Promise<FundResponse> {
+  return apiPost<FundResponse>(`/bookings/${bookingId}/fund`, {}, session.token, { assertionToken });
+}
+
+/** `GET /bookings/:id` once, outside the poll -- what the booking screen
+ * reads the moment a hold comes back, so a booking whose escrow was
+ * already created (issue #5) or whose deploy history matters (issue #7) is
+ * known before the client taps anything. */
+export function getBooking(bookingId: string, session: Session): Promise<BookingView> {
+  return apiGet<BookingView>(`/bookings/${bookingId}`, session.token);
+}
+
+/** Runs one chain reconcile for this booking and returns its updated view. */
+export function reconcileBooking(bookingId: string, session: Session): Promise<BookingView> {
+  return apiPost<BookingView>(`/bookings/${bookingId}/reconcile`, {}, session.token);
 }
 
 export function submitSignedTransaction(bookingId: string, signedXdr: string, session: Session): Promise<SubmitResponse> {
@@ -298,22 +337,33 @@ function sleep(ms: number): Promise<void> {
  * would just mask a genuine, permanent refusal as a slow success. Any
  * other failure (`BOOKING_STATE`, a network drop, `401`) is rethrown
  * immediately, unretried.
+ *
+ * Issue #5 adds one more retryable code: `DEPOSIT_STATUS_UNAVAILABLE`, the
+ * backend's own "the network could not be asked whether the fund you
+ * already built has landed" -- nothing moved, so asking again is the whole
+ * answer. `DEPOSIT_LANDED`, by contrast, is never retried: that one means
+ * the money is already in, and the screen's job is to wait for the
+ * confirmation, not to build a second fund.
  */
 export async function fundDepositWithRetry(
   bookingId: string,
   session: Session,
   deploySubmittedAtMs: number,
+  assertionToken?: string,
   attempts = 5,
   delayMs = 2500,
 ): Promise<FundResponse> {
   const REJECTED_RETRY_WINDOW_MS = 30_000;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await fundDeposit(bookingId, session);
+      return await fundDeposit(bookingId, session, assertionToken);
     } catch (error) {
       const withinRejectedWindow = Date.now() - deploySubmittedAtMs < REJECTED_RETRY_WINDOW_MS;
       const retryable =
-        error instanceof ApiError && (error.code === "ESCROW_UNAVAILABLE" || (error.code === "ESCROW_REJECTED" && withinRejectedWindow));
+        error instanceof ApiError &&
+        (error.code === "ESCROW_UNAVAILABLE" ||
+          error.code === "DEPOSIT_STATUS_UNAVAILABLE" ||
+          (error.code === "ESCROW_REJECTED" && withinRejectedWindow));
       if (!retryable || attempt === attempts) {
         throw error;
       }
@@ -322,6 +372,16 @@ export async function fundDepositWithRetry(
   }
   // Unreachable -- the loop above always returns or throws.
   throw new Error("fundDepositWithRetry: exhausted attempts without returning or throwing");
+}
+
+/** Public shareable proof for a deployed booking -- no auth. */
+export function useProof(id: string | undefined) {
+  return useQuery({
+    queryKey: ["proof", id],
+    queryFn: () => apiGet<ProofResponse>(`/proof/${id}`),
+    enabled: Boolean(id),
+    retry: false,
+  });
 }
 
 /** `GET /bookings/:id`, polled while the booking hasn't reached a terminal
@@ -364,6 +424,17 @@ export function useMyBookings(session: Session | undefined) {
   });
 }
 
+/** Issue #31: the signed-in wallet's own in-app event list (lock, release,
+ * dispute, resolve) across every booking they are a party to, newest first. */
+export function useMyEvents(session: Session | undefined) {
+  return useQuery({
+    queryKey: ["me", "events", session?.walletAddress],
+    queryFn: () => apiGet<MyEventsResponse>("/me/events", session?.token),
+    enabled: Boolean(session),
+    retry: false,
+  });
+}
+
 /** `GET /me/provider/bookings` -- the provider panel's "Bookings" view. */
 export function useProviderBookings(session: Session | undefined) {
   return useQuery({
@@ -392,8 +463,8 @@ export function approveAppointment(bookingId: string, session: Session): Promise
   return apiPost<ActionResponse>(`/bookings/${bookingId}/approve`, {}, session.token);
 }
 
-export function releaseDeposit(bookingId: string, session: Session): Promise<ReleaseDepositResponse> {
-  return apiPost<ReleaseDepositResponse>(`/bookings/${bookingId}/release`, {}, session.token);
+export function releaseDeposit(bookingId: string, session: Session, assertionToken: string): Promise<ActionResponse> {
+  return apiPost<ActionResponse>(`/bookings/${bookingId}/release`, {}, session.token, { assertionToken });
 }
 
 /** Builds the unsigned start-dispute XDR and, in the same response, the
@@ -402,16 +473,31 @@ export function releaseDeposit(bookingId: string, session: Session): Promise<Rel
  * resolution" -- policy guidance stated first, chain state kept separate).
  * Building this XDR has no on-chain effect by itself; nothing moves unless
  * the caller goes on to sign and submit it. */
-export function openDispute(bookingId: string, reason: DisputeReason, session: Session): Promise<OpenDisputeResponse> {
-  return apiPost<OpenDisputeResponse>(`/bookings/${bookingId}/dispute`, { reason }, session.token);
+export function openDispute(
+  bookingId: string,
+  reason: DisputeReason,
+  session: Session,
+  assertionToken: string,
+): Promise<OpenDisputeResponse> {
+  return apiPost<OpenDisputeResponse>(`/bookings/${bookingId}/dispute`, { reason }, session.token, { assertionToken });
 }
 
 /** Pactly's own dispute-resolver signature -- only ever callable by the
  * admin wallet that is also `TRUSTLESS_WORK_PLATFORM_ADDRESS` (the backend
  * enforces this; `ResolutionsPage.tsx` just calls it and shows whatever
  * comes back, including a `403 NOT_DISPUTE_RESOLVER`). */
-export function resolveDispute(bookingId: string, outcome: DisputeOutcome, session: Session): Promise<ResolveDisputeResponse> {
-  return apiPost<ResolveDisputeResponse>(`/admin/bookings/${bookingId}/resolve`, { outcome }, session.token);
+export function resolveDispute(
+  bookingId: string,
+  outcome: DisputeOutcome,
+  session: Session,
+  assertionToken: string,
+): Promise<ResolveDisputeResponse> {
+  return apiPost<ResolveDisputeResponse>(
+    `/admin/bookings/${bookingId}/resolve`,
+    { outcome },
+    session.token,
+    { assertionToken },
+  );
 }
 
 /** `GET /admin/disputes` -- the admin "Resolutions" list. No retry: a
@@ -443,8 +529,33 @@ export function submitBalancePayment(bookingId: string, signedXdr: string, sessi
   return apiPost<BalancePaymentSubmitResponse>(`/bookings/${bookingId}/balance/submit`, { signedXdr }, session.token);
 }
 
+/** The shop declines an unlocked hold on its own slot. */
+export function declineHold(bookingId: string, session: Session): Promise<{ ok: true }> {
+  return apiPost<{ ok: true }>(`/bookings/${bookingId}/decline`, {}, session.token);
+}
+
 export function markBalancePaidCash(bookingId: string, session: Session): Promise<{ ok: true }> {
   return apiPost<{ ok: true }>(`/bookings/${bookingId}/balance/mark-cash`, {}, session.token);
+}
+
+export function markBookingArrived(bookingId: string, session: Session): Promise<{ ok: true }> {
+  return apiPost<{ ok: true }>(`/bookings/${bookingId}/arrived`, {}, session.token);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #77: shop late note on a locked booking.
+// ---------------------------------------------------------------------------
+
+export interface LateNoteResponse {
+  lateNote: string | null;
+}
+
+export function getLateNote(bookingId: string, session: Session): Promise<LateNoteResponse> {
+  return apiGet<LateNoteResponse>(`/bookings/${bookingId}/late-note`, session.token);
+}
+
+export function setLateNote(bookingId: string, lateNote: string | null, session: Session): Promise<{ ok: true }> {
+  return apiPost<{ ok: true }>(`/bookings/${bookingId}/late-note`, { lateNote }, session.token);
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +594,50 @@ export function getLocalDeposit(bookingId: string, session: Session): Promise<Lo
 
 export function simulateLocalDeposit(bookingId: string, session: Session): Promise<LocalDepositView> {
   return apiPost<LocalDepositView>(`/bookings/${bookingId}/deposit/local/simulate`, {}, session.token);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #1 (Story 2.3): provider cash-out. The balance and the list are
+// cached queries; start/submit are imperative because each waits on a
+// wallet signature.
+// ---------------------------------------------------------------------------
+
+const CASH_OUT_KEY = (walletAddress: string | undefined) => ["me", "provider", "cash-out", walletAddress] as const;
+
+export function useCashOutBalance(session: Session | undefined) {
+  return useQuery({
+    queryKey: [...CASH_OUT_KEY(session?.walletAddress), "balance"],
+    queryFn: () => apiGet<CashOutBalance>("/me/provider/cash-out/balance", session?.token),
+    enabled: Boolean(session),
+  });
+}
+
+export function useCashOuts(session: Session | undefined) {
+  return useQuery({
+    queryKey: [...CASH_OUT_KEY(session?.walletAddress), "list"],
+    queryFn: () => apiGet<CashOutsResponse>("/me/provider/cash-outs", session?.token),
+    enabled: Boolean(session),
+  });
+}
+
+export function requestCashOutAnchorChallenge(session: Session): Promise<AnchorChallengeResponse> {
+  return apiPost<AnchorChallengeResponse>("/me/provider/anchor/challenge", {}, session.token);
+}
+
+export function verifyCashOutAnchorChallenge(signedXdr: string, session: Session): Promise<{ ok: true }> {
+  return apiPost<{ ok: true }>("/me/provider/anchor/verify", { signedXdr }, session.token);
+}
+
+export function startCashOut(amount: string, session: Session): Promise<StartCashOutResponse> {
+  return apiPost<StartCashOutResponse>("/me/provider/cash-out", { amount }, session.token);
+}
+
+export function submitCashOut(cashOutId: string, signedXdr: string, session: Session): Promise<CashOutView> {
+  return apiPost<CashOutView>(`/me/provider/cash-out/${encodeURIComponent(cashOutId)}/submit`, { signedXdr }, session.token);
+}
+
+export function getCashOut(cashOutId: string, session: Session): Promise<CashOutView> {
+  return apiGet<CashOutView>(`/me/provider/cash-out/${encodeURIComponent(cashOutId)}`, session.token);
 }
 
 // ---------------------------------------------------------------------------
@@ -527,19 +682,17 @@ export function useSubmitProviderApplication(session: Session | undefined) {
   });
 }
 
-/** Live deposit for the apply form -- the number on screen is whatever
- * this returns. Disabled until both price and rate look parseable; a
- * 400 from the server is a failed preview (caller blocks submit). */
-export function useApplicationDepositPreview(
-  session: Session | undefined,
-  input: DepositPreviewInput | undefined,
-) {
-  return useQuery({
-    queryKey: ["me", "provider", "application", "deposit-preview", session?.walletAddress, input?.priceAmount, input?.depositRateBps],
-    queryFn: () =>
-      apiPost<DepositPreviewResponse>("/me/provider/application/deposit-preview", input, session?.token),
-    enabled: Boolean(session && input?.priceAmount && Number.isInteger(input.depositRateBps)),
-    retry: false,
+export function useUpdateProviderApplication(session: Session | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ProviderApplicationInput) =>
+      apiPut<OwnProviderApplicationResponse>("/me/provider/application", input, session?.token),
+    onSuccess: (response) => {
+      queryClient.setQueryData(OWN_APPLICATION_KEY(session?.walletAddress), response.application);
+      // The same fields live on the unapproved profile; its cached view must
+      // reflect the correction (location included) without re-approving it.
+      void queryClient.invalidateQueries({ queryKey: OWN_PROVIDER_KEY(session?.walletAddress) });
+    },
   });
 }
 
@@ -562,21 +715,27 @@ export function decideProviderApplication(
 }
 
 // ---------------------------------------------------------------------------
-// TRY display rate. End users never see the escrow asset: every amount is
-// shown in lira at this rate (`components/TryAmount.tsx`).
+// Anchor local-currency rate. End users never see the escrow asset.
 // ---------------------------------------------------------------------------
 
 export interface TryRate {
-  /** TRY per 1 USDC, decimal string. */
+  /** Local currency units per 1 USDC, decimal string. */
   rate: string;
   /** `true` while `GET /rate` has not answered (or failed) and the built-in
    * constant is in use -- callers prefix such amounts with "≈". */
   isFallback: boolean;
+  currency: string;
+  decimals: number;
   /** UTC epoch seconds, absent on fallback. */
   quotedAt?: number;
 }
 
-const FALLBACK_TRY_RATE: TryRate = { rate: FALLBACK_TRY_PER_USDC, isFallback: true };
+const FALLBACK_TRY_RATE: TryRate = {
+  rate: "",
+  isFallback: true,
+  currency: "",
+  decimals: 0,
+};
 
 /** `GET /rate`, cached for a minute, one retry. Never throws to the
  * caller: a failure (or the endpoint not existing yet) falls back to
@@ -584,18 +743,67 @@ const FALLBACK_TRY_RATE: TryRate = { rate: FALLBACK_TRY_PER_USDC, isFallback: tr
  * never blank an amount. */
 export function useTryRate(): TryRate {
   const query = useQuery({
-    queryKey: ["rate", "TRY"],
+    queryKey: ["rate"],
     queryFn: () => apiGet<RateResponse>("/rate"),
     staleTime: 60_000,
     retry: 1,
     select: (data): TryRate => {
-      if (typeof data?.rate !== "string" || !/^\d+(\.\d+)?$/.test(data.rate) || Number(data.rate) <= 0) {
+      if (
+        typeof data?.rate !== "string"
+        || !/^\d+(\.\d+)?$/.test(data.rate)
+        || Number(data.rate) <= 0
+        || typeof data.currency !== "string"
+        || data.currency.trim() === ""
+        || !Number.isInteger(data.decimals)
+        || data.decimals < 0
+        || data.decimals > 7
+      ) {
         return FALLBACK_TRY_RATE;
       }
-      return { rate: data.rate, isFallback: false, quotedAt: data.quotedAt };
+      return {
+        rate: data.rate,
+        isFallback: false,
+        currency: data.currency.trim(),
+        decimals: data.decimals,
+        quotedAt: data.quotedAt,
+      };
     },
   });
   return query.data ?? FALLBACK_TRY_RATE;
+}
+
+// ---------------------------------------------------------------------------
+// Saved shops: a client's personal list of shops they want to book again.
+// ---------------------------------------------------------------------------
+
+/** Save a shop for the signed-in client. */
+export async function saveShop(providerProfileId: string, token: string): Promise<SaveShopResponse> {
+  return apiPost<SaveShopResponse>(`/providers/${providerProfileId}/save`, {}, token);
+}
+
+/** Unsave a shop for the signed-in client. */
+export async function unsaveShop(providerProfileId: string, token: string): Promise<UnsaveShopResponse> {
+  return apiDelete<UnsaveShopResponse>(`/providers/${providerProfileId}/save`, token);
+}
+
+/** Check if a shop is saved by the signed-in client. */
+export function useIsShopSaved(providerProfileId: string | undefined, session: Session | undefined) {
+  return useQuery({
+    queryKey: ["saved-shops", "check", providerProfileId, session?.walletAddress],
+    queryFn: () => apiGet<IsShopSavedResponse>(`/providers/${providerProfileId}/saved`, session?.token),
+    enabled: Boolean(providerProfileId && session),
+    retry: false,
+  });
+}
+
+/** List all saved shops for the signed-in client. */
+export function useSavedShops(session: Session | undefined) {
+  return useQuery({
+    queryKey: ["saved-shops", session?.walletAddress],
+    queryFn: () => apiGet<SavedShopsResponse>("/me/saved-shops", session?.token),
+    enabled: Boolean(session),
+    retry: false,
+  });
 }
 
 // ---------------------------------------------------------------------------

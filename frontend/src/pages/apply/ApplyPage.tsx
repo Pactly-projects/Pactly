@@ -4,18 +4,18 @@ import { HourglassIcon, SealCheckIcon, StorefrontIcon, WarningCircleIcon } from 
 
 import { ApiError } from "../../api/client";
 import {
-  useApplicationDepositPreview,
   useCategories,
   useOwnProviderApplication,
   useOwnProviderProfile,
   useSubmitProviderApplication,
   useTryRate,
+  useUpdateProviderApplication,
 } from "../../api/hooks";
 import type { ProviderApplication } from "../../api/types";
 import { PageMasthead } from "../../components/PageMasthead";
 import { SignInPanel } from "../../components/SignInPanel";
 import { useFormatTry } from "../../components/TryAmount";
-import { tryToUsdcSmallestUnit, usdcToTry } from "../../lib/money";
+import { currencyToUsdcSmallestUnit, usdcToCurrency } from "../../lib/money";
 import { formatSessionFormat } from "../../lib/sessionFormat";
 import { getSession, signOut, type Session } from "../../wallet";
 
@@ -53,16 +53,16 @@ const EMPTY_FORM: FormValues = {
  * in TRY at `rate` and converted back on submit -- a re-application may
  * therefore land a smallest-unit or so away from the rejected one, which
  * is fine: it is a fresh application, not an edit of a live price. */
-function formFromApplication(application: ProviderApplication, rate: string): FormValues {
+function formFromApplication(application: ProviderApplication, rate: string, decimals: number): FormValues {
   return {
     name: application.name,
     title: application.title,
     categoryId: application.category.id,
-    location: "",
+    location,
     serviceDescription: application.serviceDescription,
     sessionFormat: application.sessionFormat,
     sessionLengthMinutes: String(application.sessionLengthMinutes),
-    price: usdcToTry(application.price.amount, rate),
+    price: usdcToCurrency(application.price.amount, rate, decimals),
     depositRatePercent: String(application.depositRateBps / 100),
     cancellationWindowHours: String(application.cancellationWindowHours),
   };
@@ -82,7 +82,7 @@ export function ApplyPage() {
   const applicationQuery = useOwnProviderApplication(session);
   const profileQuery = useOwnProviderProfile(session);
   const submit = useSubmitProviderApplication(session);
-  const { rate } = useTryRate();
+  const { rate, decimals } = useTryRate();
 
   function handleSignOut(): void {
     signOut();
@@ -131,6 +131,7 @@ export function ApplyPage() {
         </ol>
         <SignInPanel
           onSignedIn={setSession}
+          onRateLimited={(waitMs) => setError(`Too many failed sign-in attempts. Please wait ${Math.ceil(waitMs / 1000)} second${Math.ceil(waitMs / 1000) !== 1 ? "s" : ""} before trying again.`}
           intro="Sign in with your passkey — no email, no password, no wallet app. First time here? The same tap creates your account."
         />
       </div>
@@ -182,6 +183,23 @@ export function ApplyPage() {
             </div>
           </div>
         </div>
+
+        <div className="card" style={{ marginTop: "var(--space-6)" }}>
+          <h2 style={{ fontSize: "var(--text-18)", marginTop: 0 }}>Fix a typo or change a detail</h2>
+          <p style={{ marginTop: 0 }}>
+            You can correct anything below while Pactly is still reviewing your application. Saving changes does not
+            approve your shop -- it stays in the queue with the new details.
+          </p>
+          <ApplicationForm
+            key={`edit-${application.id}`}
+            initial={formFromApplication(application, rate, profile?.location ?? "")}
+            categories={categoriesQuery.data?.categories ?? []}
+            pending={update.isPending}
+            error={update.error}
+            submitLabel="Save changes"
+            onSubmit={(input) => update.mutate(input)}
+          />
+        </div>
       </div>
     );
   }
@@ -232,7 +250,7 @@ export function ApplyPage() {
       <ApplicationForm
         key={application?.id ?? "new"}
         session={session}
-        initial={application ? formFromApplication(application, rate) : EMPTY_FORM}
+        initial={application ? formFromApplication(application, rate, decimals) : EMPTY_FORM}
         categories={categoriesQuery.data?.categories ?? []}
         pending={submit.isPending}
         error={submit.error}
@@ -248,10 +266,13 @@ interface ApplicationFormProps {
   categories: Array<{ id: string; name: string }>;
   pending: boolean;
   error: unknown;
+  /** Omitting it keeps the create/re-apply wording; a pending edit passes
+   * "Save changes" instead. */
+  submitLabel?: string;
   onSubmit: (input: Parameters<ReturnType<typeof useSubmitProviderApplication>["mutate"]>[0]) => void;
 }
 
-function ApplicationForm({ session, initial, categories, pending, error, onSubmit }: ApplicationFormProps) {
+function ApplicationForm({ initial, categories, pending, error, submitLabel, onSubmit }: ApplicationFormProps) {
   const [values, setValues] = useState<FormValues>(initial);
 
   const details = error instanceof ApiError ? ((error.details ?? {}) as Record<string, string>) : {};
@@ -262,11 +283,11 @@ function ApplicationForm({ session, initial, categories, pending, error, onSubmi
         ? "Connection dropped. Nothing was sent."
         : undefined;
 
-  const { rate } = useTryRate();
+  const { rate, currency, decimals, isFallback } = useTryRate();
   const formatTryAmount = useFormatTry();
   const [priceTouched, setPriceTouched] = useState(false);
   // Typed in TRY, sent in USDC smallest units (AD-7) at the rate on screen.
-  const priceSmallestUnit = tryToUsdcSmallestUnit(values.price, rate);
+  const priceSmallestUnit = isFallback ? undefined : currencyToUsdcSmallestUnit(values.price, rate, decimals);
   const depositRateBps = Math.round(Number(values.depositRatePercent) * 100);
   const previewInput =
     priceSmallestUnit && Number.isInteger(depositRateBps)
@@ -383,10 +404,10 @@ function ApplicationForm({ session, initial, categories, pending, error, onSubmi
       <h2 style={{ fontSize: "var(--text-18)", marginTop: "var(--space-4)" }}>Your rules</h2>
       <div className="apply-form__row">
         <div className="field">
-          <label htmlFor="apply-price">Price (TRY)</label>
+          <label htmlFor="apply-price">Price ({currency || "Currency unavailable"})</label>
           <input id="apply-price" inputMode="decimal" value={values.price} onChange={(e) => set("price", e.target.value)} onBlur={() => setPriceTouched(true)} placeholder="1200 or 1.200,50" required />
           {(priceTouched || values.price.trim() !== "") && !priceSmallestUnit && (
-            <p className="field__error">Enter the price in lira, e.g. 1200 or 1.200,50.</p>
+            <p className="field__error">Enter the price using up to {decimals} decimals.</p>
           )}
           {(details.priceAmount || previewDetails.priceAmount) && (
             <p className="field__error">{details.priceAmount ?? previewDetails.priceAmount}</p>
@@ -417,8 +438,8 @@ function ApplicationForm({ session, initial, categories, pending, error, onSubmi
       </div>
 
       <div style={{ marginTop: "var(--space-4)" }}>
-        <button type="submit" className="button-primary" disabled={pending || !previewReady || previewFailed}>
-          {pending ? "Sending…" : "Send application"}
+        <button type="submit" className="button-primary" disabled={pending}>
+          {pending ? (submitLabel ? "Saving…" : "Sending…") : (submitLabel ?? "Send application")}
         </button>
       </div>
     </form>

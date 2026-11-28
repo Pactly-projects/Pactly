@@ -15,6 +15,12 @@ import { cors } from "hono/cors";
 import type { Context, Next } from "hono";
 
 import {
+  beginMoneyAssertion,
+  finishMoneyAssertion,
+  requireFreshAssertion,
+  PasskeyNotRegisteredError,
+} from "./auth/assertion.js";
+import {
   buildPactlyChallenge,
   issuePactlyJwt,
   verifyPactlyChallenge,
@@ -47,24 +53,36 @@ import { AccountFundingError, InvalidXdrError, NoCustodialAccountError } from ".
 import { ensureAccountReady, ensureAccountReadyInBackground, type EnsureAccountReadyDeps } from "./custodial/funding.js";
 import { signXdrForWallet } from "./custodial/keys.js";
 import { getUserByWalletAddress } from "./db/users.js";
+import { getProviderProfileById } from "./db/providerProfiles.js";
+import { getSlotById } from "./db/availabilitySlots.js";
+import { listAdminDecisionAudit } from "./db/adminDecisionAudit.js";
 import { getCategoryById, getCategoryBySlug, insertCategory, updateCategoryVisibility } from "./db/categories.js";
 import { RateUnavailableError, getTryRate } from "./services/rate.js";
+import { UsdcTrustlineMissingError } from "./anchor/errors.js";
 import type { Db } from "./db/client.js";
 import {
   InvalidAvailabilitySlotsError,
   InvalidProviderProfileError,
   InvalidProviderRulesError,
+  InvalidSuspensionReasonError,
+  InvalidTimezoneError,
   NotAProviderError,
   ProviderNotApprovedError,
   ProviderNotFoundError,
   updateProviderProfile,
   getOwnProviderProfile,
   getPublicProviderProfile,
+  setProviderBookingsPaused,
   listCategoriesWithProviderCounts,
   listDiscoverProviders,
   suggestDiscoverQueries,
+  suggestProvidersForEmptySearch,
+  setProviderBreaks,
+  suspendProviderProfile,
+  unsuspendProviderProfile,
   updateProviderAvailability,
   updateProviderRules,
+  updateProviderTimezone,
   type DiscoverFilters,
 } from "./services/profile.js";
 import {
@@ -78,31 +96,41 @@ import {
   decideApplication,
   getOwnProviderApplication,
   listPendingApplications,
-  previewApplicationDeposit,
+  updateOwnProviderApplication,
 } from "./services/providerApplications.js";
 import {
   BookingActionPendingError,
   BalanceAlreadySettledError,
+  BookingDeployInFlightError,
+  DepositAlreadyLandedError,
   BookingEscrowStateError,
   BookingHoldExpiredError,
   BookingNotFoundError,
+  DisputeWindowClosedError,
+  BookingsPausedError,
   InvalidDisputeReasonError,
   NothingToPayError,
+  ShortDepositError,
   SlotTakenError,
   SlotUnavailableError,
   TooManyHoldsError,
+  ProviderSelfBookingError,
   XdrMismatchError,
   approveAppointment,
   buildBalancePayment,
+  cancelHold,
   completeAppointment,
+  declineHold,
   fundDeposit,
   getBookingForClient,
+  getBookingForClientOrProvider,
   getBookingView,
   holdSlot,
   listBookingsForClient,
   listBookingsForProvider,
   listOpenDisputes,
   lockDeposit,
+  markArrived,
   markBalancePaidCash,
   openDispute,
   releaseDeposit,
@@ -112,14 +140,35 @@ import {
   submitSignedTransaction,
   type BuildBalancePaymentDeps,
 } from "./services/booking.js";
+import { getProviderTrustlineStatus } from "./services/providerTrustline.js";
+import {
+  BookingOutsideCancellationWindowError,
+  InvalidCloseDateError,
+  closeProviderDate,
+  rescheduleLockedBooking,
+} from "./services/availability.js";
 import { EscrowApiError, EscrowConfigError, EscrowRequestError } from "./escrow/trustless-work/errors.js";
 import { defaultEscrowAdapter } from "./escrow/trustless-work/client.js";
+import { realListEscrows, runReconcilerOnce, type ReconcilerDeps } from "./escrow/trustless-work/reconciler.js";
+import { TransactionStatusUnavailableError } from "./escrow/transaction-status.js";
 import type { EscrowAdapter } from "./escrow/interface.js";
 import { PaymentFailedError, PaymentUnavailableError } from "./payments/errors.js";
 import type { SubmitPaymentDeps } from "./payments/stellar.js";
+import { InvalidBreaksError } from "./services/availability.js";
+import {
+  InvalidExportRangeError,
+  exportProviderBookings,
+  parseExportRange,
+} from "./services/bookingsExport.js";
 import { config } from "./config.js";
 import { DISPUTE_OUTCOMES, type DisputeOutcome, type DisputeReason } from "./db/schema.js";
-import { getBookingById } from "./db/bookings.js";
+import {
+  claimEscrowReconcileSync,
+  getBookingById,
+  setBookingNote,
+  clearBookingNote,
+  setLateNote,
+} from "./db/bookings.js";
 import {
   AmountOutOfRangeError,
   AnchorAuthError,
@@ -134,14 +183,22 @@ import {
   QuoteStaleError,
 } from "./anchor/errors.js";
 import { fetchIndicativePrice, type Sep38FetchLike } from "./anchor/sep38.js";
-import {
-  ClosedDateBookingError,
-  InvalidClosedDateError,
-  closeDate,
-  listClosedDatesForWallet,
-  reopenDate,
-} from "./services/availability.js";
 import type { AnchorFetchLike } from "./anchor/http.js";
+import type { UsdcTrustlineDeps } from "./anchor/trustline.js";
+import {
+  CashOutNotFoundError,
+  InsufficientBalanceError,
+  beginCashOutAnchorAuth,
+  completeCashOutAnchorAuth,
+  InvalidCashOutAmountError,
+  getCashOut,
+  getCashOutBalance,
+  listCashOuts,
+  pollCashOut,
+  startCashOut,
+  submitCashOut,
+  type CashOutDeps,
+} from "./services/cashOut.js";
 import {
   SandboxOnlyError,
   beginBookingAnchorAuth,
@@ -153,6 +210,15 @@ import {
   type ConfirmedQuote,
   type LocalDepositDeps,
 } from "./services/localDeposit.js";
+import { retryFailedDeposit } from "./services/localDeposit.js";
+import {
+  ShopNotFoundError as SavedShopNotFoundError,
+  ShopNotApprovedError,
+  saveShop,
+  unsaveShop,
+  isShopSaved,
+  getSavedShopsForClient,
+} from "./services/savedShops.js";
 import {
   InvalidReportReasonError,
   ReportRateLimitError,
@@ -186,10 +252,17 @@ export async function requirePactlyAuth(c: Context<{ Variables: Variables }>, ne
     return c.json({ code: "unauthorized", message: "Sign in required." }, 401);
   }
   try {
-    const { walletAddress } = await verifyPactlyJwt(token);
-    c.set("walletAddress", walletAddress);
+    const result = await verifyPactlyJwt(token);
+    c.set("walletAddress", result.walletAddress);
   } catch (error) {
     if (error instanceof PactlyJwtError) {
+      // Check if this was specifically an expired token
+      const cause = (error as Error).cause as Error | undefined;
+      const isExpired = cause && (cause.name === "JWTExpired" || cause.code === "ERR_JWT_EXPIRED");
+      
+      if (isExpired) {
+        return c.json({ code: "session_expired", message: "Session expired. Confirm again to continue." }, 401);
+      }
       return c.json({ code: "unauthorized", message: "Sign in required." }, 401);
     }
     throw error;
@@ -269,6 +342,11 @@ function parseDiscoverFilters(c: Context<{ Variables: Variables }>): DiscoverFil
     filters.availability = when as "24h" | "week";
   }
 
+  const sort = c.req.query("sort");
+  if (sort !== undefined && sort.trim().length > 0) {
+    filters.sort = sort.trim();
+  }
+
   return filters;
 }
 
@@ -278,6 +356,10 @@ export interface CreateAppOptions {
    * to exercise `502 ESCROW_REJECTED`/accepted-deploy paths without a real
    * Trustless Work API key. */
   escrowAdapter?: EscrowAdapter;
+  /** Overrides the manual booking reconcile read for route-level tests. */
+  reconcilerListEscrows?: ReconcilerDeps["listEscrows"];
+  /** Overrides the platform-role check for manual reconcile tests. */
+  reconcilerPlatformAddress?: string;
   /** Story 3.7: overrides `POST /bookings/:id/balance/pay`'s own network
    * seams (how the client's account is loaded, how the USDC asset is
    * resolved) -- same "inject the network access" discipline as
@@ -297,6 +379,10 @@ export interface CreateAppOptions {
    * path makes (toml, SEP-10/12/6, SEP-38 limits, Horizon trustline check,
    * change-trust build/submit) -- a test never reaches the live anchor. */
   localDepositDeps?: LocalDepositDeps;
+  /** Issue #1: overrides every network call the cash-out path makes (anchor
+   * SEP-6/12/38, Horizon balance, payment build/submit) -- a test never
+   * reaches the live anchor or RPC. */
+  cashOutDeps?: CashOutDeps;
   /** Passkey pivot: overrides the ceremony clock (`now`) so a test can
    * expire a challenge without waiting. */
   passkeyDeps?: PasskeyDeps;
@@ -308,6 +394,12 @@ export interface CreateAppOptions {
   /** Passkey pivot: overrides `GET /rate`'s anchor `fetch` seam --
    * defaults to `quoteFetchImpl`, since it is the same SEP-38 call. */
   rateFetchImpl?: Sep38FetchLike;
+  /** Issue #4: overrides the network seams behind "can this wallet hold
+   * USDC at all?" (Horizon account load, USDC discovery, trustline read)
+   * -- the same inject-the-network discipline as `localDepositDeps` above,
+   * so a test exercising the lock and provider-approval routes never
+   * reaches a real Horizon endpoint. */
+  usdcTrustlineDeps?: UsdcTrustlineDeps;
 }
 
 export function createApp(db: Db, options: CreateAppOptions = {}): App {
@@ -323,6 +415,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     ...options.localDepositDeps,
     fetchImpl: options.localDepositDeps?.fetchImpl ?? (quoteFetchImpl as AnchorFetchLike | undefined),
   };
+  const usdcTrustlineDeps = options.usdcTrustlineDeps ?? {};
 
   // Security headers middleware -- sets three API headers (AC1) and ensures
   // no wildcard CORS origin (AC3). Runs before every route.
@@ -495,12 +588,79 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     if (!contractId) {
       return c.json({ code: "invalid_request", message: "contractId is required." }, 400);
     }
+    // Issue #13: the browser's own Passkey Kit record is the only place the
+    // smart wallet's passkey public key exists, so it is recorded here, at
+    // session time, for the step-up assertion every money action requires.
+    const rawCredential: unknown = body?.credential;
+    const credential =
+      typeof rawCredential === "object" && rawCredential !== null &&
+      typeof (rawCredential as { id?: unknown }).id === "string" &&
+      typeof (rawCredential as { publicKey?: unknown }).publicKey === "string"
+        ? {
+            id: (rawCredential as { id: string }).id,
+            publicKey: (rawCredential as { publicKey: string }).publicKey,
+            transports: Array.isArray((rawCredential as { transports?: unknown }).transports)
+              ? ((rawCredential as { transports: unknown[] }).transports.filter((t): t is string => typeof t === "string"))
+              : undefined,
+          }
+        : undefined;
     try {
-      const session = await sessionForPasskeyKitWallet(db, contractId);
+      const session = await sessionForPasskeyKitWallet(db, contractId, credential);
       return c.json(session, 201);
     } catch (error) {
       if (error instanceof PasskeyKitAccountError) {
         return c.json({ code: "PASSKEY_KIT_ACCOUNT", message: error.message }, 400);
+      }
+      throw error;
+    }
+  });
+
+  // ---------------------------------------------------------------------
+  // Issue #13: a fresh passkey assertion before every money action. The
+  // options/verify pair is a normal WebAuthn ceremony against the caller's
+  // own credential; its result is a five-minute token the build routes
+  // below require (`requireFreshAssertion`). Browsing, discovery and
+  // opening the panel never touch these routes.
+  // ---------------------------------------------------------------------
+
+  app.post("/auth/assertion/options", requirePactlyAuth, async (c) => {
+    try {
+      const result = await beginMoneyAssertion(db, c.get("walletAddress"), passkeyDeps);
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof PasskeyNotRegisteredError) {
+        return c.json({ code: "PASSKEY_NOT_REGISTERED", message: error.message }, 404);
+      }
+      throw error;
+    }
+  });
+
+  app.post("/auth/assertion/verify", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    const assertionId = typeof body?.assertionId === "string" ? body.assertionId : undefined;
+    const response: unknown = body?.response;
+    if (!assertionId || typeof response !== "object" || response === null) {
+      return c.json({ code: "invalid_request", message: "assertionId and response are required." }, 400);
+    }
+    try {
+      const result = await finishMoneyAssertion(
+        db,
+        c.get("walletAddress"),
+        { assertionId, response },
+        passkeyDeps,
+      );
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof PasskeyUnknownError) {
+        // The credential row is gone (or was never recorded): the frontend
+        // reconnects its wallet once, which re-registers it, then retries.
+        return c.json(
+          { code: "PASSKEY_NOT_REGISTERED", message: "This account has no passkey on file yet. Sign in again to register one." },
+          404,
+        );
+      }
+      if (error instanceof PasskeyInvalidError) {
+        return c.json({ code: "PASSKEY_INVALID", message: error.message }, 400);
       }
       throw error;
     }
@@ -582,6 +742,52 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     return c.json({ categories });
   });
 
+  /**
+   * Public, shareable proof for a booking whose escrow contract has been
+   * deployed. Shows the shop, the appointment time, the deposit amount, the
+   * contract id, and the explorer/viewer links' raw inputs -- never the
+   * client's identity, any booking note, or another booking. A booking with
+   * no deployed contract (so no proof to show) is the same 404 as an
+   * unknown id.
+   */
+  app.get("/proof/:id", async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "NOT_FOUND", message: "No proof was found for this booking." }, 404);
+    }
+    const booking = await getBookingById(db, bookingId);
+    const hasDeployedContract = Boolean(
+      booking?.escrowContractId && (booking.escrowState !== null || booking.deploySubmittedAt !== null),
+    );
+    if (!booking || !hasDeployedContract) {
+      return c.json({ code: "NOT_FOUND", message: "No proof was found for this booking." }, 404);
+    }
+
+    const [profile, slot] = await Promise.all([
+      getProviderProfileById(db, booking.providerProfileId),
+      booking.slotId ? getSlotById(db, booking.slotId) : Promise.resolve(undefined),
+    ]);
+
+    const status = booking.escrowState === "released" ? "released" : booking.escrowState === "refunded" ? "cancelled" : "locked";
+
+    return c.json({
+      id: booking.id,
+      status,
+      shop: {
+        displayName: profile?.displayName ?? "",
+        title: profile?.title ?? "",
+        location: profile?.location ?? "",
+      },
+      slotStartsAt: slot?.startsAt ?? null,
+      deposit: { amount: booking.depositAmount, asset: "USDC" },
+      contractId: booking.escrowContractId,
+      // Issue #157: the release's own transaction (once the chain has moved
+      // the deposit) -- never the anchor cash-out id, which is a different
+      // fact entirely.
+      releaseTxHash: booking.escrowReleaseTxHash,
+    });
+  });
+
   /** Story 3.2/3.3: the Discover list. Approved providers only (enforced
    * in `listApprovedProviderProfilesForDiscover`, never by filtering
    * here) as card objects, soonest-open-slot first. `?category=<slug>`
@@ -594,7 +800,15 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     const category = c.req.query("category");
     const filters = parseDiscoverFilters(c);
     const providers = await listDiscoverProviders(db, category, filters);
-    return c.json({ providers });
+    // Issue #30: a search that matches nothing names the query already (the
+    // frontend echoes it) and points at the nearest category that does have
+    // approved shops, with up to three of them. Only a text search gets
+    // this -- a filter-only empty result keeps its existing empty state.
+    const suggestions =
+      providers.length === 0 && filters.query
+        ? await suggestProvidersForEmptySearch(db, filters, category)
+        : undefined;
+    return c.json(suggestions ? { providers, suggestions } : { providers });
   });
 
   /** Story 3.3: search suggestions. Registered before `/providers/:id` so
@@ -610,8 +824,18 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   /** Approved profiles only; an unapproved or unknown id gives the same
    * 404 either way so nothing about an unapproved profile leaks. */
   app.get("/providers/:id", async (c) => {
+    let callerWalletAddress: string | undefined;
+    const authHeader = c.req.header("authorization");
+    if (authHeader?.startsWith("Bearer ")) {
+      try {
+        const { walletAddress } = await verifyPactlyJwt(authHeader.slice(7));
+        callerWalletAddress = walletAddress;
+      } catch {
+        // Optional auth: malformed or invalid token is simply ignored
+      }
+    }
     try {
-      const profile = await getPublicProviderProfile(db, c.req.param("id"));
+      const profile = await getPublicProviderProfile(db, c.req.param("id"), undefined, callerWalletAddress);
       return c.json(profile);
     } catch (error) {
       if (error instanceof ProviderNotFoundError) {
@@ -677,6 +901,12 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         cancellationWindowHours:
           typeof body?.cancellationWindowHours === "number" ? body.cancellationWindowHours : Number.NaN,
         minimumNoticeMinutes: typeof body?.minimumNoticeMinutes === "number" ? body.minimumNoticeMinutes : undefined,
+        maxBookingDaysAhead:
+          body?.maxBookingDaysAhead === null
+            ? null
+            : typeof body?.maxBookingDaysAhead === "number"
+              ? body.maxBookingDaysAhead
+              : undefined,
         bufferMinutes: typeof body?.bufferMinutes === "number" ? body.bufferMinutes : 0,
       });
       return c.json(profile);
@@ -686,6 +916,65 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       }
       if (error instanceof InvalidProviderRulesError) {
         return c.json({ code: "INVALID_RULES", message: error.message, details: error.details }, 400);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #62: the shop's own pause/resume of new bookings -- never an
+   * admin moderation action, and never a way to clear a suspension. */
+  app.put("/me/provider/pause", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    if (typeof body?.paused !== "boolean") {
+      return c.json(
+        { code: "INVALID_PAUSE", message: "paused must be true or false.", details: { paused: "required" } },
+        400,
+      );
+    }
+    try {
+      const profile = await setProviderBookingsPaused(db, c.get("walletAddress"), body.paused);
+      return c.json(profile);
+    } catch (error) {
+      if (error instanceof NotAProviderError) {
+        return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #65: the shop's own weekly breaks -- a window cut out of one
+   * weekday's hours. Open slots inside a saved break stop being offered; a
+   * booking already inside it is listed and never cancelled. */
+  app.put("/me/provider/breaks", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    try {
+      const profile = await setProviderBreaks(db, c.get("walletAddress"), body?.breaks);
+      return c.json(profile);
+    } catch (error) {
+      if (error instanceof NotAProviderError) {
+        return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+      }
+      if (error instanceof InvalidBreaksError) {
+        return c.json({ code: "INVALID_BREAKS", message: error.message, details: error.details }, 400);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #64: the shop's IANA timezone. Slots stay UTC instants; only
+   * their labels follow this zone. */
+  app.put("/me/provider/timezone", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    const timezone = typeof body?.timezone === "string" ? body.timezone : "";
+    try {
+      const profile = await updateProviderTimezone(db, c.get("walletAddress"), timezone);
+      return c.json(profile);
+    } catch (error) {
+      if (error instanceof NotAProviderError) {
+        return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+      }
+      if (error instanceof InvalidTimezoneError) {
+        return c.json({ code: "INVALID_TIMEZONE", message: error.message, details: error.details }, 400);
       }
       throw error;
     }
@@ -714,19 +1003,21 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  /** `PUT /me/provider/profile`: an approved shop edits its own copy. The
-   * request carries no price, deposit rate or category, so a text edit can
-   * never change a commercial term; a pending/rejected shop is refused. */
+  /** `PUT /me/provider/profile`: updates the copy an approved shop owns.
+   * Price, deposit rate and category are never read from the input. */
   app.put("/me/provider/profile", requirePactlyAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
+    const text = (value: unknown) => (typeof value === "string" ? value : "");
+    const int = (value: unknown) => (typeof value === "number" ? value : Number.NaN);
     try {
       const profile = await updateProviderProfile(db, c.get("walletAddress"), {
-        title: typeof body?.title === "string" ? body.title : "",
-        bio: typeof body?.bio === "string" ? body.bio : "",
-        languages: Array.isArray(body?.languages) ? (body.languages as string[]) : [],
-        sessionLengthMinutes:
-          typeof body?.sessionLengthMinutes === "number" ? body.sessionLengthMinutes : Number.NaN,
-        location: typeof body?.location === "string" ? body.location : "",
+        title: text(body?.title),
+        bio: text(body?.bio),
+        languages: Array.isArray(body?.languages)
+          ? body.languages.filter((l): l is string => typeof l === "string")
+          : [],
+        sessionLengthMinutes: int(body?.sessionLengthMinutes),
+        location: text(body?.location),
       });
       return c.json(profile);
     } catch (error) {
@@ -743,13 +1034,32 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  // ---------------------------------------------------------------------
-  // One-off closures. A closed date is an overlay on the provider's slot
-  // pattern, not a rewrite of it: the same weekday next week keeps its
-  // slots. Every route resolves "whose shop" from the caller's own wallet.
-  // ---------------------------------------------------------------------
+  /** Closing a whole date: releases that date's still-active unpaid holds
+   * (they get `shop-closed-date`, so their clients see why) and removes its
+   * future open slots. A funded booking is never released; it comes back in
+   * `needsResolution` for the provider panel to point at. Other dates are
+   * untouched. */
+  app.post("/me/provider/availability/close-date", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    try {
+      const result = await closeProviderDate(db, c.get("walletAddress"), {
+        date: typeof body?.date === "string" ? body.date : "",
+        ...(typeof body?.endDate === "string" ? { endDate: body.endDate } : {}),
+        ...(typeof body?.tzOffsetMinutes === "number" ? { tzOffsetMinutes: body.tzOffsetMinutes } : {}),
+      });
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof InvalidCloseDateError) {
+        return c.json({ code: "INVALID_DATE", message: error.message, details: error.details }, 400);
+      }
+      if (error instanceof NotAProviderError) {
+        return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+      }
+      throw error;
+    }
+  });
 
-  const closedDateErrorResponse = (error: unknown, c: Context<{ Variables: Variables }>) => {
+  const closedDateErrorResponse = (error: unknown, c: Context) => {
     if (error instanceof NotAProviderError) {
       return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
     }
@@ -810,22 +1120,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  // The panel's own wording for the same operations, kept as aliases so a
-  // client never has to remember two different shapes for one closure.
   app.get("/me/provider/availability/closed", requirePactlyAuth, async (c) => {
     try {
       return c.json({ closedDates: await listClosedDatesForWallet(db, c.get("walletAddress")) });
-    } catch (error) {
-      const mapped = closedDateErrorResponse(error, c);
-      if (mapped) return mapped;
-      throw error;
-    }
-  });
-
-  app.post("/me/provider/availability/closed", requirePactlyAuth, async (c) => {
-    const body = await c.req.json().catch(() => undefined);
-    try {
-      return c.json({ closedDates: await closeDate(db, c.get("walletAddress"), body?.date) });
     } catch (error) {
       const mapped = closedDateErrorResponse(error, c);
       if (mapped) return mapped;
@@ -926,6 +1223,42 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
+  /** Correcting a pending application in place. The target is always the
+   *  caller's own newest application, so no id in the body can reach
+   *  someone else's; a decided one gets the same `409 APPLICATION_DECIDED`
+   *  `decide` already gives. */
+  app.put("/me/provider/application", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    const text = (value: unknown) => (typeof value === "string" ? value : "");
+    const int = (value: unknown) => (typeof value === "number" ? value : Number.NaN);
+    try {
+      const application = await updateOwnProviderApplication(db, c.get("walletAddress"), {
+        name: text(body?.name),
+        title: text(body?.title),
+        categoryId: text(body?.categoryId),
+        location: text(body?.location),
+        serviceDescription: text(body?.serviceDescription),
+        sessionFormat: text(body?.sessionFormat),
+        sessionLengthMinutes: int(body?.sessionLengthMinutes),
+        priceAmount: text(body?.priceAmount),
+        depositRateBps: int(body?.depositRateBps),
+        cancellationWindowHours: int(body?.cancellationWindowHours),
+      });
+      return c.json({ application });
+    } catch (error) {
+      if (error instanceof NoProviderApplicationError) {
+        return c.json({ code: "NO_APPLICATION", message: error.message }, 404);
+      }
+      if (error instanceof ProviderApplicationDecidedError) {
+        return c.json({ code: "APPLICATION_DECIDED", message: error.message }, 409);
+      }
+      if (error instanceof InvalidProviderApplicationError) {
+        return c.json({ code: "INVALID_APPLICATION", message: error.message, details: error.details }, 400);
+      }
+      throw error;
+    }
+  });
+
   // ---------------------------------------------------------------------
   // Story 3.4: the client booking flow ("Lock with Pactly"). Every route
   // below requires a Pactly JWT; `lock`/`fund`/`submit`/`GET` all resolve
@@ -944,6 +1277,29 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       return { code: "ESCROW_REJECTED", message: "Trustless Work could not process this request.", status: 502 as const };
     }
     return { code: "ESCROW_UNAVAILABLE", message: "Trustless Work is unavailable right now. Your deposit is untouched.", status: 503 as const };
+  }
+
+  /** Issue #4: "this wallet can't hold the deposit yet" translated into the
+   * route's own envelope -- shared by the two routes that gate on it (the
+   * client's lock, the admin's approval). The caller supplies its own plain
+   * sentence, since the two audiences need different ones. Neither ever
+   * names the mechanism behind the check (Edge cases: "the sentence on
+   * screen does not say trustline, SEP, or issuer"). */
+  function walletReadinessErrorResponse(
+    error: UsdcTrustlineMissingError | PaymentUnavailableError,
+    missingMessage: string,
+  ) {
+    if (error instanceof UsdcTrustlineMissingError) {
+      return { code: "WALLET_CANNOT_HOLD_DEPOSIT", message: missingMessage, status: 409 as const };
+    }
+    // Edge cases: "a missing Horizon answer is a retryable error, not an
+    // approval" -- and, same rule as every other network read here, never
+    // a raw upstream message on screen.
+    return {
+      code: "WALLET_CHECK_UNAVAILABLE",
+      message: "We could not check whether this wallet is ready to hold the deposit. Try again in a moment.",
+      status: 503 as const,
+    };
   }
 
   app.post("/bookings/hold", requirePactlyAuth, async (c) => {
@@ -976,6 +1332,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       if (error instanceof ProviderNotFoundError) {
         return c.json({ code: "PROVIDER_NOT_FOUND", message: error.message }, 404);
       }
+      if (error instanceof BookingsPausedError) {
+        return c.json({ code: "BOOKINGS_PAUSED", message: error.message }, 409);
+      }
       if (error instanceof SlotUnavailableError) {
         return c.json({ code: "SLOT_UNAVAILABLE", message: error.message }, 409);
       }
@@ -987,6 +1346,43 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
           { code: "SLOT_TAKEN", message: error.message, details: { sameDaySlots: error.sameDaySlots } },
           409,
         );
+      }
+      if (error instanceof ProviderSelfBookingError) {
+        return c.json({ code: "PROVIDER_SELF_BOOKING", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
+  /** Rescheduling a locked booking: the client's own booking, still inside
+   * its free-cancellation window, moves to another open slot of the same
+   * shop. Only the slot and cancellation deadline change -- the escrow
+   * contract id, amount and parties stay put, so there is no second escrow. */
+  app.post("/bookings/:id/reschedule", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    const body = await c.req.json().catch(() => undefined);
+    const slotStartsAt = typeof body?.slotStartsAt === "number" ? body.slotStartsAt : undefined;
+    if (slotStartsAt === undefined || !Number.isInteger(slotStartsAt)) {
+      return c.json({ code: "invalid_request", message: "slotStartsAt must be an integer number of epoch seconds." }, 400);
+    }
+    try {
+      const view = await rescheduleLockedBooking(db, bookingId, c.get("walletAddress"), slotStartsAt);
+      return c.json(view);
+    } catch (error) {
+      if (error instanceof BookingNotFoundError) {
+        return c.json({ code: "BOOKING_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof BookingOutsideCancellationWindowError) {
+        return c.json({ code: "CANCELLATION_WINDOW_CLOSED", message: error.message }, 409);
+      }
+      if (error instanceof SlotUnavailableError) {
+        return c.json({ code: "SLOT_UNAVAILABLE", message: error.message }, 409);
+      }
+      if (error instanceof BookingEscrowStateError) {
+        return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
       }
       throw error;
     }
@@ -1001,7 +1397,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       await getBookingForClient(db, bookingId, c.get("walletAddress"));
       const body = await c.req.json().catch(() => undefined);
       const rebuild = body?.rebuild === true;
-      const result = await lockDeposit(db, bookingId, escrowAdapter, { rebuild });
+      const result = await lockDeposit(db, bookingId, escrowAdapter, { rebuild, usdcTrustline: usdcTrustlineDeps });
       return c.json(result);
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -1010,8 +1406,34 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       if (error instanceof BookingHoldExpiredError) {
         return c.json({ code: "HOLD_EXPIRED", message: error.message }, 409);
       }
+      // Issue #4: the client's own wallet cannot hold the deposit asset, so
+      // no contract was deployed and no money was promised -- say what is
+      // missing, in plain words.
+      if (error instanceof UsdcTrustlineMissingError || error instanceof PaymentUnavailableError) {
+        const response = walletReadinessErrorResponse(
+          error,
+          "Your wallet isn't ready to hold the deposit yet. Add the deposit asset to your wallet, then try again.",
+        );
+        return c.json({ code: response.code, message: response.message }, response.status);
+      }
+      // Issue #6: this booking's first deploy is already running on another
+      // request. Same booking, no second contract, plain words -- the client
+      // waits rather than clicking into a third attempt.
+      if (error instanceof BookingDeployInFlightError) {
+        return c.json({ code: "DEPLOY_IN_FLIGHT", message: error.message, details: { bookingId: error.bookingId } }, 409);
+      }
       if (error instanceof BookingEscrowStateError) {
         return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
+      }
+      if (error instanceof ShortDepositError) {
+        return c.json(
+          {
+            code: "SHORT_DEPOSIT",
+            message: error.message,
+            details: { receivedAmount: error.receivedAmount, requiredAmount: error.requiredAmount, asset: error.asset },
+          },
+          409,
+        );
       }
       if (error instanceof EscrowApiError || error instanceof EscrowRequestError || error instanceof EscrowConfigError) {
         const response = escrowErrorResponse(error);
@@ -1021,7 +1443,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.post("/bookings/:id/fund", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/fund", requirePactlyAuth, requireFreshAssertion, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -1047,6 +1469,20 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       }
       if (error instanceof BookingEscrowStateError) {
         return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
+      }
+      // Issue #5: the fund transaction Pactly already built for this booking
+      // has settled on chain -- the deposit is in, so a second one is never
+      // built. Nothing here says "funded" (AD-1): the reconciler's own chain
+      // evidence still has to land before the booking's poll shows `locked`.
+      if (error instanceof DepositAlreadyLandedError) {
+        return c.json({ code: "DEPOSIT_LANDED", message: error.message, details: { bookingId: error.bookingId } }, 409);
+      }
+      // Issue #5: the network could not be asked whether that transaction
+      // landed. Nothing has moved and the deposit is untouched, so this is
+      // retryable -- and it is deliberately not read as permission to
+      // re-fund, the same rule the status read itself follows.
+      if (error instanceof TransactionStatusUnavailableError) {
+        return c.json({ code: "DEPOSIT_STATUS_UNAVAILABLE", message: error.message }, 503);
       }
       if (error instanceof EscrowApiError || error instanceof EscrowRequestError || error instanceof EscrowConfigError) {
         const response = escrowErrorResponse(error);
@@ -1090,6 +1526,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       if (error instanceof XdrMismatchError) {
         return c.json({ code: "XDR_MISMATCH", message: error.message }, 409);
       }
+      if (error instanceof DisputeWindowClosedError) {
+        return c.json({ code: "DISPUTE_WINDOW_CLOSED", message: error.message }, 409);
+      }
       if (error instanceof EscrowApiError || error instanceof EscrowRequestError || error instanceof EscrowConfigError) {
         const response = escrowErrorResponse(error);
         return c.json({ code: response.code, message: response.message }, response.status);
@@ -1098,9 +1537,8 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  /** Booking detail for the owning client. Includes `serverTime` (UTC epoch
-   * seconds) alongside `cancelDeadline` so the free-cancellation countdown
-   * can follow the server clock and resync on every poll/refetch. */
+  /** Booking detail for the owning client. Includes `serverTime` for the
+   * cancellation countdown and `lastReconciledAt` for chain-state freshness. */
   app.get("/bookings/:id", requirePactlyAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
@@ -1116,6 +1554,120 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       throw error;
     }
   });
+
+  /** One authenticated, booking-scoped chain refresh. The timestamp is
+   * advanced only by a successful reconciler read; a failed network request
+   * leaves the booking's last known escrow state and timestamp untouched. */
+  app.post("/bookings/:id/reconcile", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    try {
+      const booking = await getBookingForClient(db, bookingId, c.get("walletAddress"));
+      if (!booking.escrowContractId) {
+        return c.json({ code: "BOOKING_STATE", message: "This booking has no escrow to refresh." }, 409);
+      }
+
+      const now = Math.floor(Date.now() / 1000);
+      if (!claimEscrowReconcileSync(db, bookingId, now)) {
+        c.header("Retry-After", "15");
+        return c.json(
+          { code: "RECONCILE_RATE_LIMITED", message: "Please wait before refreshing this booking again." },
+          429,
+        );
+      }
+
+      await runReconcilerOnce({
+        db,
+        bookingId,
+        now,
+        listEscrows: options.reconcilerListEscrows ?? realListEscrows(),
+        ...(options.reconcilerPlatformAddress !== undefined
+          ? { platformAddress: options.reconcilerPlatformAddress }
+          : {}),
+      });
+      return c.json(await getBookingView(db, bookingId, c.get("walletAddress"), now));
+    } catch (error) {
+      if (error instanceof BookingNotFoundError) {
+        return c.json({ code: "BOOKING_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof EscrowApiError || error instanceof EscrowRequestError || error instanceof EscrowConfigError) {
+        const response = escrowErrorResponse(error);
+        return c.json(
+          { code: response.code, message: "The chain check failed. The last known booking status is unchanged." },
+          response.status,
+        );
+      }
+      throw error;
+    }
+  });
+
+/** Issue #26: an ICS calendar file for a locked booking. Only the booking's
+ * own client or provider may download it, and only once the booking is
+ * locked (a hold that is not yet locked does not offer the file). The file
+ * carries the start, the duration, the shop name and the booking URL -- and
+ * nothing from the escrow (no deposit transaction, no wallet secret). */
+function escapeIcsText(text: string): string {
+  return text.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\n/g, "\\n");
+}
+
+function formatIcsTime(epochSeconds: number): string {
+  const d = new Date(epochSeconds * 1000);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+}
+
+app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
+  const bookingId = c.req.param("id");
+  if (!bookingId) {
+    return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+  }
+  try {
+    const { booking } = await getBookingForClientOrProvider(db, bookingId, c.get("walletAddress"));
+    if (booking.escrowState !== "locked") {
+      return c.json({ code: "BOOKING_STATE", message: "An ICS download is only offered for a locked booking." }, 409);
+    }
+    const profile = await getProviderProfileById(db, booking.providerProfileId);
+    if (!profile) {
+      return c.json({ code: "BOOKING_NOT_FOUND", message: "No booking was found with that id." }, 404);
+    }
+    const slot = booking.slotId ? await getSlotById(db, booking.slotId) : undefined;
+    const startsAt = slot?.startsAt ?? null;
+    if (startsAt === null) {
+      return c.json({ code: "BOOKING_STATE", message: "This booking has no appointment time on record." }, 409);
+    }
+    const endsAt = startsAt + profile.sessionLengthMinutes * 60;
+    const nowIcs = formatIcsTime(Math.floor(Date.now() / 1000));
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Pactly//Booking//EN",
+      "CALSCALE:GREGORIAN",
+      "BEGIN:VEVENT",
+      `UID:${bookingId}@pactly`,
+      `DTSTAMP:${nowIcs}`,
+      `DTSTART:${formatIcsTime(startsAt)}`,
+      `DTEND:${formatIcsTime(endsAt)}`,
+      `SUMMARY:Pactly appointment — ${escapeIcsText(profile.displayName || profile.id)}`,
+      `DESCRIPTION:Pactly booking ${escapeIcsText(bookingId)}. Deposit held in escrow by Trustless Work.`,
+      `URL:https://${config.pactlyHomeDomain}/book/${booking.providerProfileId}?slot=${startsAt}`,
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    return new Response(ics, {
+      headers: {
+        "content-type": "text/calendar; charset=utf-8",
+        "content-disposition": `attachment; filename="pactly-${bookingId}.ics"`,
+      },
+    });
+  } catch (error) {
+    if (error instanceof BookingNotFoundError) {
+      return c.json({ code: "BOOKING_NOT_FOUND", message: error.message }, 404);
+    }
+    throw error;
+  }
+});
 
   // ---------------------------------------------------------------------
   // Story 2.4: SEP-6 local-currency deposit. The client signs the anchor's
@@ -1298,6 +1850,24 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
+  // Story #19: retry a failed anchor deposit without starting a new hold
+  app.post("/bookings/:id/deposit/local/retry", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    try {
+      await ensureCustodialReady(c.get("walletAddress"));
+      const booking = await getBookingForClient(db, bookingId, c.get("walletAddress"));
+      const result = await retryFailedDeposit(db, booking, c.get("walletAddress"), localDepositDeps);
+      return c.json(result);
+    } catch (error) {
+      const mapped = localDepositErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
   app.post("/bookings/:id/deposit/local/trustline", requirePactlyAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
@@ -1368,18 +1938,205 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     return c.json({ bookings: bookingsList });
   });
 
-  /** The provider panel's "Bookings" view: every booking against the
-   * caller's own provider profile, ordered by appointment date. A wallet
-   * with no provider profile gets the same `404 NOT_A_PROVIDER` every other
-   * `/me/provider` route already gives. */
-  app.get("/me/provider/bookings", requirePactlyAuth, async (c) => {
+  /** Issue #67: the signed-in shop downloads its own bookings as CSV for a
+   * from/to range. An inverted range is a `400 INVALID_RANGE`; another
+   * shop's bookings are never read. */
+  app.get("/me/provider/bookings/export", requirePactlyAuth, async (c) => {
+    let range;
     try {
-      const bookingsList = await listBookingsForProvider(db, c.get("walletAddress"));
-      return c.json({ bookings: bookingsList });
+      range = parseExportRange(c.req.query("from"), c.req.query("to"));
+    } catch (error) {
+      if (error instanceof InvalidExportRangeError) {
+        return c.json({ code: "INVALID_RANGE", message: error.message }, 400);
+      }
+      throw error;
+    }
+    try {
+      const { csv, fileName } = await exportProviderBookings(db, c.get("walletAddress"), range);
+      return c.body(csv, 200, {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="${fileName}"`,
+      });
     } catch (error) {
       if (error instanceof NotAProviderError) {
         return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
       }
+      throw error;
+    }
+  });
+
+  /** The provider panel's "Bookings" view: every booking against the
+   * caller's own provider profile, ordered by appointment date. A wallet
+   * with no provider profile gets the same `404 NOT_A_PROVIDER` every other
+   * `/me/provider` route already gives. The response also carries the
+   * shop's own USDC trustline readiness so the dashboard can warn before a
+   * client discovers it by failing to lock; a failed check is `null` and
+   * never hides the bookings below it. */
+  app.get("/me/provider/bookings", requirePactlyAuth, async (c) => {
+    const walletAddress = c.get("walletAddress");
+    try {
+      const bookingsList = await listBookingsForProvider(db, walletAddress);
+      const trustline = await getProviderTrustlineStatus(walletAddress, usdcTrustlineDeps);
+      return c.json({ bookings: bookingsList, trustline });
+    } catch (error) {
+      if (error instanceof NotAProviderError) {
+        return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+      }
+      throw error;
+    }
+  });
+
+  // ---------------------------------------------------------------------
+  // Issue #1 (Story 2.3): provider cash-out. Every route resolves the
+  // provider and the cash-out from the caller's own wallet alone, so
+  // another provider's id is indistinguishable from a missing one.
+  // ---------------------------------------------------------------------
+
+  function cashOutErrorResponse(error: unknown, c: Context<{ Variables: Variables }>) {
+    if (error instanceof NotAProviderError) {
+      return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+    }
+    if (error instanceof CashOutNotFoundError) {
+      return c.json({ code: "CASH_OUT_NOT_FOUND", message: "That cash-out could not be found." }, 404);
+    }
+    if (error instanceof InvalidCashOutAmountError) {
+      return c.json({ code: "INVALID_AMOUNT", message: error.message }, 400);
+    }
+    if (error instanceof AmountOutOfRangeError) {
+      return c.json(
+        {
+          code: "AMOUNT_OUT_OF_RANGE",
+          message: error.message,
+          details: { min: error.min, max: error.max, currency: error.currency },
+        },
+        409,
+      );
+    }
+    if (error instanceof InsufficientBalanceError) {
+      return c.json({ code: "INSUFFICIENT_BALANCE", message: error.message }, 409);
+    }
+    if (error instanceof AnchorAuthRequiredError) {
+      return c.json({ code: "ANCHOR_AUTH_REQUIRED", message: "Sign in with the anchor to continue." }, 401);
+    }
+    if (error instanceof AnchorAuthError) {
+      return c.json({ code: "ANCHOR_AUTH_FAILED", message: "The wallet signature did not match. Try again." }, 401);
+    }
+    if (error instanceof XdrMismatchError) {
+      return c.json({ code: "XDR_MISMATCH", message: error.message }, 409);
+    }
+    if (error instanceof AnchorKycError) {
+      return c.json({ code: "ANCHOR_KYC_FAILED", message: "The anchor could not verify this wallet just now." }, 502);
+    }
+    if (error instanceof AnchorDepositError) {
+      console.error("[app] SEP-6 withdraw refused", error.message);
+      return c.json({ code: "ANCHOR_WITHDRAW_FAILED", message: "The cash-out could not be started." }, 502);
+    }
+    if (error instanceof AnchorUnavailableError || error instanceof AnchorDiscoveryError) {
+      return c.json({ code: "ANCHOR_UNAVAILABLE", message: "We couldn't reach the cash-out rail just now." }, 503);
+    }
+    if (error instanceof AnchorQuoteUnavailableError || error instanceof AnchorQuoteUnsupportedError) {
+      return c.json({ code: "QUOTE_UNAVAILABLE", message: "We couldn't check the cash-out limits just now." }, 503);
+    }
+    if (error instanceof PaymentFailedError) {
+      return c.json({ code: "PAYMENT_FAILED", message: "The cash-out payment was not accepted." }, 502);
+    }
+    if (error instanceof PaymentUnavailableError) {
+      console.error("[app] cash-out payment unavailable", error.message);
+      return c.json({ code: "PAYMENT_UNAVAILABLE", message: "We couldn't reach the network just now." }, 503);
+    }
+    return undefined;
+  }
+
+  app.post("/me/provider/anchor/challenge", requirePactlyAuth, async (c) => {
+    try {
+      return c.json(await beginCashOutAnchorAuth(db, c.get("walletAddress"), cashOutDeps));
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
+  app.post("/me/provider/anchor/verify", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    const signedXdr = typeof body?.signedXdr === "string" ? body.signedXdr : "";
+    if (!signedXdr) {
+      return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
+    }
+    try {
+      await completeCashOutAnchorAuth(db, c.get("walletAddress"), signedXdr, cashOutDeps);
+      return c.json({ ok: true });
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
+  app.get("/me/provider/cash-out/balance", requirePactlyAuth, async (c) => {
+    try {
+      return c.json(await getCashOutBalance(db, c.get("walletAddress"), cashOutDeps));
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
+  app.get("/me/provider/cash-outs", requirePactlyAuth, async (c) => {
+    try {
+      return c.json({ cashOuts: await listCashOuts(db, c.get("walletAddress")) });
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
+  app.post("/me/provider/cash-out", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    const amount = typeof body?.amount === "string" ? body.amount.trim() : "";
+    if (!amount) {
+      return c.json({ code: "invalid_request", message: "amount is required." }, 400);
+    }
+    try {
+      return c.json(await startCashOut(db, c.get("walletAddress"), amount, cashOutDeps));
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
+  app.post("/me/provider/cash-out/:id/submit", requirePactlyAuth, async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => undefined);
+    const signedXdr = typeof body?.signedXdr === "string" ? body.signedXdr : "";
+    if (!id) {
+      return c.json({ code: "invalid_request", message: "cash-out id is required." }, 400);
+    }
+    if (!signedXdr) {
+      return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
+    }
+    try {
+      return c.json(await submitCashOut(db, c.get("walletAddress"), id, signedXdr, cashOutDeps));
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
+  app.get("/me/provider/cash-out/:id", requirePactlyAuth, async (c) => {
+    const id = c.req.param("id");
+    if (!id) {
+      return c.json({ code: "invalid_request", message: "cash-out id is required." }, 400);
+    }
+    try {
+      return c.json(await getCashOut(db, c.get("walletAddress"), id, cashOutDeps));
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
       throw error;
     }
   });
@@ -1419,6 +2176,27 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
+  /** A shop declines an unlocked hold on its own slot. The slot is free
+   * again and the client's views report the hold as declined. */
+  app.post("/bookings/:id/decline", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    try {
+      await declineHold(db, bookingId, c.get("walletAddress"));
+      return c.json({ ok: true });
+    } catch (error) {
+      if (error instanceof BookingNotFoundError) {
+        return c.json({ code: "BOOKING_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof BookingEscrowStateError) {
+        return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
   app.post("/bookings/:id/approve", requirePactlyAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
@@ -1445,7 +2223,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.post("/bookings/:id/release", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/release", requirePactlyAuth, requireFreshAssertion, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -1480,7 +2258,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * whitelist (Story 3.6 review round), so an unknown reason *or* one that
    * belongs to the other role never reaches the adapter, both surfacing as
    * the identical `400 INVALID_REASON`. */
-  app.post("/bookings/:id/dispute", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/dispute", requirePactlyAuth, requireFreshAssertion, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -1490,8 +2268,22 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     if (!reason) {
       return c.json({ code: "invalid_request", message: "reason is required." }, 400);
     }
+    // Issue #22: the dispute opener may attach a free-text note and a
+    // SHA-256 hex evidence hash (64 lowercase hex characters) to the
+    // dispute -- the file itself is never stored, only the hash.
+    const note = typeof body?.note === "string" ? body.note : "";
+    const evidenceHash = typeof body?.evidenceHash === "string" ? body.evidenceHash : "";
     try {
-      const result = await openDispute(db, bookingId, c.get("walletAddress"), reason as DisputeReason, escrowAdapter);
+      const result = await openDispute(
+        db,
+        bookingId,
+        c.get("walletAddress"),
+        reason as DisputeReason,
+        escrowAdapter,
+        undefined,
+        note,
+        evidenceHash,
+      );
       return c.json(result);
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -1499,6 +2291,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       }
       if (error instanceof InvalidDisputeReasonError) {
         return c.json({ code: "INVALID_REASON", message: error.message }, 400);
+      }
+      if (error instanceof DisputeWindowClosedError) {
+        return c.json({ code: "DISPUTE_WINDOW_CLOSED", message: error.message }, 409);
       }
       if (error instanceof BookingActionPendingError) {
         return c.json({ code: "ACTION_PENDING", message: error.message }, 409);
@@ -1519,7 +2314,12 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * `config.trustlessWorkPlatformAddress` -- an admin who is not the
    * dispute resolver gets `403 NOT_DISPUTE_RESOLVER`, never a silent
    * success building an XDR nobody can actually sign as the resolver. */
-  app.post("/admin/bookings/:id/resolve", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post(
+    "/admin/bookings/:id/resolve",
+    requirePactlyAuth,
+    requireAdmin,
+    requireFreshAssertion,
+    async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -1538,12 +2338,16 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         400,
       );
     }
+    const reason = typeof body?.reason === "string" ? body.reason : undefined;
     const existing = await getBookingById(db, bookingId);
     if (!existing) {
       return c.json({ code: "BOOKING_NOT_FOUND", message: "No booking was found with that id." }, 404);
     }
     try {
-      const result = await resolveBookingDispute(db, bookingId, outcome as DisputeOutcome, escrowAdapter);
+      const result = await resolveBookingDispute(db, bookingId, outcome as DisputeOutcome, escrowAdapter, {
+        adminWallet: c.get("walletAddress"),
+        reason,
+      });
       return c.json(result);
     } catch (error) {
       if (error instanceof BookingActionPendingError) {
@@ -1580,6 +2384,11 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     return c.json({ applications: await listPendingApplications(db) });
   });
 
+  app.get("/admin/audit", requirePactlyAuth, requireAdmin, async (c) => {
+    const rows = await listAdminDecisionAudit(db);
+    return c.json({ audit: rows });
+  });
+
   app.post("/admin/applications/:id/decide", requirePactlyAuth, requireAdmin, async (c) => {
     const id = c.req.param("id");
     if (!id) {
@@ -1597,17 +2406,78 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         outcome,
         c.get("walletAddress"),
         typeof body?.reason === "string" ? body.reason : undefined,
+        { usdcTrustline: usdcTrustlineDeps },
       );
       return c.json({ application });
     } catch (error) {
       if (error instanceof ProviderApplicationNotFoundError) {
         return c.json({ code: "APPLICATION_NOT_FOUND", message: error.message }, 404);
       }
+      // Issue #4: the shop's wallet could not hold a deposit, so nothing was
+      // approved -- the application is still pending, and the admin is told
+      // what to ask for, in plain words.
+      if (error instanceof UsdcTrustlineMissingError || error instanceof PaymentUnavailableError) {
+        const response = walletReadinessErrorResponse(
+          error,
+          "This shop's wallet isn't ready to receive deposits yet. Ask them to get it ready, then approve again.",
+        );
+        return c.json({ code: response.code, message: response.message }, response.status);
+      }
       if (error instanceof ProviderApplicationDecidedError) {
         return c.json({ code: "APPLICATION_DECIDED", message: error.message }, 409);
       }
       if (error instanceof InvalidProviderApplicationError) {
         return c.json({ code: "INVALID_APPLICATION", message: error.message, details: error.details }, 400);
+      }
+      throw error;
+    }
+  });
+
+  // ---------------------------------------------------------------------
+  // Admin suspension: an approved shop can be taken out of discovery with
+  // a reason and put back again. A pending application cannot be suspended
+  // (it is rejected instead); existing bookings are never touched. There is
+  // no audit log in this codebase, so nothing beyond the profile row itself
+  // is written here.
+  // ---------------------------------------------------------------------
+
+  app.post("/admin/providers/:id/suspend", requirePactlyAuth, requireAdmin, async (c) => {
+    const id = c.req.param("id");
+    if (!id) {
+      return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
+    }
+    const body = await c.req.json().catch(() => undefined);
+    try {
+      const profile = await suspendProviderProfile(db, id, typeof body?.reason === "string" ? body.reason : "");
+      return c.json({ profile });
+    } catch (error) {
+      if (error instanceof ProviderNotFoundError) {
+        return c.json({ code: "PROVIDER_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof ProviderNotApprovedError) {
+        return c.json({ code: "PROVIDER_NOT_APPROVED", message: error.message }, 409);
+      }
+      if (error instanceof InvalidSuspensionReasonError) {
+        return c.json({ code: "INVALID_SUSPENSION_REASON", message: error.message, details: error.details }, 400);
+      }
+      throw error;
+    }
+  });
+
+  app.post("/admin/providers/:id/unsuspend", requirePactlyAuth, requireAdmin, async (c) => {
+    const id = c.req.param("id");
+    if (!id) {
+      return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
+    }
+    try {
+      const profile = await unsuspendProviderProfile(db, id);
+      return c.json({ profile });
+    } catch (error) {
+      if (error instanceof ProviderNotFoundError) {
+        return c.json({ code: "PROVIDER_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof ProviderNotApprovedError) {
+        return c.json({ code: "PROVIDER_NOT_APPROVED", message: error.message }, 409);
       }
       throw error;
     }
@@ -1725,6 +2595,56 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
+  /** The provider marks when a client walks in -- once per booking, at or
+   * after the appointment start. A client (or anyone else with no provider
+   * profile) calling this on someone else's booking gets the same
+   * `404 BOOKING_NOT_FOUND` every other ownership check in this file gives. */
+  app.post("/bookings/:id/arrived", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      await markArrived(db, bookingId, c.get("walletAddress"), now);
+      return c.json({ ok: true });
+    } catch (error) {
+      if (error instanceof BookingNotFoundError) {
+        return c.json({ code: "BOOKING_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof BookingEscrowStateError) {
+        return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
+  // ---------------------------------------------------------------------
+  // Saved shops: a client's personal list of shops they want to book again.
+  // ---------------------------------------------------------------------
+
+  /** A signed-in client saves an approved shop. Idempotent. */
+  app.post("/providers/:id/save", requirePactlyAuth, async (c) => {
+    const providerProfileId = c.req.param("id");
+    if (!providerProfileId) {
+      return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
+    }
+
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const result = await saveShop(db, c.get("walletAddress"), providerProfileId, now);
+      return c.json(result, 201);
+    } catch (error) {
+      if (error instanceof SavedShopNotFoundError) {
+        return c.json({ code: "SHOP_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof ShopNotApprovedError) {
+        return c.json({ code: "SHOP_NOT_APPROVED", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
   // ---------------------------------------------------------------------
   // Story 5.8: admin category management. Any admin wallet may create a
   // category or hide/show an existing one.
@@ -1787,7 +2707,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
     const body = await c.req.json().catch(() => undefined);
     const reason = typeof body?.reason === "string" ? body.reason : "";
-    
+
     try {
       const now = Math.floor(Date.now() / 1000);
       const result = await submitShopReport(
@@ -1814,10 +2734,158 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
+  // ---------------------------------------------------------------------
+  // Saved shops: a client's personal list of shops they want to book again.
+  // ---------------------------------------------------------------------
+
+  /** A signed-in client saves an approved shop. Idempotent. */
+  app.post("/providers/:id/save", requirePactlyAuth, async (c) => {
+    const providerProfileId = c.req.param("id");
+    if (!providerProfileId) {
+      return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
+    }
+
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const result = await saveShop(db, c.get("walletAddress"), providerProfileId, now);
+      return c.json(result, 201);
+    } catch (error) {
+      if (error instanceof SavedShopNotFoundError) {
+        return c.json({ code: "SHOP_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof ShopNotApprovedError) {
+        return c.json({ code: "SHOP_NOT_APPROVED", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
+  /** A signed-in client unsaves a shop. */
+  app.delete("/providers/:id/save", requirePactlyAuth, async (c) => {
+    const providerProfileId = c.req.param("id");
+    if (!providerProfileId) {
+      return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
+    }
+
+    const result = await unsaveShop(db, c.get("walletAddress"), providerProfileId);
+    return c.json(result);
+  });
+
+  /** Check if a shop is saved by the signed-in client. */
+  app.get("/providers/:id/saved", requirePactlyAuth, async (c) => {
+    const providerProfileId = c.req.param("id");
+    if (!providerProfileId) {
+      return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
+    }
+
+    const result = await isShopSaved(db, c.get("walletAddress"), providerProfileId);
+    return c.json(result);
+  });
+
+  /** List all saved shops for the signed-in client. */
+  app.get("/me/saved-shops", requirePactlyAuth, async (c) => {
+    const shops = await getSavedShopsForClient(db, c.get("walletAddress"));
+    return c.json({ shops });
+  });
+
   /** Admins list all shop reports, newest first. */
   app.get("/admin/shop-reports", requirePactlyAuth, requireAdmin, async (c) => {
     const reports = await getShopReportsForAdmin(db);
     return c.json({ reports });
+  });
+
+  /** Story 3.8: get the private note on a booking. Visible only to the
+   * booking's owner and the shop. */
+  app.get("/bookings/:id/note", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    const booking = await getBookingById(db, bookingId);
+    if (!booking) {
+      return c.json({ code: "BOOKING_NOT_FOUND", message: "Booking not found." }, 404);
+    }
+    // Note is only visible on non-terminal bookings (not released or refunded)
+    if (booking.escrowState === "released" || booking.escrowState === "refunded") {
+      return c.json({ note: null });
+    }
+    return c.json({ note: booking.note });
+  });
+
+  /** Story 3.8: set/update the private note on a booking (up to 500 chars).
+   * An empty note clears the previous note. Only the booking's client
+   * can set the note. */
+  app.post("/bookings/:id/note", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    const booking = await getBookingById(db, bookingId);
+    if (!booking) {
+      return c.json({ code: "BOOKING_NOT_FOUND", message: "Booking not found." }, 404);
+    }
+    // Only the booking's client can set the note
+    if (booking.clientWalletAddress !== c.get("walletAddress")) {
+      return c.json({ code: "forbidden", message: "Only the booking client can set the note." }, 403);
+    }
+    // Get note from body, enforce 500-character limit
+    const body = await c.req.json().catch(() => ({}));
+    const note = typeof body?.note === "string" ? body.note : undefined;
+    if (note !== undefined && note.length > 500) {
+      return c.json({ code: "invalid_request", message: "Note must be 500 characters or fewer." }, 400);
+    }
+    // Note can only be set on non-terminal bookings (not released or refunded)
+    if (booking.escrowState === "released" || booking.escrowState === "refunded") {
+      return c.json({ code: "forbidden", message: "Cannot set note on a booking that is released or refunded." }, 403);
+    }
+    await setBookingNote(db, bookingId, note ?? "");
+    return c.json({ success: true });
+  });
+
+  /** Issue #77: get the shop's late note on a locked booking. Visible to
+   * the booking's client and provider, never on the public profile. */
+  app.get("/bookings/:id/late-note", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    const booking = await getBookingById(db, bookingId);
+    if (!booking) {
+      return c.json({ code: "BOOKING_NOT_FOUND", message: "Booking not found." }, 404);
+    }
+    const wallet = c.get("walletAddress");
+    if (booking.clientWalletAddress !== wallet && booking.providerProfileId !== wallet) {
+      return c.json({ code: "forbidden", message: "Only the booking's client or provider can see the late note." }, 403);
+    }
+    return c.json({ lateNote: booking.lateNote ?? null });
+  });
+
+  /** Issue #77: set or clear the shop's late note on a locked booking.
+   * Only the booking's provider may set it. Note is up to 140 characters. */
+  app.post("/bookings/:id/late-note", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    const booking = await getBookingById(db, bookingId);
+    if (!booking) {
+      return c.json({ code: "BOOKING_NOT_FOUND", message: "Booking not found." }, 404);
+    }
+    // Only the booking's provider can set the late note
+    if (booking.providerProfileId !== c.get("walletAddress")) {
+      return c.json({ code: "forbidden", message: "Only the booking's provider can set the late note." }, 403);
+    }
+    const body = await c.req.json().catch(() => ({}));
+    const note = typeof body?.lateNote === "string" ? body.lateNote : null;
+    try {
+      await setLateNote(db, bookingId, note);
+      return c.json({ success: true });
+    } catch (error) {
+      if (error instanceof TypeError) {
+        return c.json({ code: "invalid_request", message: error.message }, 400);
+      }
+      throw error;
+    }
   });
 
   return app;

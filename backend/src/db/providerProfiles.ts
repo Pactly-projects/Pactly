@@ -1,6 +1,6 @@
-import { and, count, eq, inArray, or, sql } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
-import type { Db } from "./client.js";
+import type { Db, DbOrTx } from "./client.js";
 import { categories, providerProfiles } from "./schema.js";
 
 export type ProviderProfileRow = typeof providerProfiles.$inferSelect;
@@ -15,6 +15,7 @@ export interface NewProviderProfile {
   displayName?: string;
   title?: string;
   location?: string;
+  timeZone?: string;
   bio?: string;
   languages?: string[];
   sessionFormat: string;
@@ -24,7 +25,13 @@ export interface NewProviderProfile {
   cancellationWindowHours: number;
   bufferMinutes?: number;
   minimumNoticeMinutes?: number;
+  maxBookingDaysAhead?: number | null;
   isApproved?: boolean;
+  /** Issue #2: seed-only. A real profile starts at 0 and only ever moves
+   * through the reconciler's own once-only writes -- the demo seeder is the
+   * one caller allowed to set an explicit starting value. */
+  verifiedSessionCount?: number;
+  providerCancellationCount?: number;
   createdAt: number;
 }
 
@@ -36,6 +43,7 @@ export async function insertProviderProfile(db: Db, values: NewProviderProfile):
     displayName: values.displayName ?? "",
     title: values.title ?? "",
     location: values.location ?? "",
+    timeZone: values.timeZone ?? "UTC",
     bio: values.bio ?? "",
     languages: JSON.stringify(values.languages ?? []),
     sessionFormat: values.sessionFormat,
@@ -45,7 +53,10 @@ export async function insertProviderProfile(db: Db, values: NewProviderProfile):
     cancellationWindowHours: values.cancellationWindowHours,
     bufferMinutes: values.bufferMinutes ?? 0,
     minimumNoticeMinutes: values.minimumNoticeMinutes ?? 0,
+    maxBookingDaysAhead: values.maxBookingDaysAhead ?? null,
     isApproved: values.isApproved ?? false,
+    verifiedSessionCount: values.verifiedSessionCount ?? 0,
+    providerCancellationCount: values.providerCancellationCount ?? 0,
     createdAt: values.createdAt,
   });
 }
@@ -64,16 +75,18 @@ export async function getProviderProfileByWallet(db: Db, walletAddress: string):
   return rows[0];
 }
 
-/** Approved profiles only -- an unapproved profile must appear in neither
- * marketplace listings nor search (PRD Story 4.1 AC4). */
+/** Approved, non-suspended profiles only -- an unapproved profile must
+ * appear in neither marketplace listings nor search (PRD Story 4.1 AC4),
+ * and a suspended one disappears from both until an admin unsuspends it. */
 export async function listApprovedProviderProfiles(db: Db, categoryId?: string): Promise<ProviderProfileRow[]> {
+  const conditions = [eq(providerProfiles.isApproved, true), isNull(providerProfiles.suspendedAt)];
   if (categoryId) {
-    return db
-      .select()
-      .from(providerProfiles)
-      .where(and(eq(providerProfiles.isApproved, true), eq(providerProfiles.categoryId, categoryId)));
+    conditions.push(eq(providerProfiles.categoryId, categoryId));
   }
-  return db.select().from(providerProfiles).where(eq(providerProfiles.isApproved, true));
+  return db
+    .select()
+    .from(providerProfiles)
+    .where(and(...conditions));
 }
 
 /** Story 3.2's `GET /categories` extension: `providerCount` per category,
@@ -84,7 +97,7 @@ export async function countApprovedProvidersByCategory(db: Db): Promise<Map<stri
   const rows = await db
     .select({ categoryId: providerProfiles.categoryId, providerCount: count() })
     .from(providerProfiles)
-    .where(eq(providerProfiles.isApproved, true))
+    .where(and(eq(providerProfiles.isApproved, true), isNull(providerProfiles.suspendedAt)))
     .groupBy(providerProfiles.categoryId);
   return new Map(rows.map((row) => [row.categoryId, row.providerCount]));
 }
@@ -131,7 +144,7 @@ export async function listApprovedProviderProfilesForDiscover(
   db: Db,
   filters: DiscoverProfileFilters = {},
 ): Promise<ProviderProfileRow[]> {
-  const conditions = [eq(providerProfiles.isApproved, true)];
+  const conditions = [eq(providerProfiles.isApproved, true), isNull(providerProfiles.suspendedAt)];
   if (filters.categoryId) {
     conditions.push(eq(providerProfiles.categoryId, filters.categoryId));
   }
@@ -162,6 +175,7 @@ export async function listApprovedProviderProfilesForDiscover(
       displayName: providerProfiles.displayName,
       title: providerProfiles.title,
       location: providerProfiles.location,
+      timeZone: providerProfiles.timeZone,
       bio: providerProfiles.bio,
       languages: providerProfiles.languages,
       sessionFormat: providerProfiles.sessionFormat,
@@ -169,8 +183,14 @@ export async function listApprovedProviderProfilesForDiscover(
       priceAmount: providerProfiles.priceAmount,
       depositRateBps: providerProfiles.depositRateBps,
       cancellationWindowHours: providerProfiles.cancellationWindowHours,
+      minimumNoticeMinutes: providerProfiles.minimumNoticeMinutes,
+      maxBookingDaysAhead: providerProfiles.maxBookingDaysAhead,
       bufferMinutes: providerProfiles.bufferMinutes,
       isApproved: providerProfiles.isApproved,
+      suspendedAt: providerProfiles.suspendedAt,
+      suspensionReason: providerProfiles.suspensionReason,
+      bookingsPaused: providerProfiles.bookingsPaused,
+      timezone: providerProfiles.timezone,
       verifiedSessionCount: providerProfiles.verifiedSessionCount,
       providerCancellationCount: providerProfiles.providerCancellationCount,
       createdAt: providerProfiles.createdAt,
@@ -187,6 +207,7 @@ export interface ProviderRulesValues {
   cancellationWindowHours: number;
   /** Issue #36: minimum notice in minutes (0-10080). */
   minimumNoticeMinutes?: number;
+  maxBookingDaysAhead?: number | null;
   bufferMinutes: number;
 }
 
@@ -231,7 +252,53 @@ export async function updateProviderProfileFromApplication(
 /** Story 4.2: the one write that puts a profile on (or off) the
  * marketplace. */
 export async function setProviderProfileApproved(db: Db, id: string, isApproved: boolean): Promise<void> {
-  const result = await db.update(providerProfiles).set({ isApproved }).where(eq(providerProfiles.id, id));
+  setProviderProfileApprovedSync(db, id, isApproved);
+}
+
+export function setProviderProfileApprovedSync(db: DbOrTx, id: string, isApproved: boolean): void {
+  const result = db.update(providerProfiles).set({ isApproved }).where(eq(providerProfiles.id, id)).run();
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+/** Issue #62: the shop's own pause/resume of new bookings. Idempotent --
+ * pausing an already-paused shop simply writes `true` again. */
+export async function setProviderProfileBookingsPaused(db: Db, id: string, bookingsPaused: boolean): Promise<void> {
+  const result = await db.update(providerProfiles).set({ bookingsPaused }).where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+/** Issue #64: writes the shop's own IANA timezone. Only ever changes the
+ * label a slot is rendered with -- the stored `starts_at` instants are not
+ * touched. */
+export async function updateProviderProfileTimezone(db: Db, id: string, timezone: string): Promise<void> {
+  const result = await db.update(providerProfiles).set({ timezone }).where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+export interface ProviderProfileSuspension {
+  /** UTC epoch milliseconds, like every `createdAt` in the schema. */
+  suspendedAt: number;
+  reason: string;
+}
+
+export async function setProviderProfileSuspension(
+  db: Db,
+  id: string,
+  suspension: ProviderProfileSuspension | null,
+): Promise<void> {
+  const result = await db
+    .update(providerProfiles)
+    .set({
+      suspendedAt: suspension?.suspendedAt ?? null,
+      suspensionReason: suspension?.reason ?? null,
+    })
+    .where(eq(providerProfiles.id, id));
   if (result.changes === 0) {
     throw new TypeError(`No provider profile exists with id "${id}"`);
   }
@@ -269,7 +336,7 @@ export async function updateProviderProfileText(db: Db, id: string, values: Prov
 }
 
 export async function updateProviderProfileRules(db: Db, id: string, values: ProviderRulesValues): Promise<void> {
-  const updateFields: Record<string, string | number> = {
+  const updateFields: Record<string, string | number | null> = {
     priceAmount: values.priceAmount,
     depositRateBps: values.depositRateBps,
     cancellationWindowHours: values.cancellationWindowHours,
@@ -278,12 +345,42 @@ export async function updateProviderProfileRules(db: Db, id: string, values: Pro
   if (values.minimumNoticeMinutes !== undefined) {
     updateFields.minimumNoticeMinutes = values.minimumNoticeMinutes;
   }
+  if (values.maxBookingDaysAhead !== undefined) {
+    updateFields.maxBookingDaysAhead = values.maxBookingDaysAhead;
+  }
   if (values.bufferMinutes !== undefined) {
     updateFields.bufferMinutes = values.bufferMinutes;
   }
   const result = await db
     .update(providerProfiles)
     .set(updateFields)
+    .where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+/** Issue #62: sets the shop's own pause on new bookings. */
+export async function setProviderProfileBookingsPaused(db: Db, id: string, paused: boolean): Promise<void> {
+  const result = await db
+    .update(providerProfiles)
+    .set({ bookingsPaused: paused })
+    .where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+/** Admin suspension: records the suspension timestamp and reason on a
+ * provider profile. Throws if `id` matches no row. */
+export async function setProviderProfileSuspension(
+  db: Db,
+  id: string,
+  values: { suspendedAt: number | null; reason: string | null },
+): Promise<void> {
+  const result = await db
+    .update(providerProfiles)
+    .set({ suspendedAt: values.suspendedAt, suspensionReason: values.reason })
     .where(eq(providerProfiles.id, id));
   if (result.changes === 0) {
     throw new TypeError(`No provider profile exists with id "${id}"`);

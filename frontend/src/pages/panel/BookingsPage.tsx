@@ -7,12 +7,14 @@ import { useOwnProviderProfile, useProviderBookings } from "../../api/hooks";
 import { BookingActions } from "../../components/BookingActions";
 import { BookingCard, BALANCE_STATE_LABEL } from "../../components/BookingCard";
 import { Countdown } from "../../components/Countdown";
+import { DeclineHoldButton } from "../../components/DeclineHoldButton";
 import { PageMasthead } from "../../components/PageMasthead";
 import { StateLabel } from "../../components/StateLabel";
 import { TryAmount } from "../../components/TryAmount";
 import { bookingProofUrl, buildReleaseMailto } from "../../lib/releaseMailto";
 import { shortenStellarId, stellarExplorerContractUrl, stellarExplorerTransactionUrl, trustlessWorkViewerUrl } from "../../lib/stellar";
 import { formatSlotDay, formatSlotTime } from "../../lib/time";
+import { shouldShowTrustlineWarning } from "../../lib/trustlineWarning";
 import { SignInPanel } from "../../components/SignInPanel";
 import { getSession, signOut, type Session } from "../../wallet";
 import type { ProviderBookingListItem } from "../../api/types";
@@ -45,6 +47,11 @@ function ReleaseMailtoLink({
   );
 }
 
+/** A shop can decline only a live hold that has not locked yet. */
+function canDeclineHold(booking: ProviderBookingListItem): boolean {
+  return booking.escrowState === null && booking.declinedAt === null && !booking.isExpiredHold;
+}
+
 /**
  * `/panel/bookings` -- the provider panel's own "Bookings" view (Task
  * list): every booking against the caller's own provider profile, a table
@@ -74,7 +81,7 @@ export function BookingsPage() {
           title="Bookings"
           lede="Sign in to see your incoming bookings."
         />
-        <SignInPanel onSignedIn={setSession} />
+        <SignInPanel onSignedIn={setSession} onRateLimited={(waitMs) => setError(`Too many failed sign-in attempts. Please wait ${Math.ceil(waitMs / 1000)} second${Math.ceil(waitMs / 1000) !== 1 ? "s" : ""} before trying again.`)} />
       </div>
     );
   }
@@ -109,6 +116,7 @@ export function BookingsPage() {
   const bookings = bookingsQuery.data?.bookings ?? [];
   const active = bookings.filter((booking) => !booking.isExpiredHold);
   const expired = bookings.filter((booking) => booking.isExpiredHold);
+  const showTrustlineWarning = shouldShowTrustlineWarning(bookingsQuery.data?.trustline);
 
   return (
     <div className="page">
@@ -119,12 +127,22 @@ export function BookingsPage() {
         actions={
           <>
             <Link to="/panel/availability">Availability &amp; rules</Link>
+            <Link to="/panel/cash-out">Cash out</Link>
             <button type="button" className="button-ghost" onClick={handleSignOut}>
               Sign out
             </button>
           </>
         }
       />
+
+      {showTrustlineWarning && (
+        <div className="banner banner--alert" role="status">
+          <p>
+            Your wallet isn't ready to receive USDC yet, so clients can't lock a deposit with you. Your
+            existing bookings are still listed below.
+          </p>
+        </div>
+      )}
 
       {active.length === 0 && (
         <div className="banner" role="status">
@@ -159,6 +177,11 @@ export function BookingsPage() {
                     <td className="tabular-nums">{shortenStellarId(booking.clientWalletAddress)}</td>
                     <td className="tabular-nums">
                       <TryAmount amount={booking.deposit.amount} />
+                      {booking.anchorTransactionId && (
+                        <div style={{ overflowWrap: "anywhere", userSelect: "all" }} title="Bank transfer reference">
+                          Ref: {booking.anchorTransactionId}
+                        </div>
+                      )}
                     </td>
                     <td className="tabular-nums">
                       <TryAmount amount={booking.balance.amount} /> · {BALANCE_STATE_LABEL[booking.balanceState]}
@@ -177,7 +200,7 @@ export function BookingsPage() {
                       )}
                     </td>
                     <td>
-                      <StateLabel lifecycle={booking.lifecycle} viewer="provider" />
+                      <StateLabel lifecycle={booking.lifecycle} viewer="provider" declined={booking.declinedAt !== null} />
                     </td>
                     <td>
                       <Countdown
@@ -210,12 +233,22 @@ export function BookingsPage() {
                         balance={booking.balance}
                         balanceState={booking.balanceState}
                         slotStartsAt={booking.slotStartsAt}
+                        disputeDeadline={booking.disputeDeadline}
                         cancelDeadline={booking.cancelDeadline}
                         serverTime={booking.serverTime}
                         session={session}
+                        receivingAddress={booking.receivingAddress}
                         onActionSubmitted={() => bookingsQuery.refetch()}
                         onUnauthorized={handleSignOut}
                       />
+                      {canDeclineHold(booking) && (
+                        <DeclineHoldButton
+                          id={booking.id}
+                          session={session}
+                          onDeclined={() => bookingsQuery.refetch()}
+                          onUnauthorized={handleSignOut}
+                        />
+                      )}
                       <ReleaseMailtoLink
                         escrowState={booking.escrowState}
                         clientEmail={booking.clientEmail}
@@ -239,6 +272,7 @@ export function BookingsPage() {
                 heading="Client id"
                 subheading={shortenStellarId(booking.clientWalletAddress)}
                 slotStartsAt={booking.slotStartsAt}
+                disputeDeadline={booking.disputeDeadline}
                 deposit={booking.deposit}
                 balance={booking.balance}
                 escrowState={booking.escrowState}
@@ -249,11 +283,14 @@ export function BookingsPage() {
                 serverTime={booking.serverTime}
                 contractId={booking.contractId}
                 balancePaymentTxHash={booking.balancePaymentTxHash}
+                anchorTransactionId={booking.anchorTransactionId}
                 session={session}
                 onActionSubmitted={() => bookingsQuery.refetch()}
                 onUnauthorized={handleSignOut}
                 clientEmail={booking.clientEmail}
                 shopName={shopName}
+                declinedAt={booking.declinedAt}
+                canDecline={canDeclineHold(booking)}
               />
             ))}
           </div>
@@ -272,6 +309,7 @@ export function BookingsPage() {
                 heading="Client id"
                 subheading={shortenStellarId(booking.clientWalletAddress)}
                 slotStartsAt={booking.slotStartsAt}
+                disputeDeadline={booking.disputeDeadline}
                 deposit={booking.deposit}
                 balance={booking.balance}
                 escrowState={booking.escrowState}
@@ -282,11 +320,13 @@ export function BookingsPage() {
                 serverTime={booking.serverTime}
                 contractId={booking.contractId}
                 balancePaymentTxHash={booking.balancePaymentTxHash}
+                anchorTransactionId={booking.anchorTransactionId}
                 session={session}
                 onActionSubmitted={() => bookingsQuery.refetch()}
                 onUnauthorized={handleSignOut}
                 clientEmail={booking.clientEmail}
                 shopName={shopName}
+                declinedAt={booking.declinedAt}
               />
             ))}
           </div>

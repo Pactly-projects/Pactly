@@ -17,19 +17,41 @@ import assert from "node:assert/strict";
 import { StrKey } from "@stellar/stellar-sdk";
 
 import { createApp } from "../src/app.js";
+import { issueMoneyAssertionToken } from "../src/auth/assertion.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
-import { getBookingById } from "../src/db/bookings.js";
+import {
+  getBookingById,
+  insertBooking,
+  recordEscrowReconciledAtSync,
+  updateEscrowContractId,
+  updateEscrowState,
+} from "../src/db/bookings.js";
+import { insertProviderProfile } from "../src/db/providerProfiles.js";
+import { availabilitySlots, categories } from "../src/db/schema.js";
 import { holdSlot, TooManyHoldsError } from "../src/services/booking.js";
 import { resetUsdcAssetCacheForTests, resolveUsdcAsset } from "../src/anchor/usdc.js";
 import type { EscrowAdapter } from "../src/escrow/interface.js";
-import { closeDatabase, openTestDatabase, seedProviderProfile } from "./helpers.js";
+import {
+  closeDatabase,
+  openTestDatabase,
+  seedBooking,
+  seedProviderProfile,
+  USDC_CHECK_UNAVAILABLE_WALLET_DEPS,
+  USDC_MISSING_WALLET_DEPS,
+  USDC_READY_WALLET_DEPS,
+} from "./helpers.js";
 
 const FAKE_USDC_DEPS = { resolveUsdcAsset: async () => ({ contractId: "CUSDCFAKE00000000000000000000000000000000000000000" }) };
 
+/** Session token plus the fresh passkey assertion every money action's
+ * build route requires (issue #13) -- the route-level gate is exercised on
+ * its own in `app-money-assertion.test.ts`; the rest of this file is about
+ * what happens *after* the gate. */
 async function authHeader(walletAddress: string): Promise<Record<string, string>> {
   const token = await issuePactlyJwt(walletAddress);
-  return { authorization: `Bearer ${token}` };
+  const assertionToken = await issueMoneyAssertionToken(walletAddress);
+  return { authorization: `Bearer ${token}`, "x-pactly-assertion": assertionToken };
 }
 
 /** A minimal, valid stellar.toml body with a USDC currency entry -- used to
@@ -221,11 +243,97 @@ test("GET /bookings/:id returns the owner's own booking view", async () => {
       escrowState: string | null;
       cancelDeadline: number;
       serverTime: number;
+      lastReconciledAt: number | null;
     };
     assert.equal(body.id, hold.bookingId);
     assert.equal(body.escrowState, null);
     assert.equal(typeof body.cancelDeadline, "number");
     assert.ok(body.serverTime >= before && body.serverTime <= after);
+    assert.equal(body.lastReconciledAt, null);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("manual reconcile failure preserves the stale timestamp and escrow state, then rate-limits retries", async () => {
+  const result = openTestDatabase();
+  try {
+    const clientWalletAddress = "GCLIENTRECONCILE";
+    const providerProfileId = await seedProviderProfile(result);
+    const bookingId = await seedBooking(result, { providerProfileId, clientWalletAddress });
+    const contractId = "CCONTRACTRECONCILE";
+    const staleTimestamp = Math.floor(Date.now() / 1000) - 600;
+    await updateEscrowContractId(result.db, bookingId, contractId);
+    await updateEscrowState(result.db, bookingId, "locked");
+    recordEscrowReconciledAtSync(result.db, bookingId, contractId, staleTimestamp);
+
+    let chainCalls = 0;
+    const app = createApp(result.db, {
+      reconcilerListEscrows: async () => {
+        chainCalls += 1;
+        throw new Error("chain unavailable");
+      },
+    });
+    const headers = await authHeader(clientWalletAddress);
+    const initial = await app.request(`/bookings/${bookingId}`, { headers });
+    assert.equal(initial.status, 200);
+    const initialView = (await initial.json()) as { escrowState: string | null; lastReconciledAt: number | null };
+    assert.equal(initialView.escrowState, "locked");
+    assert.equal(initialView.lastReconciledAt, staleTimestamp);
+
+    const failedRefresh = await app.request(`/bookings/${bookingId}/reconcile`, { method: "POST", headers });
+    assert.equal(failedRefresh.status, 503);
+    const failedBody = (await failedRefresh.json()) as { code: string; message: string };
+    assert.equal(failedBody.code, "ESCROW_UNAVAILABLE");
+    assert.match(failedBody.message, /last known booking status is unchanged/i);
+    assert.equal(chainCalls, 1);
+
+    const repeatedRefresh = await app.request(`/bookings/${bookingId}/reconcile`, { method: "POST", headers });
+    assert.equal(repeatedRefresh.status, 429);
+    assert.equal(chainCalls, 1);
+
+    const booking = await getBookingById(result.db, bookingId);
+    assert.equal(booking?.escrowState, "locked");
+    assert.equal(booking?.escrowReconciledAt, staleTimestamp);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("manual reconcile updates the successful timestamp and does not call the chain without a contract", async () => {
+  const result = openTestDatabase();
+  try {
+    const clientWalletAddress = "GCLIENTRECONCILESUCCESS";
+    const providerProfileId = await seedProviderProfile(result);
+    const bookingId = await seedBooking(result, { providerProfileId, clientWalletAddress });
+    const contractId = "CCONTRACTRECONCILESUCCESS";
+    const staleTimestamp = Math.floor(Date.now() / 1000) - 600;
+    await updateEscrowContractId(result.db, bookingId, contractId);
+    await updateEscrowState(result.db, bookingId, "locked");
+    recordEscrowReconciledAtSync(result.db, bookingId, contractId, staleTimestamp);
+
+    let chainCalls = 0;
+    const app = createApp(result.db, {
+      reconcilerListEscrows: async () => {
+        chainCalls += 1;
+        return { data: [], hasMore: false, nextCursor: null };
+      },
+    });
+    const headers = await authHeader(clientWalletAddress);
+    const success = await app.request(`/bookings/${bookingId}/reconcile`, { method: "POST", headers });
+    assert.equal(success.status, 200);
+    const view = (await success.json()) as { escrowState: string | null; lastReconciledAt: number };
+    assert.equal(view.escrowState, "locked");
+    assert.ok(view.lastReconciledAt > staleTimestamp);
+    assert.equal(chainCalls, 1);
+
+    const noContractBookingId = await seedBooking(result, { providerProfileId, clientWalletAddress: "GCLIENTNOCONTRACT" });
+    const noContract = await app.request(`/bookings/${noContractBookingId}/reconcile`, {
+      method: "POST",
+      headers: await authHeader("GCLIENTNOCONTRACT"),
+    });
+    assert.equal(noContract.status, 409);
+    assert.equal(chainCalls, 1);
   } finally {
     closeDatabase(result);
   }
@@ -283,12 +391,14 @@ test("POST /bookings/:id/lock gives 503 ESCROW_UNAVAILABLE when the owner calls 
     const clientWalletAddress = "GOWNERWALLET4";
     const hold = await holdSlot(result.db, { providerProfileId, clientWalletAddress, slotStartsAt }, FAKE_USDC_DEPS);
 
-    const app = createApp(result.db);
+    const app = createApp(result.db, { usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
     const headers = { ...(await authHeader(clientWalletAddress)), "content-type": "application/json" };
     const response = await app.request(`/bookings/${hold.bookingId}/lock`, { method: "POST", headers });
     assert.equal(response.status, 503);
-    const body = (await response.json()) as { code: string };
+    const body = (await response.json()) as { code: string; contractId?: string };
     assert.equal(body.code, "ESCROW_UNAVAILABLE");
+    assert.equal(body.contractId, undefined, "no escrow id is shown while the operator is unconfigured");
+    assert.equal((await getBookingById(result.db, hold.bookingId))?.escrowContractId, null);
   } finally {
     closeDatabase(result);
   }
@@ -468,12 +578,91 @@ test("POST /bookings/:id/lock gives 502 ESCROW_REJECTED when the injected adapte
         throw new EscrowApiError("ESCROW_PLATFORM_FEE_TOO_HIGH" as never, "platform fee too high");
       },
     });
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createApp(result.db, { escrowAdapter: adapter, usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
     const headers = { ...(await authHeader(clientWalletAddress)), "content-type": "application/json" };
     const response = await app.request(`/bookings/${hold.bookingId}/lock`, { method: "POST", headers });
     assert.equal(response.status, 502);
     const body = (await response.json()) as { code: string };
     assert.equal(body.code, "ESCROW_REJECTED");
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+/** Issue #4 helper: a booking held by a client whose wallet the test then
+ * answers for -- the two route tests below only differ in that answer. */
+async function holdForWalletReadinessTest(result: ReturnType<typeof openTestDatabase>, clientWalletAddress: string) {
+  const providerProfileId = await seedProviderProfile(result, { isApproved: true });
+  const slotStartsAt = Math.floor(Date.now() / 1000) + 3600;
+  await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt]);
+  return holdSlot(result.db, { providerProfileId, clientWalletAddress, slotStartsAt }, FAKE_USDC_DEPS);
+}
+
+test("POST /bookings/:id/lock gives 409 WALLET_CANNOT_HOLD_DEPOSIT, and deploys nothing, when the client's wallet cannot hold the deposit (issue #4)", async () => {
+  const result = openTestDatabase();
+  try {
+    const clientWalletAddress = "GOWNERWALLETNOTREADY0";
+    const hold = await holdForWalletReadinessTest(result, clientWalletAddress);
+
+    let deployCalls = 0;
+    const adapter = fakeEscrowAdapter({
+      deploy: async () => {
+        deployCalls += 1;
+        return { contractId: "contract-should-not-exist", unsignedXdr: "xdr", txHash: "hash" };
+      },
+    });
+    const app = createApp(result.db, { escrowAdapter: adapter, usdcTrustlineDeps: USDC_MISSING_WALLET_DEPS });
+    const headers = { ...(await authHeader(clientWalletAddress)), "content-type": "application/json" };
+
+    const response = await app.request(`/bookings/${hold.bookingId}/lock`, { method: "POST", headers });
+    assert.equal(response.status, 409);
+    const body = (await response.json()) as { code: string; message: string };
+    assert.equal(body.code, "WALLET_CANNOT_HOLD_DEPOSIT");
+    assert.equal(deployCalls, 0, "a wallet that cannot hold the deposit is never offered an escrow");
+
+    const booking = await getBookingById(result.db, hold.bookingId);
+    assert.equal(booking?.escrowContractId, null, "no contract id is persisted by the refused lock");
+    assert.equal(booking?.escrowLockClaimToken, null, "and nothing is left claimed/in flight");
+
+    // Edge case: what reaches the screen names no mechanism.
+    assert.doesNotMatch(body.message, /trustline|issuer|SEP|XDR|Soroban/i, body.message);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("POST /bookings/:id/lock gives 503 WALLET_CHECK_UNAVAILABLE -- retryable, and still no deploy -- when the wallet check cannot be reached (issue #4)", async () => {
+  const result = openTestDatabase();
+  try {
+    const clientWalletAddress = "GOWNERWALLETCHECKDOWN0";
+    const hold = await holdForWalletReadinessTest(result, clientWalletAddress);
+
+    let deployCalls = 0;
+    const adapter = fakeEscrowAdapter({
+      deploy: async () => {
+        deployCalls += 1;
+        return { contractId: "contract-should-not-exist", unsignedXdr: "xdr", txHash: "hash" };
+      },
+    });
+    const app = createApp(result.db, { escrowAdapter: adapter, usdcTrustlineDeps: USDC_CHECK_UNAVAILABLE_WALLET_DEPS });
+    const headers = { ...(await authHeader(clientWalletAddress)), "content-type": "application/json" };
+
+    const response = await app.request(`/bookings/${hold.bookingId}/lock`, { method: "POST", headers });
+    assert.equal(response.status, 503);
+    const body = (await response.json()) as { code: string; message: string };
+    assert.equal(body.code, "WALLET_CHECK_UNAVAILABLE");
+    assert.equal(deployCalls, 0, "an unanswered question is never read as permission to deploy");
+    assert.doesNotMatch(body.message, /Horizon|trustline|issuer|ECONN|fetch failed/i, body.message);
+
+    // The same call, once the wallet is ready, does deploy -- the refusal
+    // left the booking exactly as it found it.
+    const readyApp = createApp(result.db, {
+      escrowAdapter: fakeEscrowAdapter({ deploy: async () => ({ contractId: "contract-after-retry", unsignedXdr: "xdr", txHash: "hash" }) }),
+      usdcTrustlineDeps: USDC_READY_WALLET_DEPS,
+    });
+    const retried = await readyApp.request(`/bookings/${hold.bookingId}/lock`, { method: "POST", headers });
+    assert.equal(retried.status, 200);
+    assert.equal(((await retried.json()) as { contractId: string }).contractId, "contract-after-retry");
   } finally {
     closeDatabase(result);
   }
@@ -495,7 +684,7 @@ test("POST /bookings/:id/lock with an injected adapter that accepts the deploy r
         return { contractId: `contract-${deployCalls}`, unsignedXdr: `xdr-${deployCalls}`, txHash: `hash-${deployCalls}` };
       },
     });
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createApp(result.db, { escrowAdapter: adapter, usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
     const headers = { ...(await authHeader(clientWalletAddress)), "content-type": "application/json" };
 
     const first = await app.request(`/bookings/${hold.bookingId}/lock`, { method: "POST", headers });
@@ -520,6 +709,97 @@ test("POST /bookings/:id/lock with an injected adapter that accepts the deploy r
     const rebuiltBody = (await rebuilt.json()) as { contractId: string };
     assert.equal(rebuiltBody.contractId, "contract-2");
     assert.equal(deployCalls, 2);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Issue #26: GET /bookings/:id/ics
+// ---------------------------------------------------------------------------
+
+test("GET /bookings/:id/ics: 200 returns an ICS file for a locked booking; 409 when not locked", async () => {
+  const result = openTestDatabase();
+  try {
+    await result.db.insert(categories).values({ id: "cat-ics", name: "Consulting", slug: "consulting" });
+    const providerProfileId = "prov-ics";
+    await insertProviderProfile(result.db, {
+      id: providerProfileId,
+      walletAddress: "GPROV0000000000000000000000000000000000000000",
+      categoryId: "cat-ics",
+      displayName: "Test Clinic",
+      title: "Therapist",
+      location: "Istanbul",
+      bio: "",
+      languages: [],
+      sessionFormat: "in_person",
+      sessionLengthMinutes: 50,
+      priceAmount: "10000000",
+      depositRateBps: 2000,
+      cancellationWindowHours: 24,
+      isApproved: true,
+      createdAt: Date.now(),
+    });
+    const slotStartsAt = Math.floor(Date.now() / 1000) + 3600;
+    await result.db.insert(availabilitySlots).values({
+      id: "slot-ics",
+      providerProfileId,
+      startsAt: slotStartsAt,
+      createdAt: Date.now(),
+    });
+    const bookingId = "booking-ics";
+    await insertBooking(result.db, {
+      id: bookingId,
+      providerProfileId,
+      clientWalletAddress: "GCLIENT0000000000000000000000000000000000000000",
+      tokenAddress: "CTOKEN0000000000000000000000000000000000000000",
+      depositAmount: "2000000",
+      balanceAmount: "8000000",
+      cancelDeadline: slotStartsAt - 3600,
+      slotId: "slot-ics",
+      holdExpiresAt: slotStartsAt + 3600,
+      createdAt: Date.now(),
+    });
+    await updateEscrowContractId(result.db, bookingId, "CESCOROW0000000000000000000000000000000000000000");
+    await updateEscrowState(result.db, bookingId, "locked");
+
+    const app = createApp(result.db);
+    const locked = await app.request(`/bookings/${bookingId}/ics`, {
+      headers: await authHeader("GCLIENT0000000000000000000000000000000000000000"),
+    });
+    assert.equal(locked.status, 200);
+    assert.ok(locked.headers.get("content-type")?.startsWith("text/calendar"));
+    const text = await locked.text();
+    assert.ok(text.includes("BEGIN:VCALENDAR"));
+    assert.ok(text.includes("DTSTART:"));
+    assert.ok(text.includes("DTEND:"));
+    assert.ok(text.includes("Test Clinic"));
+    assert.ok(text.includes("booking-ics"));
+    // Times are UTC with a Z suffix.
+    assert.ok(/DTSTART:\d{8}T\d{6}Z/.test(text));
+    assert.ok(/DTEND:\d{8}T\d{6}Z/.test(text));
+    // No deposit transaction or wallet secret in the file.
+    assert.ok(!text.includes("GCLIENT"));
+    assert.ok(!text.includes("2000000"));
+
+    // A hold that is not yet locked does not offer the file.
+    const openBookingId = "booking-open";
+    await insertBooking(result.db, {
+      id: openBookingId,
+      providerProfileId,
+      clientWalletAddress: "GCLIENT0000000000000000000000000000000000000001",
+      tokenAddress: "CTOKEN0000000000000000000000000000000000000001",
+      depositAmount: "2000000",
+      balanceAmount: "8000000",
+      cancelDeadline: slotStartsAt - 3600,
+      slotId: "slot-ics",
+      holdExpiresAt: slotStartsAt + 3600,
+      createdAt: Date.now(),
+    });
+    const notLocked = await app.request(`/bookings/${openBookingId}/ics`, {
+      headers: await authHeader("GCLIENT0000000000000000000000000000000000000001"),
+    });
+    assert.equal(notLocked.status, 409);
   } finally {
     closeDatabase(result);
   }

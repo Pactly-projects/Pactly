@@ -34,7 +34,7 @@ export function MyBookingsPage() {
           title="My bookings"
           lede="Sign in to see the sessions you've locked a deposit for."
         />
-        <SignInPanel onSignedIn={setSession} />
+        <SignInPanel onSignedIn={setSession} onRateLimited={(waitMs) => setError(`Too many failed sign-in attempts. Please wait ${Math.ceil(waitMs / 1000)} second${Math.ceil(waitMs / 1000) !== 1 ? "s" : ""} before trying again.`)} />
       </div>
     );
   }
@@ -98,6 +98,8 @@ export function MyBookingsPage() {
               heading={booking.provider.displayName}
               subheading={booking.provider.title}
               slotStartsAt={booking.slotStartsAt}
+              disputeDeadline={booking.disputeDeadline}
+              serverTime={booking.serverTime}
               deposit={booking.deposit}
               balance={booking.balance}
               escrowState={booking.escrowState}
@@ -105,14 +107,16 @@ export function MyBookingsPage() {
               pendingAction={booking.pendingAction}
               balanceState={booking.balanceState}
               cancelDeadline={booking.cancelDeadline}
-              serverTime={booking.serverTime}
+              holdReleasedReason={booking.holdReleasedReason}
               contractId={booking.contractId}
               balancePaymentTxHash={booking.balancePaymentTxHash}
+                anchorTransactionId={booking.anchorTransactionId}
               session={session}
               onActionSubmitted={() => bookingsQuery.refetch()}
               onUnauthorized={handleSignOut}
+              declinedAt={booking.declinedAt}
               continueHref={
-                booking.escrowState === null && booking.slotStartsAt !== null
+                booking.escrowState === null && booking.declinedAt === null && booking.slotStartsAt !== null
                   ? `/book/${booking.provider.id}?slot=${booking.slotStartsAt}`
                   : undefined
               }
@@ -133,6 +137,7 @@ export function MyBookingsPage() {
                 heading={booking.provider.displayName}
                 subheading={booking.provider.title}
                 slotStartsAt={booking.slotStartsAt}
+                disputeDeadline={booking.disputeDeadline}
                 deposit={booking.deposit}
                 balance={booking.balance}
                 escrowState={booking.escrowState}
@@ -143,9 +148,11 @@ export function MyBookingsPage() {
                 serverTime={booking.serverTime}
                 contractId={booking.contractId}
                 balancePaymentTxHash={booking.balancePaymentTxHash}
+                anchorTransactionId={booking.anchorTransactionId}
                 session={session}
                 onActionSubmitted={() => bookingsQuery.refetch()}
                 onUnauthorized={handleSignOut}
+                review={booking.review}
               />
             ))}
           </div>

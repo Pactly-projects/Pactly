@@ -1,14 +1,16 @@
 import { Link } from "react-router";
 
 import { BookingActions } from "./BookingActions";
+import { ReviewForm } from "./ReviewForm";
 import { Countdown } from "./Countdown";
+import { DeclineHoldButton } from "./DeclineHoldButton";
 import { StateLabel } from "./StateLabel";
 import { TryAmount } from "./TryAmount";
 import { bookingProofUrl, buildReleaseMailto } from "../lib/releaseMailto";
 import { stellarExplorerContractUrl, stellarExplorerTransactionUrl, trustlessWorkViewerUrl } from "../lib/stellar";
 import { formatSlotDay, formatSlotTime } from "../lib/time";
 import type { Session } from "../wallet";
-import type { BalanceState, BookingLifecycle, Money, PendingActionKind } from "../api/types";
+import type { BalanceState, BookingLifecycle, Money, PendingActionKind, ProviderReview } from "../api/types";
 
 export interface BookingCardProps {
   /** Which side is looking at this card -- picks the "Resolved" wording
@@ -24,6 +26,10 @@ export interface BookingCardProps {
   id: string;
   /** UTC epoch seconds -- `null` only for a pre-3.4 booking with no slot. */
   slotStartsAt: number | null;
+  /** UTC epoch seconds -- dispute opening deadline calculated by the server. */
+  disputeDeadline: number | null;
+  /** UTC epoch seconds from the booking payload. */
+  serverTime: number;
   deposit: Money;
   balance: Money;
   escrowState: "locked" | "released" | "refunded" | null;
@@ -32,16 +38,21 @@ export interface BookingCardProps {
    * {@link BookingActions} -- see its own doc comment. */
   pendingAction?: PendingActionKind;
   balanceState: BalanceState;
-  /** UTC epoch seconds -- absent/null means no free-cancellation countdown. */
-  cancelDeadline: number | null;
-  /** UTC epoch seconds -- server clock from the booking payload. */
-  serverTime: number;
+  /** UTC epoch seconds. */
+  cancelDeadline: number;
+  /** `"shop-closed-date"` when the shop closed this date and released this
+   * unpaid hold -- shown as "no deposit was taken". */
+  holdReleasedReason?: "shop-closed-date" | null;
   /** The explorer link (AC4) appears only when this exists. */
   contractId: string | null;
   /** Story 3.7: the on-chain transaction hash once the balance was paid
    * through Pactly -- drives the balance row's own "View payment record"
    * link. */
   balancePaymentTxHash: string | null;
+  /** The anchor's transaction id for the local-currency deposit -- the
+   * reference support needs to trace a failed or partial bank transfer.
+   * Hidden when absent. */
+  anchorTransactionId?: string | null;
   /** Story 3.6: the signed-in wallet's own session, passed through to
    * {@link BookingActions} -- both pages that render this card already
    * require sign-in to show anything, so this is always present whenever an
@@ -61,6 +72,13 @@ export interface BookingCardProps {
   clientEmail?: string | null;
   /** Shop display name for the mailto draft body (provider view only). */
   shopName?: string;
+  /** UTC epoch seconds when the shop declined this hold. */
+  declinedAt?: number | null;
+  /** Provider view only: shows "Decline hold" for a live, unlocked hold. */
+  canDecline?: boolean;
+  /** Issue #158: the shop's stored receiving address, passed through to
+   * {@link BookingActions}. */
+  receivingAddress?: string | null;
 }
 
 /** The balance row's own three-state wording (Epic 3 context: "Balance
@@ -88,6 +106,8 @@ export function BookingCard({
   subheading,
   id,
   slotStartsAt,
+  disputeDeadline,
+  serverTime,
   deposit,
   balance,
   escrowState,
@@ -95,16 +115,21 @@ export function BookingCard({
   pendingAction,
   balanceState,
   cancelDeadline,
-  serverTime,
+  holdReleasedReason,
   contractId,
   balancePaymentTxHash,
+  anchorTransactionId,
   session,
   onActionSubmitted,
   onUnauthorized,
   continueHref,
   clientEmail,
   shopName,
+  declinedAt,
+  canDecline,
+  receivingAddress,
 }: BookingCardProps) {
+  const declined = declinedAt != null;
   const releaseMailto =
     viewer === "provider"
       ? buildReleaseMailto({
@@ -117,18 +142,24 @@ export function BookingCard({
       : undefined;
 
   return (
-    <article className="booking-card">
+    <article className="booking-card" id={`booking-${id}`}>
       <header className="booking-card__header">
         <div>
           <p className="booking-card__heading">{heading}</p>
           {subheading && <p className="booking-card__subheading">{subheading}</p>}
         </div>
-        <StateLabel lifecycle={lifecycle} viewer={viewer} />
+        <StateLabel lifecycle={lifecycle} viewer={viewer} declined={declined} />
       </header>
 
       <p className="booking-card__appointment">
         {slotStartsAt !== null ? `${formatSlotDay(slotStartsAt)} · ${formatSlotTime(slotStartsAt)}` : "No appointment time on record"}
       </p>
+
+      {holdReleasedReason === "shop-closed-date" && (
+        <p className="booking-card__notice" role="status">
+          The shop closed this date. No deposit was taken.
+        </p>
+      )}
 
       <dl className="booking-card__amounts">
         <div className="booking-card__amount-row">
@@ -143,6 +174,14 @@ export function BookingCard({
             <TryAmount amount={balance.amount} /> · {BALANCE_STATE_LABEL[balanceState]}
           </dd>
         </div>
+        {anchorTransactionId && (
+          <div className="booking-card__amount-row">
+            <dt>Bank transfer reference</dt>
+            <dd className="tabular-nums" style={{ overflowWrap: "anywhere", userSelect: "all" }}>
+              {anchorTransactionId}
+            </dd>
+          </div>
+        )}
       </dl>
 
       {/* Review follow-up: lives here, not in `BookingActions`, which
@@ -155,7 +194,7 @@ export function BookingCard({
         </a>
       )}
 
-      <Countdown cancelDeadline={cancelDeadline} serverTime={serverTime} depositLocked={escrowState === "locked"} />
+      {!declined && <Countdown cancelDeadline={cancelDeadline} serverTime={serverTime} depositLocked={escrowState === "locked"} />}
 
       {continueHref && (
         <Link to={continueHref} className="button-primary" style={{ textDecoration: "none", display: "inline-flex", marginTop: "var(--space-3)" }}>
@@ -175,6 +214,18 @@ export function BookingCard({
         </a>
       )}
 
+      {viewer === "client" && review ? (
+        <div className="booking-card__review">
+          <p className="booking-card__review-heading">Your review</p>
+          <p className="booking-card__review-rating">{review.rating} out of 5</p>
+          {review.comment && <p className="booking-card__review-comment">{review.comment}</p>}
+        </div>
+      ) : null}
+
+      {viewer === "client" && !review && escrowState === "released" && session && onReviewSubmitted ? (
+        <ReviewForm bookingId={id} session={session} onReviewed={onReviewSubmitted} onUnauthorized={onUnauthorized} />
+      ) : null}
+
       <BookingActions
         viewer={viewer}
         id={id}
@@ -185,12 +236,18 @@ export function BookingCard({
         balance={balance}
         balanceState={balanceState}
         slotStartsAt={slotStartsAt}
+        disputeDeadline={disputeDeadline}
         cancelDeadline={cancelDeadline}
         serverTime={serverTime}
         session={session}
+        receivingAddress={receivingAddress}
         onActionSubmitted={onActionSubmitted}
         onUnauthorized={onUnauthorized}
       />
+
+      {viewer === "provider" && canDecline && !declined && (
+        <DeclineHoldButton id={id} session={session} onDeclined={onActionSubmitted} onUnauthorized={onUnauthorized} />
+      )}
 
       {releaseMailto && (
         <a className="button-ghost" href={releaseMailto} style={{ marginTop: "var(--space-3)", textDecoration: "none", display: "inline-flex" }}>

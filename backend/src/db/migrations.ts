@@ -41,6 +41,7 @@ const STATEMENTS: readonly string[] = [
     id TEXT PRIMARY KEY,
     wallet_address TEXT NOT NULL UNIQUE,
     category_id TEXT NOT NULL REFERENCES categories(id),
+    timezone TEXT NOT NULL DEFAULT 'Europe/Istanbul',
     bio TEXT NOT NULL DEFAULT '',
     languages TEXT NOT NULL DEFAULT '[]',
     session_format TEXT NOT NULL,
@@ -48,8 +49,13 @@ const STATEMENTS: readonly string[] = [
     price_amount TEXT NOT NULL,
     deposit_rate_bps INTEGER NOT NULL,
     cancellation_window_hours INTEGER NOT NULL,
+    max_booking_days_ahead INTEGER,
     buffer_minutes INTEGER NOT NULL DEFAULT 0,
     is_approved INTEGER NOT NULL DEFAULT 0,
+    suspended_at INTEGER,
+    suspension_reason TEXT,
+    bookings_paused INTEGER NOT NULL DEFAULT 0,
+    intake_answers TEXT NOT NULL DEFAULT '[]',
     verified_session_count INTEGER NOT NULL DEFAULT 0,
     provider_cancellation_count INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
@@ -81,12 +87,21 @@ const STATEMENTS: readonly string[] = [
     escrow_state TEXT,
     balance_state TEXT NOT NULL DEFAULT 'unpaid',
     escrow_contract_id TEXT,
+    escrow_reconciled_at INTEGER,
+    escrow_reconcile_attempted_at INTEGER,
+    escrow_lock_claim_token TEXT,
+    escrow_lock_claimed_at INTEGER,
     slot_id TEXT REFERENCES availability_slots(id),
     hold_expires_at INTEGER,
+    hold_released_at INTEGER,
+    hold_release_reason TEXT,
     escrow_deploy_xdr TEXT,
     escrow_deploy_tx_hash TEXT,
     escrow_fund_tx_hash TEXT,
     deploy_submitted_at INTEGER,
+    note TEXT,
+    verified_session_counted_at INTEGER,
+    provider_cancellation_counted_at INTEGER,
     created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS reviews (
@@ -96,6 +111,26 @@ const STATEMENTS: readonly string[] = [
     rating INTEGER NOT NULL,
     comment TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS cash_outs (
+    id TEXT PRIMARY KEY,
+    provider_wallet_address TEXT NOT NULL,
+    anchor_transaction_id TEXT NOT NULL UNIQUE,
+    treasury_account TEXT NOT NULL,
+    memo TEXT NOT NULL,
+    memo_type TEXT NOT NULL DEFAULT 'id',
+    amount TEXT NOT NULL,
+    fiat_amount TEXT NOT NULL,
+    fiat_currency TEXT NOT NULL,
+    anchor_status TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'awaiting_signature',
+    reason TEXT,
+    more_info_url TEXT,
+    payment_built_hash TEXT,
+    payment_tx_hash TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    sent_at INTEGER
   )`,
   `CREATE TABLE IF NOT EXISTS used_challenge_nonces (
     nonce TEXT PRIMARY KEY,
@@ -153,10 +188,33 @@ const STATEMENTS: readonly string[] = [
     reason TEXT NOT NULL,
     suggested_outcome TEXT,
     tx_hash TEXT NOT NULL,
+    note TEXT,
+    evidence_hash TEXT,
     opened_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS escrow_contract_deployments (
+    booking_id TEXT NOT NULL,
+    contract_id TEXT NOT NULL,
+    deployed_at INTEGER NOT NULL,
+    PRIMARY KEY (booking_id, contract_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS saved_shops (
+    id TEXT PRIMARY KEY,
+    client_wallet_address TEXT NOT NULL,
+    provider_profile_id TEXT NOT NULL REFERENCES provider_profiles(id),
+    created_at INTEGER NOT NULL,
+    UNIQUE (client_wallet_address, provider_profile_id)
   )`,
   // Passkey pivot: users with an embedded custodial account, their passkey
   // credentials, and the consume-once WebAuthn challenges.
+  `CREATE TABLE IF NOT EXISTS admin_decision_audit (
+    id TEXT PRIMARY KEY,
+    admin_wallet TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    reason TEXT,
+    decided_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL DEFAULT '',
@@ -174,6 +232,16 @@ const STATEMENTS: readonly string[] = [
     transports TEXT NOT NULL DEFAULT '[]',
     created_at INTEGER NOT NULL
   )`,
+  // Issue #65: a break cut out of one weekday's working hours.
+  `CREATE TABLE IF NOT EXISTS provider_breaks (
+    id TEXT PRIMARY KEY,
+    provider_profile_id TEXT NOT NULL REFERENCES provider_profiles(id),
+    weekday INTEGER NOT NULL,
+    start_minute INTEGER NOT NULL,
+    end_minute INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (provider_profile_id, weekday, start_minute)
+  )`,
   `CREATE TABLE IF NOT EXISTS webauthn_challenges (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -188,6 +256,21 @@ const STATEMENTS: readonly string[] = [
     reported_by_wallet TEXT NOT NULL,
     reason TEXT NOT NULL,
     created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS waitlist_entries (
+    id TEXT PRIMARY KEY,
+    provider_profile_id TEXT NOT NULL REFERENCES provider_profiles(id),
+    client_wallet_address TEXT NOT NULL,
+    date TEXT NOT NULL,
+    note TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE (provider_profile_id, client_wallet_address, date)
+  )`,
+  `CREATE TABLE IF NOT EXISTS escrow_contract_deployments (
+    booking_id TEXT NOT NULL REFERENCES bookings(id),
+    contract_id TEXT NOT NULL,
+    deployed_at INTEGER NOT NULL,
+    PRIMARY KEY (booking_id, contract_id)
   )`,
 ];
 
@@ -221,6 +304,12 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "escrow_contract_id")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_contract_id TEXT`);
   }
+  if (!hasColumn(sqlite, "bookings", "escrow_reconciled_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_reconciled_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "escrow_reconcile_attempted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_reconcile_attempted_at INTEGER`);
+  }
   if (!hasColumn(sqlite, "provider_profiles", "display_name")) {
     sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`);
   }
@@ -230,9 +319,24 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "provider_profiles", "location")) {
     sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN location TEXT NOT NULL DEFAULT ''`);
   }
+  if (!hasColumn(sqlite, "provider_profiles", "time_zone")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'UTC'`);
+  }
+  // Admin suspension: nullable, so every pre-existing profile is simply
+  // not suspended. Kept (rather than a boolean) because the panel shows
+  // the reason and the timestamp records when the last suspension began.
+  if (!hasColumn(sqlite, "provider_profiles", "suspended_at")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN suspended_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "provider_profiles", "suspension_reason")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN suspension_reason TEXT`);
+  }
   // Issue #36: minimum notice minutes (0-7 days)
   if (!hasColumn(sqlite, "provider_profiles", "minimum_notice_minutes")) {
     sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN minimum_notice_minutes INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!hasColumn(sqlite, "provider_profiles", "max_booking_days_ahead")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN max_booking_days_ahead INTEGER`);
   }
   // Story 3.4: the AD-13 slot hold's own columns -- nullable, since a
   // database created before this story has `bookings` rows that never had a
@@ -242,6 +346,14 @@ export function runMigrations(sqlite: Database): void {
   }
   if (!hasColumn(sqlite, "bookings", "hold_expires_at")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN hold_expires_at INTEGER`);
+  }
+  // Close-date hold release: both nullable, so every pre-existing booking
+  // simply has no early hold release recorded.
+  if (!hasColumn(sqlite, "bookings", "hold_released_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN hold_released_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "hold_release_reason")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN hold_release_reason TEXT`);
   }
   if (!hasColumn(sqlite, "bookings", "escrow_deploy_xdr")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_deploy_xdr TEXT`);
@@ -258,6 +370,15 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "deploy_submitted_at")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN deploy_submitted_at INTEGER`);
   }
+  // Issue #6: the in-flight first-deploy claim (see `schema.ts`'s own column
+  // comments) -- nullable, since a booking whose deploy already settled
+  // never needs one.
+  if (!hasColumn(sqlite, "bookings", "escrow_lock_claim_token")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_lock_claim_token TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "escrow_lock_claimed_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_lock_claimed_at INTEGER`);
+  }
   // Review follow-up (Story 3.4): a future slot a booking still references
   // (actively or not) can never be hard-deleted once foreign_keys=ON --
   // `withdrawn_at` lets `replaceFutureSlots` mark it removed instead.
@@ -265,6 +386,7 @@ export function runMigrations(sqlite: Database): void {
     sqlite.exec(`ALTER TABLE availability_slots ADD COLUMN withdrawn_at INTEGER`);
   }
   sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_slot_id ON bookings(slot_id)`);
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_admin_decision_audit_decided_at ON admin_decision_audit(decided_at DESC, id DESC)`);
   // Story 3.6: one stored txHash per new action, mirroring the escrow_deploy_
   // tx_hash/escrow_fund_tx_hash columns Story 3.4 already added this same way.
   if (!hasColumn(sqlite, "bookings", "escrow_complete_tx_hash")) {
@@ -294,6 +416,13 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "pending_dispute_opener_role")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN pending_dispute_opener_role TEXT`);
   }
+  // Issue #22: the pending dispute's note and evidence hash.
+  if (!hasColumn(sqlite, "bookings", "pending_dispute_note")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN pending_dispute_note TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "pending_dispute_evidence_hash")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN pending_dispute_evidence_hash TEXT`);
+  }
   if (!hasColumn(sqlite, "bookings", "escrow_complete_submitted_at")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_complete_submitted_at INTEGER`);
   }
@@ -311,6 +440,10 @@ export function runMigrations(sqlite: Database): void {
   }
   if (!hasColumn(sqlite, "escrow_dispute_openings", "opened_by_role")) {
     sqlite.exec(`ALTER TABLE escrow_dispute_openings ADD COLUMN opened_by_role TEXT`);
+  }
+  // Issue #44: dispute withdrawal -- preserve the note on the withdrawn record
+  if (!hasColumn(sqlite, "escrow_dispute_openings", "withdrawn_at")) {
+    sqlite.exec(`ALTER TABLE escrow_dispute_openings ADD COLUMN withdrawn_at INTEGER`);
   }
 
   // Story 3.7: paying the balance before the session -- independent of the
@@ -348,6 +481,10 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "anchor_trustline_tx_hash")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_trustline_tx_hash TEXT`);
   }
+  // Mark client arrived: the shop marks when a client walks in.
+  if (!hasColumn(sqlite, "bookings", "arrived_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN arrived_at INTEGER`);
+  }
   // Optional client email for the shop's post-release mailto draft (#47).
   if (!hasColumn(sqlite, "bookings", "client_email")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN client_email TEXT`);
@@ -359,6 +496,22 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "provider_reminder_shown_at")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN provider_reminder_shown_at INTEGER`);
   }
+  if (!hasColumn(sqlite, "bookings", "verified_session_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN verified_session_counted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "provider_cancellation_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN provider_cancellation_counted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "note")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN note TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "late_note")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN late_note TEXT`);
+  }
+  // A shop can decline an unlocked hold on its own slot.
+  if (!hasColumn(sqlite, "bookings", "declined_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN declined_at INTEGER`);
+  }
   // Story 5.8: admin can hide categories from discovery and new applications.
   if (!hasColumn(sqlite, "categories", "visible")) {
     sqlite.exec(`ALTER TABLE categories ADD COLUMN visible INTEGER NOT NULL DEFAULT 1`);
@@ -367,5 +520,14 @@ export function runMigrations(sqlite: Database): void {
   // another slot is offered. Default 0 keeps adjacent slots (existing rows).
   if (!hasColumn(sqlite, "provider_profiles", "buffer_minutes")) {
     sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN buffer_minutes INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!hasColumn(sqlite, "bookings", "verified_session_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN verified_session_counted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "provider_cancellation_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN provider_cancellation_counted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "note")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN note TEXT`);
   }
 }

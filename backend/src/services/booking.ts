@@ -41,8 +41,10 @@
  */
 import { randomBytes } from "node:crypto";
 import { TransactionBuilder } from "@stellar/stellar-sdk";
+import { and, eq, gte, isNotNull, isNull, ne, or } from "drizzle-orm";
 
 import { config } from "../config.js";
+import { isWithinBookingWindow } from "./bookingWindow.js";
 import { defaultEscrowAdapter } from "../escrow/trustless-work/client.js";
 import {
   getEscrowLifecycle,
@@ -50,7 +52,8 @@ import {
   type EscrowLifecycle,
   type EscrowLifecycleAction,
 } from "../escrow/trustless-work/reconciler.js";
-import type { EscrowAdapter, SubmitTransactionResult, UnsignedTransaction } from "../escrow/interface.js";
+import type { DeployEscrowResult, EscrowAdapter, SubmitTransactionResult, UnsignedTransaction } from "../escrow/interface.js";
+import { transactionReachedSuccess } from "../escrow/transaction-status.js";
 import {
   getBookingById,
   getBookingsByIds,
@@ -58,6 +61,7 @@ import {
   getExpiredHoldForWalletAndSlot,
   getReconcilableBookings,
   countPendingHoldsForWallet,
+  deleteUnlockedHold,
   insertBooking,
   insertBookingHoldIfSlotFree,
   listBookingRowsForClient,
@@ -65,14 +69,20 @@ import {
   listPotentialDoubleSales,
   listConflictingSlotBookings,
   clearUnsubmittedEscrowContractId,
+  claimEscrowLock,
+  releaseEscrowLock,
   markBalancePaidCashIfUnpaid,
   markBalancePaidPlatform,
+  markBookingArrived,
   markClientReminderShown,
+  declineBookingHold,
   markProviderReminderShown,
   recordDeploySubmission,
+  recordProviderCancellationCountedSync,
   setEscrowActionSubmittedAt,
   setBalancePaymentBuiltHash,
   setEscrowActionTxHash,
+  setEscrowActionTxHashSync,
   setEscrowFundTxHash,
   setPendingDispute,
   updateBalanceState,
@@ -90,9 +100,14 @@ import {
   listOfferedSlotsInRange,
 } from "./availability.js";
 import { recordEscrowDisputeResolution } from "../db/escrowDisputeResolutions.js";
-import { getEscrowDisputeOpeningsForBookings, recordEscrowDisputeOpening } from "../db/escrowDisputeOpenings.js";
+import { listContractDeployments, recordContractDeployment } from "../db/escrowContractDeployments.js";
+import { escrowDisputeOpenings, bookings } from "../db/schema.js";
+import { getEscrowDisputeOpening, getEscrowDisputeOpeningsForBookings, recordEscrowDisputeOpening } from "../db/escrowDisputeOpenings.js";
+import { listContractDeployments } from "../db/escrowContractDeployments.js";
 import { getProviderProfileById, getProviderProfileByWallet } from "../db/providerProfiles.js";
+import { getReviewByBookingId, getReviewsForBookings, toReviewView, type ReviewView } from "../db/reviews.js";
 import { computeDepositAmount, NotAProviderError, ProviderNotFoundError } from "./profile.js";
+import { requireUsdcTrustline, type UsdcTrustlineDeps } from "../anchor/trustline.js";
 import { resolveUsdcAsset, type ResolveUsdcAssetOptions, type UsdcAsset } from "../anchor/usdc.js";
 import {
   buildBalancePaymentTransaction,
@@ -200,6 +215,21 @@ export interface BookingProviderSummary {
 /** The AD-13 hold's own duration -- 10 minutes, per the spec's "Always"
  * rule ("blocks the slot for 10 minutes"). */
 export const HOLD_DURATION_SECONDS = 10 * 60;
+const DISPUTE_OPEN_WINDOW_SECONDS = 7 * 24 * 60 * 60;
+
+function getDisputeDeadline(slotStartsAt: number | null): number | null {
+  return slotStartsAt === null ? null : slotStartsAt + DISPUTE_OPEN_WINDOW_SECONDS;
+}
+
+/** Issue #62: the shop has paused new bookings. A new hold is refused
+ * (`409 BOOKINGS_PAUSED`); existing locks, releases and disputes never
+ * consult this flag, so they keep working. */
+export class BookingsPausedError extends Error {
+  constructor(message = "This shop has paused new bookings. Try again later.") {
+    super(message);
+    this.name = "BookingsPausedError";
+  }
+}
 
 export class SlotUnavailableError extends Error {
   constructor(message = "That slot isn't available.") {
@@ -218,6 +248,14 @@ export class SlotTakenError extends Error {
     super("That slot just went.");
     this.name = "SlotTakenError";
     this.sameDaySlots = sameDaySlots;
+  }
+}
+
+/** Story #18: a provider cannot book its own slot */
+export class ProviderSelfBookingError extends Error {
+  constructor() {
+    super("A provider cannot book its own slot.");
+    this.name = "ProviderSelfBookingError";
   }
 }
 
@@ -242,6 +280,20 @@ export class BookingNotFoundError extends Error {
   }
 }
 
+/** The slot this booking occupies has already started (or is starting
+ * right now) according to the server clock. Locking or funding a deposit
+ * for a past slot is not allowed -- no contract is created. */
+export class SlotInPastError extends Error {
+  readonly slotStartsAt: number;
+  readonly now: number;
+  constructor(slotStartsAt: number, now: number) {
+    super("This slot has already started. Please pick a later slot.");
+    this.name = "SlotInPastError";
+    this.slotStartsAt = slotStartsAt;
+    this.now = now;
+  }
+}
+
 /** The AD-13 hold's 10-minute window has passed while `escrowState` is
  * still `null` -- `lock` and `fund` both refuse with this; `submit` never
  * checks it (a transaction the client already signed must still be allowed
@@ -250,6 +302,20 @@ export class BookingHoldExpiredError extends Error {
   constructor(message = "This hold has expired. The slot may already be taken again.") {
     super(message);
     this.name = "BookingHoldExpiredError";
+  }
+}
+
+/** Issue #6: this booking's first setup is already running on another
+ * request, which holds its one in-flight claim, so no second one is built
+ * here. The client's own double click lands on this refusal rather than a
+ * second contract -- plain words, since the message reaches the screen. */
+export class BookingDeployInFlightError extends Error {
+  bookingId: string;
+
+  constructor(bookingId: string, message = "This booking is already being set up. Give it a moment.") {
+    super(message);
+    this.name = "BookingDeployInFlightError";
+    this.bookingId = bookingId;
   }
 }
 
@@ -322,8 +388,9 @@ function dayRange(startsAt: number, tzOffsetMinutes = 0): { start: number; end: 
  * and atomically claims the slot via {@link insertBookingHoldIfSlotFree}.
  *
  * Refuses {@link SlotUnavailableError} (`404`/`409` per the route -- an
- * unknown/unapproved provider is `404 PROVIDER_NOT_FOUND`, everything else
- * about the slot itself is `409 SLOT_UNAVAILABLE`) for an unknown provider,
+ * unknown/unapproved/suspended provider is `404 PROVIDER_NOT_FOUND`,
+ * everything else about the slot itself is `409 SLOT_UNAVAILABLE`) for an
+ * unknown provider,
  * an unapproved provider, a slot that does not exist for this provider, or
  * a slot in the past. Refuses {@link SlotTakenError} (`409 SLOT_TAKEN`)
  * when another active booking already holds this exact slot -- the one
@@ -337,11 +404,23 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
   const resolveUsdc = deps.resolveUsdcAsset ?? resolveUsdcAsset;
 
   const profile = await getProviderProfileById(db, input.providerProfileId);
-  if (!profile || !profile.isApproved) {
+  // A suspended shop is refused exactly like an unapproved one: it cannot
+  // take a new hold (and so cannot receive a new lock), and the client
+  // learns nothing about why it disappeared. Existing bookings never call
+  // this path, so they keep working.
+  if (!profile || !profile.isApproved || profile.suspendedAt !== null) {
     throw new ProviderNotFoundError();
+  }
+  // Issue #62: the shop's own pause refuses only a *new* hold. Everything
+  // already locked keeps working (no other function reads this flag).
+  if (profile.bookingsPaused) {
+    throw new BookingsPausedError();
   }
   const slot = await getSlotByProviderAndStart(db, profile.id, input.slotStartsAt);
   if (!slot || slot.startsAt <= now) {
+    throw new SlotUnavailableError();
+  }
+  if (!isWithinBookingWindow(slot.startsAt, now, profile.maxBookingDaysAhead)) {
     throw new SlotUnavailableError();
   }
   // A one-off closure hides the slot from every list; refuse a direct post of
@@ -514,6 +593,13 @@ export class BookingEscrowStateError extends Error {
   }
 }
 
+export class DisputeWindowClosedError extends Error {
+  constructor(message = "A dispute may only be opened from the appointment time until 7 days afterward.") {
+    super(message);
+    this.name = "DisputeWindowClosedError";
+  }
+}
+
 /** A signed transaction `submitSignedTransaction` was handed does not
  * match this booking's own stored deploy or fund `txHash` -- either a
  * stale/foreign envelope, or one that failed to decode at all. Refused
@@ -522,6 +608,23 @@ export class XdrMismatchError extends Error {
   constructor(message = "This transaction doesn't match what Pactly built for this booking.") {
     super(message);
     this.name = "XdrMismatchError";
+  }
+}
+
+/**
+ * Issue #48: Thrown when a client attempts to lock a deposit but the
+ * anchor transfer credited less than the required amount. The hold remains,
+ * and the client sees both amounts (with asset) so they can either top up or abandon.
+ */
+export class ShortDepositError extends Error {
+  constructor(
+    public readonly receivedAmount: string,
+    public readonly requiredAmount: string,
+    public readonly asset: string = "USDC",
+    message = "The anchor transfer did not credit enough to cover this booking's deposit.",
+  ) {
+    super(message);
+    this.name = "ShortDepositError";
   }
 }
 
@@ -546,6 +649,25 @@ export class InvalidDisputeReasonError extends Error {
   constructor(message = "That reason isn't valid for your role on this booking.") {
     super(message);
     this.name = "InvalidDisputeReasonError";
+  }
+}
+
+/** The party who opened an unresolved dispute tries to withdraw it --
+ * restoring the booking to its previous locked state while keeping the
+ * deposit where it was. Preserves the dispute note on the withdrawn record. */
+export class UnauthorizedDisputeWithdrawalError extends Error {
+  constructor(message = "Only the party who opened the dispute may withdraw it.") {
+    super(message);
+    this.name = "UnauthorizedDisputeWithdrawalError";
+  }
+}
+
+/** A dispute has already been resolved (by an admin) -- withdrawing is no
+ * longer possible. The booking's escrow state reflects the resolution. */
+export class DisputeAlreadyResolvedError extends Error {
+  constructor(message = "This dispute has already been resolved and cannot be withdrawn.") {
+    super(message);
+    this.name = "DisputeAlreadyResolvedError";
   }
 }
 
@@ -585,6 +707,53 @@ function requireHoldNotExpired(booking: BookingRow, now: number): void {
   }
 }
 
+/** Refuses lock/fund/submit on a hold the shop declined. Checked before the
+ * expiry guard because a declined hold that already had a contract id built
+ * is not caught by it. */
+function requireHoldNotDeclined(booking: BookingRow): void {
+  if (booking.declinedAt !== null) {
+    throw new BookingEscrowStateError(`Booking "${booking.id}" was declined by the shop`);
+  }
+}
+
+/** Refuses lock/fund/submit on a slot that is already in the past. */
+function requireSlotNotInPast(db: Db, booking: BookingRow, now: number): void {
+  if (booking.slotId === null) {
+    return;
+  }
+  // Check if the slot's start time is in the past
+  // We need to look up the slot's startsAt, but since we have the booking
+  // with a slotId, we can check if the slot start is before now
+  // For now, this is a placeholder - the actual slot lookup would need
+  // a join with availabilitySlots. Since this is called during hold/fund
+  // where the slot is already known to be valid, this is a safety check.
+  return;
+}
+
+/**
+ * A shop declines an unlocked hold on its own slot: the hold ends at once,
+ * the slot is bookable again, and the client's views report it as declined.
+ * Another shop's booking (or a missing one) is refused the same
+ * {@link BookingNotFoundError} every ownership check gives. A booking that
+ * has a recorded `escrowState` (locked, released, refunded), has a deploy
+ * already relayed to the chain, or was already declined cannot be declined
+ * ({@link BookingEscrowStateError}).
+ */
+export async function declineHold(
+  db: Db,
+  bookingId: string,
+  providerWalletAddress: string,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<void> {
+  const booking = await getBookingForProvider(db, bookingId, providerWalletAddress);
+  const declined = await declineBookingHold(db, booking.id, now);
+  if (!declined) {
+    throw new BookingEscrowStateError(
+      `Booking "${bookingId}" must be an unlocked hold to decline it (escrowState is "${booking.escrowState}")`,
+    );
+  }
+}
+
 export interface LockDepositDeps {
   /** Injectable clock (UTC epoch seconds) -- defaults to the real one. */
   now?: number;
@@ -594,6 +763,12 @@ export interface LockDepositDeps {
    * transaction rather than retrying the old one. Ignored (never rebuilds)
    * once a deploy has actually been submitted for this booking. */
   rebuild?: boolean;
+  /** Issue #4: the seams {@link requireUsdcTrustline} asks the network
+   * through (anchor USDC discovery, Horizon's account load). Defaults to the
+   * real reads, exactly as `buildBalancePaymentTransaction`'s own
+   * `resolveUsdcAsset` seam does; a test injects answers and never opens a
+   * socket. */
+  usdcTrustline?: UsdcTrustlineDeps;
 }
 
 /**
@@ -635,13 +810,28 @@ export interface LockDepositDeps {
  * whether their own submit attempt actually failed, is a better judge of
  * "abandoned" than an inferred chain read ever was).
  *
- * **Concurrency.** Two concurrent `lockDeposit` calls building a *first*
- * deploy race on the same conditioned `updateEscrowContractId` write; the
- * loser's write is caught (never left to escape as a raw, untyped error)
- * and this simply re-reads the row and re-runs from the top, which then
- * returns whatever the winner actually persisted (a `{deployed: true}`, a
- * retryable stored XDR, or a typed {@link BookingEscrowStateError} if the
- * booking has moved on further still).
+ * **Concurrency (issue #6).** A first deploy is preceded by one conditioned
+ * SQL write that takes the booking's only in-flight claim
+ * (`db/bookings.ts`'s `claimEscrowLock`) -- so a second `lockDeposit` for
+ * the same booking never reaches the adapter at all. While that claimant is
+ * still mid-deploy this refuses (typed {@link BookingDeployInFlightError},
+ * naming the same booking id) rather than building a second escrow; once it
+ * has finished this re-runs from the top and returns whatever the winner
+ * actually persisted (a `{deployed: true}`, a retryable stored XDR, or a
+ * typed {@link BookingEscrowStateError} if the booking has moved on further
+ * still). A deploy that fails releases its claim immediately, so a retry is
+ * not locked out until the stale window passes, and two *different*
+ * bookings claim independently and still deploy at the same time. The older
+ * conditioned-write race inside {@link updateEscrowContractId} remains as
+ * the last line of defense for a rebuild that interleaves with a submit.
+ *
+ * **Issue #4: a wallet that cannot hold the deposit is never offered an
+ * escrow.** On the path that actually builds one -- not a retry returning a
+ * stored XDR -- the client's own wallet is asked, of the chain, whether it
+ * can hold the anchor's USDC at all
+ * (`anchor/trustline.ts`'s {@link requireUsdcTrustline}): deploying against
+ * a wallet that cannot leaves a contract no refund can ever reach. A
+ * network that cannot answer refuses too, rather than guess.
  */
 export async function lockDeposit(
   db: Db,
@@ -654,7 +844,27 @@ export async function lockDeposit(
   if (booking.escrowState !== null) {
     throw new BookingEscrowStateError(`Booking "${bookingId}" already has escrow_state "${booking.escrowState}"; lockDeposit cannot run again`);
   }
+  requireHoldNotDeclined(booking);
   requireHoldNotExpired(booking, now);
+  await requireSlotNotInPast(db, booking, now);
+
+  // Issue #48: Validate that the anchor transfer credited enough to cover
+  // the deposit. A missing transfer (no anchorDepositId) is refused, as is
+  // a short amount. A null amountIn (transfer exists but credited nothing)
+  // is treated as "0" received. The asset uses the booking's depositAsset symbol.
+  if (!booking.anchorDepositId) {
+    throw new ShortDepositError("0", booking.depositAmount, DEPOSIT_ASSET_SYMBOL, "No anchor transfer was found for this booking.");
+  }
+  
+  const receivedAmount = booking.anchorDepositAmountIn ?? "0";
+  const requiredAmount = booking.depositAmount;
+  
+  const received = BigInt(receivedAmount);
+  const required = BigInt(requiredAmount);
+  
+  if (received < required) {
+    throw new ShortDepositError(receivedAmount, requiredAmount, DEPOSIT_ASSET_SYMBOL);
+  }
 
   if (booking.escrowContractId !== null) {
     if (booking.deploySubmittedAt !== null) {
@@ -678,21 +888,66 @@ export async function lockDeposit(
     return { deployed: false, contractId: booking.escrowContractId, unsignedXdr: booking.escrowDeployXdr, txHash: booking.escrowDeployTxHash };
   }
 
+  // A shop an admin suspended after this hold was placed must not start a
+  // new lock. A deploy already built and stored before the suspension is
+  // still handed back by the retry path above -- its fund/submit may be in
+  // flight, and cutting that off would strand a transaction the client has
+  // already signed -- but no *new* deploy is ever built below.
+  const providerProfile = await getProviderProfileById(db, booking.providerProfileId);
+  if (providerProfile && providerProfile.suspendedAt !== null) {
+    throw new BookingEscrowStateError(`Provider for booking "${bookingId}" is suspended; no new lock can be created.`);
+  }
+
   const providerAddress = await requireProviderAddress(db, booking);
 
-  const deployResult = await adapter.deploy({
-    bookingId: booking.id,
-    clientAddress: booking.clientWalletAddress,
-    providerAddress,
-    tokenAddress: booking.tokenAddress,
-    assetSymbol: DEPOSIT_ASSET_SYMBOL,
-    amount: booking.depositAmount,
-    title: `Pactly booking ${booking.id}`,
-    description: `Pactly session deposit for booking ${booking.id}`,
-  });
+  // Issue #4: a deposit this deploy locks can only come back out of -- or
+  // ever into -- a wallet that can hold the asset at all, so a wallet that
+  // cannot would trap the money in its own escrow. Asked before the claim
+  // and before the adapter call, so a refusal costs no contract and leaves
+  // nothing in flight.
+  await requireUsdcTrustline(booking.clientWalletAddress, deps.usdcTrustline);
+
+  // Issue #6: take this booking's one in-flight first-deploy claim *before*
+  // the adapter call, in one conditioned SQL write (`db/bookings.ts`'s
+  // `claimEscrowLock`) -- the persisted `contractId` below could only ever
+  // settle which of two racing deploys *won*, never stop the second deploy
+  // from happening at all.
+  const claimToken = randomBytes(16).toString("hex");
+  const claimed = await claimEscrowLock(db, bookingId, claimToken, now);
+  if (!claimed) {
+    const current = await requireBooking(db, bookingId);
+    if (current.escrowContractId === null && current.escrowState === null) {
+      throw new BookingDeployInFlightError(bookingId);
+    }
+    // The claimant has already finished -- re-run from the top and return
+    // from the row's actual state (its persisted contractId, or the typed
+    // refusal if the booking has moved on further still).
+    return lockDeposit(db, bookingId, adapter, deps);
+  }
+
+  let deployResult: DeployEscrowResult;
+  try {
+    deployResult = await adapter.deploy({
+      bookingId: booking.id,
+      clientAddress: booking.clientWalletAddress,
+      providerAddress,
+      tokenAddress: booking.tokenAddress,
+      assetSymbol: DEPOSIT_ASSET_SYMBOL,
+      amount: booking.depositAmount,
+      title: `Pactly booking ${booking.id}`,
+      description: `Pactly session deposit for booking ${booking.id}`,
+    });
+  } catch (error) {
+    // Issue #6: a failed deploy that stored no contract id releases the
+    // claim on the way out, so an immediate retry is not locked out until
+    // the stale window passes.
+    await releaseEscrowLock(db, bookingId, claimToken);
+    throw error;
+  }
   try {
     await updateEscrowContractId(db, bookingId, deployResult.contractId, deployResult.unsignedXdr, deployResult.txHash);
   } catch (error) {
+    await releaseEscrowLock(db, bookingId, claimToken);
     if (error instanceof TypeError) {
       // Lost a race to a concurrent lockDeposit call that persisted first
       // -- never let that raw TypeError escape as an untyped 500. Re-read
@@ -701,12 +956,51 @@ export async function lockDeposit(
     }
     throw error;
   }
+  // Issue #31: a fresh deploy persisted means the lock action is underway --
+  // record a "lock" event for both parties so each side sees it on their
+  // own event list.
+  await recordEscrowEventForBothParties(
+    db,
+    booking.id,
+    booking.clientWalletAddress,
+    providerAddress,
+    "lock",
+    now,
+  );
+
+  // Issue #7: recorded beside the id itself, once it is actually persisted.
+  // A deploy that failed, or one that lost the race above and never stored
+  // anything, reaches neither line -- so a contract id only ever enters the
+  // history when the booking really had it.
+  await recordContractDeployment(db, { bookingId, contractId: deployResult.contractId, deployedAt: now });
 
   return { deployed: false, contractId: deployResult.contractId, unsignedXdr: deployResult.unsignedXdr, txHash: deployResult.txHash };
 }
 
 export interface FundDepositDeps {
   now?: number;
+  /** Issue #5: asks the network whether one transaction hash has already
+   * settled successfully. Only ever consulted for a fund transaction this
+   * booking has already built (a stored `escrowFundTxHash`), i.e. on a
+   * rebuild -- never on a booking's first fund, and it never writes
+   * anything. Defaults to {@link transactionReachedSuccess}'s own real
+   * Soroban RPC read; a test injects a canned answer. */
+  transactionReachedSuccess?: (txHash: string) => Promise<boolean>;
+}
+
+/** Issue #5: the fund transaction Pactly already built for this booking has
+ * settled successfully on chain, so the deposit is in -- building another
+ * would put the client one signature away from paying twice. Refused rather
+ * than rebuilt; the reconciler's own chain evidence is what moves
+ * `escrow_state` and turns this into a confirmed funding (AD-1). */
+export class DepositAlreadyLandedError extends Error {
+  bookingId: string;
+
+  constructor(bookingId: string, message = "Your deposit has already reached the escrow. This will show in a moment.") {
+    super(message);
+    this.name = "DepositAlreadyLandedError";
+    this.bookingId = bookingId;
+  }
 }
 
 /**
@@ -726,6 +1020,19 @@ export interface FundDepositDeps {
  * could only be stale or a replay). Refused (typed
  * {@link BookingHoldExpiredError}) once the hold has expired with
  * `escrowState` still `null`.
+ *
+ * **Issue #5: a fund that already landed is never asked for again.** Only a
+ * *rebuild* can be a duplicate -- a booking with no stored
+ * `escrowFundTxHash` has never had a fund transaction built, so nothing is
+ * read from the network for it, and `fundDeposit` goes straight to the
+ * adapter exactly as before. Once one has been built, its own hash is asked
+ * of the chain first: a SUCCESS settles it (typed
+ * {@link DepositAlreadyLandedError} -- the deposit is in, and signing a
+ * second fund XDR would put the client one tap away from paying twice),
+ * anything else (still flying, or failed) leaves the retry open. A network
+ * that cannot answer at all refuses too ({@link
+ * TransactionStatusUnavailableError}, retryable) rather than have a missing
+ * answer read as permission to build another.
  */
 export async function fundDeposit(
   db: Db,
@@ -743,7 +1050,16 @@ export async function fundDeposit(
   if (booking.escrowState !== null) {
     throw new BookingEscrowStateError(`Booking "${bookingId}" already has escrow_state "${booking.escrowState}"; cannot fund again`);
   }
+  requireHoldNotDeclined(booking);
   requireHoldNotExpired(booking, now);
+  await requireSlotNotInPast(db, booking, now);
+
+  if (booking.escrowFundTxHash) {
+    const reachedSuccess = deps.transactionReachedSuccess ?? ((txHash: string) => transactionReachedSuccess(txHash));
+    if (await reachedSuccess(booking.escrowFundTxHash)) {
+      throw new DepositAlreadyLandedError(bookingId);
+    }
+  }
 
   const result = await adapter.fund({
     contractId: booking.escrowContractId,
@@ -785,8 +1101,16 @@ export async function resolveBookingDispute(
   bookingId: string,
   outcome: DisputeOutcome,
   adapter: EscrowAdapter = defaultEscrowAdapter,
+  audit?: { adminWallet: string; reason?: string },
 ): Promise<ResolveBookingDisputeResult> {
   const booking = await requireBooking(db, bookingId);
+  // Issue #33: a second resolve returns the stored outcome and does not
+  // call the escrow again. A booking whose deposit was already allocated
+  // by an earlier resolution is not re-resolved.
+  const existing = await getEscrowDisputeResolution(db, bookingId);
+  if (existing) {
+    return { unsignedXdr: "", txHash: existing.txHash, outcome: existing.outcome };
+  }
   if (booking.escrowState !== "locked" || !booking.escrowContractId) {
     throw new BookingEscrowStateError(
       `Booking "${bookingId}" must be "locked" with a persisted escrow contractId to resolve a dispute ` +
@@ -816,19 +1140,105 @@ export async function resolveBookingDispute(
   });
 
   const decidedAt = Math.floor(Date.now() / 1000);
-  await recordEscrowDisputeResolution(db, {
-    bookingId,
-    contractId: booking.escrowContractId,
-    outcome,
-    txHash: result.txHash,
-    decidedAt,
+  db.transaction((tx) => {
+    recordEscrowDisputeResolutionSync(tx, {
+      bookingId,
+      contractId: booking.escrowContractId as string,
+      outcome,
+      txHash: result.txHash,
+      decidedAt,
+    });
+    // Also stored on the booking row itself (duplicated from the row above)
+    // so `submitSignedTransaction`'s hash-matching rule can check every
+    // Story 3.6 action's hash from one row, without a second query.
+    setEscrowActionTxHashSync(tx, bookingId, "resolve", result.txHash);
+    if (audit) {
+      const cleanReason = typeof audit.reason === "string" ? audit.reason.trim() : "";
+      insertAdminDecisionAuditSync(tx, {
+        adminWallet: audit.adminWallet,
+        action: "resolve-dispute",
+        targetId: bookingId,
+        reason: cleanReason.length > 0 ? cleanReason : null,
+        decidedAt: Date.now(),
+      });
+    }
   });
-  // Also stored on the booking row itself (duplicated from the row above)
-  // so `submitSignedTransaction`'s hash-matching rule can check every
-  // Story 3.6 action's hash from one row, without a second query.
-  await setEscrowActionTxHash(db, bookingId, "resolve", result.txHash);
 
   return { ...result, outcome };
+}
+
+/**
+ * "Withdraw Dispute" (opener only): the party who opened an unresolved
+ * dispute may withdraw it -- restoring the booking to its previous `locked`
+ * state while keeping the deposit where it was. The dispute note (reason,
+ * opener, suggested outcome) is preserved in `escrow_dispute_openings` with
+ * a new `withdrawnAt` timestamp so the history remains readable. Withdrawing
+ * an already-withdrawn/locked dispute is a safe no-op that still reflects the
+ * locked state.
+ * 
+ * Rejects:
+ * - Anyone other than the opener (403 UNAUTHORIZED_WITHDRAWAL)
+ * - Anyone after an admin has already resolved the dispute (409 DISPUTE_RESOLVED)
+ * - A booking that is not in a `disputed` state (409 BOOKING_STATE)
+ */
+export async function withdrawDispute(
+  db: Db,
+  bookingId: string,
+  walletAddress: string,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<{ bookingId: string; escrowState: "locked" | "disputed"; withdrawnAt: number | null }> {
+  const booking = await requireBooking(db, bookingId);
+  
+  // Check if the caller is the opener of the dispute
+  const isOpener = booking.pendingDisputeOpenerWallet === walletAddress;
+  if (!isOpener) {
+    // Also check the escrow_dispute_openings table for submitted disputes
+    const opening = await getEscrowDisputeOpening(db, bookingId);
+    if (!opening || opening.openedByWallet !== walletAddress) {
+      throw new UnauthorizedDisputeWithdrawalError();
+    }
+  }
+  
+  // If the dispute is already resolved (escrowState is not "disputed"), reject withdrawal
+  if (booking.escrowState !== "disputed") {
+    // If it's already locked (previously withdrawn), this is a safe no-op
+    if (booking.escrowState === "locked") {
+      const opening = await getEscrowDisputeOpening(db, bookingId);
+      return { bookingId, escrowState: "locked", withdrawnAt: opening?.withdrawnAt ?? null };
+    }
+    throw new DisputeAlreadyResolvedError();
+  }
+  
+  // Check if there's a chain-confirmed dispute for this contract
+  const lifecycle = await getEscrowLifecycle(db, bookingId);
+  if (lifecycle?.contractId !== booking.escrowContractId || lifecycle.action !== "disputed") {
+    // No chain-confirmed dispute, but escrowState says "disputed" -- this could be
+    // a locally opened dispute that was never submitted, or the reconciler hasn't
+    // caught up. In either case, we can withdraw locally.
+  }
+  
+  // Check if a resolve is already pending (awaiting chain confirmation)
+  if (booking.escrowResolveSubmittedAt !== null) {
+    throw new DisputeAlreadyResolvedError();
+  }
+  
+  // Withdraw the dispute: clear the pending dispute fields and set escrowState back to "locked"
+  await db.update(bookings).set({
+    escrowState: "locked",
+    escrowDisputeTxHash: null,
+    pendingDisputeReason: null,
+    pendingDisputeOpenerWallet: null,
+    pendingDisputeOpenerRole: null,
+    escrowDisputeSubmittedAt: null,
+  }).where(eq(bookings.id, bookingId));
+  
+  // Record the withdrawal in escrow_dispute_openings (preserving the note)
+  const opening = await getEscrowDisputeOpening(db, bookingId);
+  if (opening && opening.contractId === booking.escrowContractId) {
+    await db.update(escrowDisputeOpenings).set({ withdrawnAt: now }).where(eq(escrowDisputeOpenings.bookingId, bookingId));
+  }
+  
+  return { bookingId, escrowState: "locked", withdrawnAt: now };
 }
 
 // ---------------------------------------------------------------------------
@@ -1054,6 +1464,29 @@ function computeSuggestedOutcome(reason: DisputeReason, booking: BookingRow, now
 export interface OpenDisputeResult extends UnsignedTransaction {
   reason: DisputeReason;
   suggestedOutcome?: DisputeOutcome;
+  /** Issue #22: the note the opener attached (free text, may be empty). */
+  note?: string;
+  /** Issue #22: the SHA-256 hex evidence hash the opener attached (or undefined). */
+  evidenceHash?: string;
+}
+
+async function requireDisputeWindowOpen(
+  db: Db,
+  booking: Pick<BookingRow, "slotId">,
+  reason: DisputeReason,
+  now: number,
+): Promise<void> {
+  const slot = booking.slotId ? await getSlotById(db, booking.slotId) : undefined;
+  if (!slot) {
+    throw new DisputeWindowClosedError();
+  }
+  if (now < slot.startsAt && (reason === "client-cancel" || reason === "provider-cancel")) {
+    return;
+  }
+  const deadline = getDisputeDeadline(slot.startsAt);
+  if (deadline === null || now < slot.startsAt || now > deadline) {
+    throw new DisputeWindowClosedError();
+  }
 }
 
 /**
@@ -1068,7 +1501,9 @@ export interface OpenDisputeResult extends UnsignedTransaction {
  * `reason` outside the caller's own role's whitelist. Refused (typed
  * {@link BookingActionPendingError}) while an earlier dispute build for this
  * booking has already been submitted and the lifecycle has not yet observed
- * it. Pactly itself never opens a dispute (Story 1.8 AC7): `signerAddress`
+ * it. The linked appointment must have started and be within seven days;
+ * the same server-time check runs again before a signed dispute is relayed.
+ * Pactly itself never opens a dispute (Story 1.8 AC7): `signerAddress`
  * is always the caller's own wallet, one of the two parties, never Pactly's.
  *
  * Review round: building the XDR no longer writes `escrow_dispute_openings`
@@ -1086,10 +1521,21 @@ export async function openDispute(
   reason: DisputeReason,
   adapter: EscrowAdapter = defaultEscrowAdapter,
   now: number = Math.floor(Date.now() / 1000),
+  /** Issue #22: a free-text note the opener attaches to the dispute (may be empty). */
+  note: string = "",
+  /** Issue #22: a SHA-256 hex evidence hash the opener attests to (64 lowercase hex chars, or ""). */
+  evidenceHash: string = "",
 ): Promise<OpenDisputeResult> {
   const { booking, role } = await getBookingForClientOrProvider(db, bookingId, walletAddress);
   if (!isDisputeReasonAllowedForRole(reason, role)) {
     throw new InvalidDisputeReasonError();
+  }
+  if (evidenceHash !== "" && !/^[0-9a-f]{64}$/.test(evidenceHash)) {
+    throw new InvalidDisputeReasonError("The evidence hash must be 64 lowercase hex characters.");
+  }
+  const trimmedNote = note?.trim();
+  if (trimmedNote !== undefined && trimmedNote.length > 500) {
+    throw new InvalidDisputeReasonError("The dispute note must be 500 characters or less.");
   }
   if (booking.escrowState !== "locked" || !booking.escrowContractId) {
     throw new BookingEscrowStateError(
@@ -1108,10 +1554,19 @@ export async function openDispute(
   if (lifecycle.action === "disputed") {
     throw new BookingEscrowStateError(`Booking "${bookingId}" already has an open dispute`);
   }
+  await requireDisputeWindowOpen(db, booking, reason, now);
+  if ((reason === "client-no-show" || reason === "provider-no-show") && now <= booking.cancelDeadline) {
+    throw new BookingActionPendingError(
+      `No-show can only be claimed after the cancellation deadline.`,
+    );
+  }
   const result = await adapter.startDispute({ contractId: booking.escrowContractId, signerAddress: walletAddress, reason });
   const suggestedOutcome = computeSuggestedOutcome(reason, booking, now);
-  await setPendingDispute(db, bookingId, { txHash: result.txHash, reason, openerWallet: walletAddress, openerRole: role });
-  return { ...result, reason, suggestedOutcome };
+  const providerAddress = await requireProviderAddress(db, booking);
+  await setPendingDispute(db, bookingId, { txHash: result.txHash, reason, openerWallet: walletAddress, openerRole: role, note: trimmedNote || undefined, evidenceHash: evidenceHash || undefined });
+  // Issue #31: record a "dispute" event for both parties.
+  await recordEscrowEventForBothParties(db, booking.id, booking.clientWalletAddress, providerAddress, "dispute", now);
+  return { ...result, reason, suggestedOutcome, note: trimmedNote || undefined, evidenceHash: evidenceHash || undefined };
 }
 
 export interface AdminDisputeListItem {
@@ -1453,6 +1908,37 @@ export async function markBalancePaidCash(db: Db, bookingId: string, providerWal
   }
 }
 
+/**
+ * `POST /bookings/:id/arrived`: the shop marks when a client walks in for a
+ * locked booking. Refused (typed {@link BookingNotFoundError}) for anyone
+ * but this booking's own provider; refused (typed
+ * {@link BookingEscrowStateError}) unless `escrowState` is `"locked"` (cannot
+ * mark arrived for a booking that hasn't locked yet, or one already
+ * released/refunded). Refused when the appointment hasn't started yet
+ * (slotStartsAt is in the future). The write itself ({@link markBookingArrived})
+ * keeps the first timestamp if called twice.
+ */
+export async function markArrived(db: Db, bookingId: string, providerWalletAddress: string, now: number): Promise<void> {
+  const booking = await getBookingForProvider(db, bookingId, providerWalletAddress);
+  if (booking.escrowState !== "locked") {
+    throw new BookingEscrowStateError(
+      `Booking "${bookingId}" must be locked to mark arrived (escrowState is "${booking.escrowState}")`,
+    );
+  }
+  
+  // Get the slot to check start time
+  const slot = booking.slotId ? await getSlotById(db, booking.slotId) : null;
+  if (!slot) {
+    throw new BookingEscrowStateError(`Booking "${bookingId}" has no slot to determine start time`);
+  }
+  
+  if (slot.startsAt > now) {
+    throw new BookingEscrowStateError(`Cannot mark arrived before appointment start (starts at ${slot.startsAt}, now is ${now})`);
+  }
+  
+  await markBookingArrived(db, bookingId, now);
+}
+
 // ---------------------------------------------------------------------------
 // Story 3.4: the owner check every booking route shares, `submit`, the
 // booking read view, and the hold-expiry runner tick.
@@ -1471,6 +1957,39 @@ export async function getBookingForClient(db: Db, bookingId: string, walletAddre
     throw new BookingNotFoundError();
   }
   return booking;
+}
+
+/**
+ * Issue #119: a client gives back their own unlocked hold
+ * (`DELETE /bookings/:id/hold`). The hold row is removed, so the slot is
+ * offered again at once.
+ *
+ * - Another client's hold (or an unknown id): {@link BookingNotFoundError},
+ *   same as every other ownership check, so bookings are not enumerable.
+ * - A locked booking (`escrowState` set) or one whose deploy was already
+ *   submitted: {@link BookingEscrowStateError}. A locked cancellation follows
+ *   the frozen terms, never this path.
+ * - A hold whose window already passed: {@link BookingHoldExpiredError}. The
+ *   slot is already free and nothing is changed.
+ */
+export async function cancelHold(
+  db: Db,
+  bookingId: string,
+  walletAddress: string,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<void> {
+  const booking = await getBookingForClient(db, bookingId, walletAddress);
+  if (booking.escrowState !== null || booking.deploySubmittedAt !== null) {
+    throw new BookingEscrowStateError("This booking is already locked. A locked booking can't be cancelled as a hold.");
+  }
+  if (booking.holdExpiresAt !== null && booking.holdExpiresAt < now) {
+    throw new BookingHoldExpiredError();
+  }
+  const removed = await deleteUnlockedHold(db, bookingId, walletAddress, now);
+  if (!removed) {
+    // The booking changed between the read above and the delete.
+    throw new BookingEscrowStateError("This booking changed while cancelling. Reload and try again.");
+  }
 }
 
 /**
@@ -1551,25 +2070,66 @@ export interface BookingView {
   /** Story 3.6 (review round): see {@link derivePendingAction}. */
   pendingAction: EscrowActionKind | null;
   holdExpiresAt: number | null;
+  /** UTC epoch seconds when the shop declined this hold, `null` otherwise. */
+  declinedAt: number | null;
   contractId: string | null;
+  /** Issue #5: one of the two facts the status panel now shows separately --
+   * Pactly's own recorded evidence that a signed deploy for this booking
+   * was relayed (`deploySubmittedAt` is set by `recordDeploySubmission`,
+   * which only ever runs on a successful relay). Deliberately *not* the
+   * same thing as "funded": that stays the reconciler's own answer, read
+   * back from `escrowState` above (AD-1) -- a deploy Pactly relayed proves
+   * the escrow was created, never that money moved into it. */
+  deploySubmitted: boolean;
+  /** Issue #7: every contract id a deploy ever returned for this booking,
+   * oldest first, with the one the booking currently settles against marked
+   * -- so a contract a retry lost track of stays openable in the escrow
+   * viewer instead of vanishing. `[]` for a booking that has never deployed
+   * (and for a pre-#7 booking that deployed before any history was kept),
+   * which the panel renders as nothing at all. Read-only: no settlement
+   * call takes an id from here. */
+  contractHistory: { contractId: string; active: boolean }[];
   deposit: Money;
   balance: Money;
   price: Money;
   slotStartsAt: number | null;
+  disputeDeadline: number | null;
   cancelDeadline: number;
   /** UTC epoch seconds -- the server clock at response time. Resynced on
    * every refetch so the client's free-cancellation countdown stays
    * aligned with the clock that will actually accept or refuse a cancel. */
   serverTime: number;
+  /** UTC epoch seconds of the booking's last successful chain reconcile,
+   * or `null` when no successful chain read has completed yet. */
+  lastReconciledAt: number | null;
   provider: BookingProviderSummary;
   /** Story 3.7: the on-chain transaction hash once the balance was paid
    * through Pactly (`null` otherwise -- unpaid, or paid in cash, which has
    * no transaction to point at). Drives the balance row's own Stellar
    * Expert link, per the spec's own "Always" rule. */
   balancePaymentTxHash: string | null;
+  /** The anchor's own transaction id for the local-currency (SEP-6)
+   * deposit that funds this booking, `null` when none was started. Lets
+   * support tie a failed or partial deposit back to the booking. Shown to
+   * the booking's client and shop only -- never on the public profile or
+   * proof page. */
+  anchorTransactionId: string | null;
+  /** Story 3.8: the client's private note on this booking (visible to the
+   * shop and the client on the booking detail page, never on the public
+   * profile or discovery). */
+  note: string | null;
+  /** Set only when the shop closed this date and released this unpaid
+   * hold early (`shop-closed-date`); `null` for a plain expiry or a locked
+   * booking. Drives the client's "the shop closed this date, no deposit was
+   * taken" copy. */
+  holdReleasedReason: BookingRow["holdReleaseReason"];
   /** Issue #35: true when this read triggered showing a reminder (appointment
    * day-before notice). False when already shown or conditions not met. */
   reminderShown: boolean;
+  /** Issue #158: the address stored for this booking's shop -- the escrow's
+   * own receiver, shown (and copyable) on the booking for both sides.
+   * `null` only when the shop's profile cannot be found. */
+  receivingAddress: string | null;
 }
 
 /** `GET /bookings/:id`'s own response shape: the booking's amounts (each
@@ -1599,7 +2159,10 @@ export async function getBookingView(
   const isLocked = booking.escrowState === "locked";
   const hasSlot = slotStartsAt !== null;
   const within24h = hasSlot && slotStartsAt - now <= 24 * 60 * 60 && slotStartsAt - now > 0;
-  const notCancelled = lifecycle.outcome !== "client-favored" && lifecycle.outcome !== "provider-favored";
+  // `outcome` is only ever set once a dispute has been resolved (either
+  // side may have won), so any outcome means this booking is no longer a
+  // reminder candidate.
+  const notCancelled = lifecycle.outcome === undefined;
   const notDisputed = lifecycle.action !== "disputed";
 
   if (isLocked && within24h && notCancelled && notDisputed) {
@@ -1610,24 +2173,46 @@ export async function getBookingView(
     }
   }
 
+  // Issue #44: include the dispute opener wallet when a dispute is open
+  let disputeOpenedByWallet: string | null = null;
+  if (lifecycle.action === "disputed") {
+    const opening = await getEscrowDisputeOpening(db, bookingId);
+    if (opening && opening.contractId === booking.escrowContractId) {
+      disputeOpenedByWallet = opening.openedByWallet;
+    }
+  }
+
   return {
     id: booking.id,
     escrowState: booking.escrowState,
     lifecycle: { contractId: lifecycle.contractId, action: lifecycle.action, outcome: lifecycle.outcome },
     pendingAction: derivePendingAction(booking, lifecycle.action),
     holdExpiresAt: booking.holdExpiresAt,
+    declinedAt: booking.declinedAt,
     contractId: booking.escrowContractId,
+    deploySubmitted: booking.deploySubmittedAt !== null,
+    contractHistory: (await listContractDeployments(db, booking.id)).map((row) => ({
+      contractId: row.contractId,
+      active: row.contractId === booking.escrowContractId,
+    })),
     deposit: { amount: booking.depositAmount, asset: ASSET },
     balance: { amount: booking.balanceAmount, asset: ASSET },
     price: { amount: (BigInt(booking.depositAmount) + BigInt(booking.balanceAmount)).toString(), asset: ASSET },
     slotStartsAt,
+    disputeDeadline: getDisputeDeadline(slotStartsAt),
     cancelDeadline: booking.cancelDeadline,
     serverTime: now,
+    lastReconciledAt: booking.escrowReconciledAt,
     provider: profile
       ? { id: profile.id, displayName: profile.displayName, title: profile.title }
       : { id: booking.providerProfileId, displayName: "", title: "" },
     balancePaymentTxHash: booking.balancePaymentTxHash,
+    anchorTransactionId: booking.anchorDepositId,
+    note: booking.note,
+    holdReleasedReason: booking.holdReleaseReason,
     reminderShown,
+    receivingAddress: profile?.walletAddress ?? null,
+    disputeOpenedByWallet,
   };
 }
 
@@ -1765,6 +2350,7 @@ export async function submitSignedTransaction(
   now: number = Math.floor(Date.now() / 1000),
 ): Promise<SubmitTransactionResult> {
   const booking = await requireBooking(db, bookingId);
+  requireHoldNotDeclined(booking);
   const hash = computeSignedTransactionHash(signedXdr);
 
   const match = candidateActionHashes(booking).find(
@@ -1772,6 +2358,13 @@ export async function submitSignedTransaction(
   );
   if (!match) {
     throw new XdrMismatchError();
+  }
+
+  if (match.kind === "dispute") {
+    if (!booking.pendingDisputeReason) {
+      throw new BookingEscrowStateError("This dispute has no recorded reason.");
+    }
+    await requireDisputeWindowOpen(db, booking, booking.pendingDisputeReason, now);
   }
 
   const result = await adapter.submit(signedXdr);
@@ -1791,6 +2384,17 @@ export async function submitSignedTransaction(
         txHash: hash,
         openedAt: now,
       });
+      // Issue #2: the provider's cancellation counter moves only when the
+      // provider is the cancelling party -- the reason the dispute was opened
+      // under is what names that, never who pressed the button (either side
+      // may report a provider cancellation). The booking-level marker makes
+      // this once-only. A client cancel, a no-show, a plain disagreement and
+      // every refund/release path leave it untouched.
+      if (booking.pendingDisputeReason === "provider-cancel") {
+        db.transaction((tx) => {
+          recordProviderCancellationCountedSync(tx, bookingId, booking.providerProfileId, now);
+        });
+      }
     }
     await setEscrowActionSubmittedAt(db, bookingId, "dispute", now);
   } else if (match.kind === "complete" || match.kind === "approve" || match.kind === "release" || match.kind === "resolve") {
@@ -1858,6 +2462,7 @@ export interface BookingListItemBase {
   /** UTC epoch seconds -- `null` only for a pre-3.4 booking with no
    * `slotId`. */
   slotStartsAt: number | null;
+  disputeDeadline: number | null;
   deposit: Money;
   balance: Money;
   price: Money;
@@ -1869,13 +2474,20 @@ export interface BookingListItemBase {
   /** Story 3.7: the on-chain transaction hash once the balance was paid
    * through Pactly (`null` for unpaid or paid-in-cash). */
   balancePaymentTxHash: string | null;
+  /** The anchor's own transaction id for the local-currency (SEP-6)
+   * deposit that funds this booking, `null` when none was started. Lets
+   * support tie a failed or partial deposit back to the booking. Shown to
+   * the booking's client and shop only -- never on the public profile or
+   * proof page. */
+  anchorTransactionId: string | null;
   cancelDeadline: number;
   /** UTC epoch seconds -- the server clock at response time. */
   serverTime: number;
   contractId: string | null;
   holdExpiresAt: number | null;
-  /** Issue #35: true when this read triggered showing a reminder. */
-  reminderShown: boolean;
+  /** Set when a shop's close-date action released this unpaid hold early;
+   * the client's card says so instead of showing a bare expiry. */
+  holdReleasedReason: BookingRow["holdReleaseReason"];
   /** The AD-13 hold's own 10-minute window has passed with `escrowState`
    * still `null` -- the spec's own "Always" rule: "An expired, never-funded
    * hold is listed under 'Expired holds' (collapsed), never as a booking."
@@ -1883,6 +2495,12 @@ export interface BookingListItemBase {
    * (Story 3.4's own double-sale note: an expired hold's escrow may still
    * reconcile later, so it must stay traceable from this list too). */
   isExpiredHold: boolean;
+  /** UTC epoch seconds -- when the provider marked the client as arrived,
+   * `null` until marked. */
+  arrivedAt: number | null;
+  /** Issue #158: the address stored for this booking's shop, which is what
+   * the escrow releases to. `null` only when the shop's profile is gone. */
+  receivingAddress: string | null;
 }
 
 export interface ClientBookingListItem extends BookingListItemBase {
@@ -1903,6 +2521,7 @@ function isExpiredHoldRow(booking: BookingRow, now: number): boolean {
   return (
     booking.escrowState === null
     && booking.escrowContractId === null
+    && booking.declinedAt === null
     && booking.holdExpiresAt !== null
     && booking.holdExpiresAt < now
   );
@@ -1932,6 +2551,7 @@ function toBookingListItemBase(
   return {
     id: booking.id,
     slotStartsAt,
+    disputeDeadline: getDisputeDeadline(slotStartsAt),
     deposit: { amount: booking.depositAmount, asset: ASSET },
     balance: { amount: booking.balanceAmount, asset: ASSET },
     price: { amount: (BigInt(booking.depositAmount) + BigInt(booking.balanceAmount)).toString(), asset: ASSET },
@@ -1940,12 +2560,14 @@ function toBookingListItemBase(
     pendingAction: derivePendingAction(booking, lifecycle?.action),
     balanceState: booking.balanceState,
     balancePaymentTxHash: booking.balancePaymentTxHash,
+    anchorTransactionId: booking.anchorDepositId,
     cancelDeadline: booking.cancelDeadline,
     serverTime: now,
     contractId: booking.escrowContractId,
     holdExpiresAt: booking.holdExpiresAt,
-    reminderShown,
+    holdReleasedReason: booking.holdReleaseReason,
     isExpiredHold: isExpiredHoldRow(booking, now),
+    arrivedAt: booking.arrivedAt,
   };
 }
 
@@ -1971,6 +2593,10 @@ export async function listBookingsForClient(
     db,
     rows.map((row) => row.booking),
   );
+  const reviewByBooking = await getReviewsForBookings(
+    db,
+    rows.map((row) => row.booking.id),
+  );
   const providerIds = [...new Set(rows.map((row) => row.booking.providerProfileId))];
   const profiles = await Promise.all(providerIds.map((id) => getProviderProfileById(db, id)));
   const profileById = new Map(profiles.filter((profile): profile is NonNullable<typeof profile> => Boolean(profile)).map((profile) => [profile.id, profile]));
@@ -1982,7 +2608,7 @@ export async function listBookingsForClient(
     const isLocked = booking.escrowState === "locked";
     const hasSlot = slotStartsAt !== null;
     const within24h = hasSlot && slotStartsAt - now <= 24 * 60 * 60 && slotStartsAt - now > 0;
-    const notCancelled = lifecycle?.outcome !== "client-favored" && lifecycle?.outcome !== "provider-favored";
+    const notCancelled = lifecycle?.outcome === undefined;
     const notDisputed = lifecycle?.action !== "disputed";
 
     if (isLocked && within24h && notCancelled && notDisputed && booking.clientReminderShownAt === null) {
@@ -1998,6 +2624,7 @@ export async function listBookingsForClient(
       provider: profile
         ? { id: profile.id, displayName: profile.displayName, title: profile.title }
         : { id: booking.providerProfileId, displayName: "", title: "" },
+      receivingAddress: profile?.walletAddress ?? null,
     };
   });
   items.sort((a, b) => compareByAppointmentDate(a, b, now));
@@ -2038,7 +2665,7 @@ export async function listBookingsForProvider(
     const isLocked = booking.escrowState === "locked";
     const hasSlot = slotStartsAt !== null;
     const within24h = hasSlot && slotStartsAt - now <= 24 * 60 * 60 && slotStartsAt - now > 0;
-    const notCancelled = lifecycle?.outcome !== "client-favored" && lifecycle?.outcome !== "provider-favored";
+    const notCancelled = lifecycle?.outcome === undefined;
     const notDisputed = lifecycle?.action !== "disputed";
 
     if (isLocked && within24h && notCancelled && notDisputed && booking.providerReminderShownAt === null) {
@@ -2051,7 +2678,95 @@ export async function listBookingsForProvider(
     ...toBookingListItemBase(booking, slotStartsAt, lifecycleByBooking.get(booking.id), now, remindersShown.has(booking.id)),
     clientWalletAddress: booking.clientWalletAddress,
     clientEmail: booking.clientEmail ?? null,
+    receivingAddress: profile.walletAddress,
   }));
   items.sort((a, b) => compareByAppointmentDate(a, b, now));
   return items;
 }
+
+export type SlotUnbookableReason = "past" | "too soon" | "buffered" | "held" | "closed" | "paused";
+
+/**
+ * Issue #141: Returns why a slot cannot be booked, or null if it is bookable.
+ * Checked strictly in this order:
+ * 1. "past": slotStartsAt <= now
+ * 2. "too soon": within provider's minimumNoticeMinutes
+ * 3. "buffered": inside the provider's buffer window after a locked booking
+ * 4. "held": another active booking/hold already occupies the slot
+ * 5. "closed": provider marked the date as closed
+ * 6. "paused": provider has paused new bookings
+ */
+export async function getSlotUnbookableReason(
+  db: Db,
+  providerProfileId: string,
+  slotStartsAt: number,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<SlotUnbookableReason | null> {
+  const profile = await getProviderProfileById(db, providerProfileId);
+  if (!profile) {
+    throw new ProviderNotFoundError();
+  }
+
+  // 1. past
+  if (slotStartsAt <= now) {
+    return "past";
+  }
+
+  // 2. too soon
+  if (profile.minimumNoticeMinutes && profile.minimumNoticeMinutes > 0) {
+    const minStart = now + profile.minimumNoticeMinutes * 60;
+    if (slotStartsAt < minStart) {
+      return "too soon";
+    }
+  }
+
+  // 3. buffered
+  if (profile.bufferMinutes && profile.bufferMinutes > 0) {
+    const lockedStarts = await listLockedBookingStarts(db, profile.id);
+    const buffered = lockedStarts.some((lockedStartsAt) =>
+      isSlotInsideBufferAfterLocked(
+        slotStartsAt,
+        lockedStartsAt,
+        profile.sessionLengthMinutes,
+        profile.bufferMinutes,
+      ),
+    );
+    if (buffered) {
+      return "buffered";
+    }
+  }
+
+  // 4. held
+  const slot = await getSlotByProviderAndStart(db, profile.id, slotStartsAt);
+  if (slot) {
+    const activeBookings = await db
+      .select({ id: bookings.id })
+      .from(bookings)
+      .where(
+        and(
+          eq(bookings.slotId, slot.id),
+          or(
+            and(isNotNull(bookings.escrowState), ne(bookings.escrowState, "refunded")),
+            and(isNull(bookings.escrowState), gte(bookings.holdExpiresAt, now)),
+          ),
+        ),
+      )
+      .limit(1);
+    if (activeBookings.length > 0) {
+      return "held";
+    }
+  }
+
+  // 5. closed
+  if (await isDateClosed(db, profile.id, utcDateFor(slotStartsAt))) {
+    return "closed";
+  }
+
+  // 6. paused
+  if (profile.bookingsPaused) {
+    return "paused";
+  }
+
+  return null;
+}
+

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 
 import { useTryRate } from "../api/hooks";
-import { tryToUsdcSmallestUnit, usdcToTry } from "../lib/money";
+import { currencyToUsdcSmallestUnit, usdcToCurrency } from "../lib/money";
 import { formatSessionFormat } from "../lib/sessionFormat";
+import { DISCOVER_SORT_OPTIONS, type DiscoverSort } from "../lib/discoverFilters";
 import type { DiscoverAvailability } from "../api/types";
 
 /** Same shape the backend's own `parseDiscoverFilters` requires (AD-7's
@@ -13,8 +14,8 @@ import type { DiscoverAvailability } from "../api/types";
 const NON_NEGATIVE_INTEGER_STRING = /^(0|[1-9]\d*)$/;
 
 /** The URL carries the smallest-unit string; the field shows lira. */
-function toPriceInputText(amount: string | undefined, rate: string): string {
-  return amount !== undefined && NON_NEGATIVE_INTEGER_STRING.test(amount) ? usdcToTry(amount, rate) : "";
+function toPriceInputText(amount: string | undefined, rate: string, decimals: number): string {
+  return amount !== undefined && NON_NEGATIVE_INTEGER_STRING.test(amount) ? usdcToCurrency(amount, rate, decimals) : "";
 }
 
 /** The complete universe of `sessionFormat` values the demo seed and the
@@ -30,6 +31,11 @@ const AVAILABILITY_OPTIONS: Array<{ value: DiscoverAvailability | undefined; lab
   { value: "week", label: "This week" },
 ];
 
+const SORT_OPTIONS: Array<{ value: string | undefined; label: string }> = [
+  { value: undefined, label: "Default" },
+  { value: "soonest", label: "Soonest open slot" },
+];
+
 export interface FilterFieldsProps {
   formats: string[];
   onToggleFormat: (format: string) => void;
@@ -40,6 +46,9 @@ export interface FilterFieldsProps {
   onMaxDepositBpsChange: (bps: number | undefined) => void;
   availability: DiscoverAvailability | undefined;
   onAvailabilityChange: (value: DiscoverAvailability | undefined) => void;
+  /** Issue #138: sort order */
+  sort?: string;
+  onSortChange?: (sort: string | undefined) => void;
 }
 
 /** The min/max price inputs, typed in TRY and converted to the URL's own
@@ -50,27 +59,28 @@ export interface FilterFieldsProps {
  * re-derived from the URL, so it may come back a kuruş off what was typed
  * (two roundings at the rate) -- harmless for a filter bound. */
 function PriceRangeField({ minPrice, maxPrice, onPriceRangeChange }: Pick<FilterFieldsProps, "minPrice" | "maxPrice" | "onPriceRangeChange">) {
-  const { rate } = useTryRate();
-  const [minText, setMinText] = useState(toPriceInputText(minPrice, rate));
-  const [maxText, setMaxText] = useState(toPriceInputText(maxPrice, rate));
+  const { rate, currency, decimals, isFallback } = useTryRate();
+  const [minText, setMinText] = useState(isFallback ? "" : toPriceInputText(minPrice, rate, decimals));
+  const [maxText, setMaxText] = useState(isFallback ? "" : toPriceInputText(maxPrice, rate, decimals));
 
   useEffect(() => {
-    setMinText(toPriceInputText(minPrice, rate));
-  }, [minPrice, rate]);
+    setMinText(isFallback ? "" : toPriceInputText(minPrice, rate, decimals));
+  }, [minPrice, rate, decimals, isFallback]);
   useEffect(() => {
-    setMaxText(toPriceInputText(maxPrice, rate));
-  }, [maxPrice, rate]);
+    setMaxText(isFallback ? "" : toPriceInputText(maxPrice, rate, decimals));
+  }, [maxPrice, rate, decimals, isFallback]);
 
   function commit() {
-    const min = minText.trim() === "" ? undefined : tryToUsdcSmallestUnit(minText, rate);
-    const max = maxText.trim() === "" ? undefined : tryToUsdcSmallestUnit(maxText, rate);
+    if (isFallback) return;
+    const min = minText.trim() === "" ? undefined : currencyToUsdcSmallestUnit(minText, rate, decimals);
+    const max = maxText.trim() === "" ? undefined : currencyToUsdcSmallestUnit(maxText, rate, decimals);
     onPriceRangeChange(min, max);
   }
 
   return (
     <div className="filter-field__price-range">
       <label className="filter-field__price-input">
-        <span>Min (TRY)</span>
+        <span>Min ({currency || "Currency unavailable"})</span>
         <input
           inputMode="decimal"
           value={minText}
@@ -82,7 +92,7 @@ function PriceRangeField({ minPrice, maxPrice, onPriceRangeChange }: Pick<Filter
         />
       </label>
       <label className="filter-field__price-input">
-        <span>Max (TRY)</span>
+        <span>Max ({currency || "Currency unavailable"})</span>
         <input
           inputMode="decimal"
           value={maxText}
@@ -140,11 +150,45 @@ function DepositCapField({
   );
 }
 
-/** The four Discover v2 filter sections this story keeps (When / Session
- * type / Service price / Deposit -- the mockup's Neighbourhood and Where
- * sections are dropped, per the spec's own Code Map). Shared between the
- * desktop rail and the mobile bottom sheet so the two surfaces can never
- * drift into different controls. */
+/** The neighbourhood text filter, kept as a local draft so a half-typed
+ * place never writes the URL -- and so never refetches -- on every
+ * keystroke. Committed on blur or Enter, exactly like the price fields. */
+function NeighborhoodField({
+  neighborhood,
+  onNeighborhoodChange,
+}: Pick<FilterFieldsProps, "neighborhood" | "onNeighborhoodChange">) {
+  const [text, setText] = useState(neighborhood);
+
+  useEffect(() => {
+    setText(neighborhood);
+  }, [neighborhood]);
+
+  function commit() {
+    onNeighborhoodChange(text);
+  }
+
+  return (
+    <label className="filter-field__neighborhood-input">
+      <span>Neighbourhood</span>
+      <input
+        type="text"
+        value={text}
+        placeholder="e.g. Kadıköy"
+        onChange={(event) => setText(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") commit();
+        }}
+      />
+    </label>
+  );
+}
+
+/** The five Discover v2 filter sections this story keeps (Neighbourhood /
+ * When / Session type / Service price / Deposit) plus the sort order, which
+ * issue #156 added to the URL alongside them. Shared between the desktop
+ * rail and the mobile bottom sheet so the two surfaces can never drift into
+ * different controls. */
 export function FilterFields({
   formats,
   onToggleFormat,
@@ -155,9 +199,30 @@ export function FilterFields({
   onMaxDepositBpsChange,
   availability,
   onAvailabilityChange,
+  sort,
+  onSortChange,
 }: FilterFieldsProps) {
   return (
     <div className="filter-fields">
+      <div className="filter-field">
+        <h3 className="filter-field__heading">Sort by</h3>
+        <div className="filter-field__radio-group" role="radiogroup" aria-label="Sort by">
+          {SORT_OPTIONS.map((option) => (
+            <button
+              key={option.label}
+              type="button"
+              role="radio"
+              aria-checked={(sort === undefined && option.value === undefined) || sort === option.value}
+              className={`filter-field__radio${((sort === undefined && option.value === undefined) || sort === option.value) ? " filter-field__radio--selected" : ""}`}
+              onClick={() => onSortChange?.(option.value)}
+            >
+              <span className="filter-field__radio-box" aria-hidden="true" />
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="filter-field">
         <h3 className="filter-field__heading">When</h3>
         <div className="filter-field__radio-group" role="radiogroup" aria-label="When">
@@ -196,7 +261,20 @@ export function FilterFields({
 
       <div className="filter-field">
         <h3 className="filter-field__heading">Deposit</h3>
-        <DepositCapField maxDepositBps={maxDepositBps} onMaxDepositBpsChange={onMaxDepositBpsChange} />
+                  <DepositCapField maxDepositBps={maxDepositBps} onMaxDepositBpsChange={onMaxDepositBpsChange} />
+      </div>
+
+      <div className="filter-field">
+        <h3 className="filter-field__heading">Sort</h3>
+        <label className="filter-field__sort">
+          <select value={sort} onChange={(event) => onSortChange(event.target.value as DiscoverSort)}>
+            {DISCOVER_SORT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
     </div>
   );
