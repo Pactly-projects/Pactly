@@ -49,9 +49,13 @@ const STATEMENTS: readonly string[] = [
     price_amount TEXT NOT NULL,
     deposit_rate_bps INTEGER NOT NULL,
     cancellation_window_hours INTEGER NOT NULL,
+    max_booking_days_ahead INTEGER,
     buffer_minutes INTEGER NOT NULL DEFAULT 0,
     is_approved INTEGER NOT NULL DEFAULT 0,
+    suspended_at INTEGER,
+    suspension_reason TEXT,
     bookings_paused INTEGER NOT NULL DEFAULT 0,
+    intake_answers TEXT NOT NULL DEFAULT '[]',
     verified_session_count INTEGER NOT NULL DEFAULT 0,
     provider_cancellation_count INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
@@ -83,6 +87,8 @@ const STATEMENTS: readonly string[] = [
     escrow_state TEXT,
     balance_state TEXT NOT NULL DEFAULT 'unpaid',
     escrow_contract_id TEXT,
+    escrow_reconciled_at INTEGER,
+    escrow_reconcile_attempted_at INTEGER,
     escrow_lock_claim_token TEXT,
     escrow_lock_claimed_at INTEGER,
     slot_id TEXT REFERENCES availability_slots(id),
@@ -93,6 +99,9 @@ const STATEMENTS: readonly string[] = [
     escrow_deploy_tx_hash TEXT,
     escrow_fund_tx_hash TEXT,
     deploy_submitted_at INTEGER,
+    note TEXT,
+    verified_session_counted_at INTEGER,
+    provider_cancellation_counted_at INTEGER,
     created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS reviews (
@@ -183,6 +192,12 @@ const STATEMENTS: readonly string[] = [
     evidence_hash TEXT,
     opened_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS escrow_contract_deployments (
+    booking_id TEXT NOT NULL,
+    contract_id TEXT NOT NULL,
+    deployed_at INTEGER NOT NULL,
+    PRIMARY KEY (booking_id, contract_id)
+  )`,
   `CREATE TABLE IF NOT EXISTS saved_shops (
     id TEXT PRIMARY KEY,
     client_wallet_address TEXT NOT NULL,
@@ -251,6 +266,19 @@ const STATEMENTS: readonly string[] = [
     created_at INTEGER NOT NULL,
     UNIQUE (provider_profile_id, client_wallet_address, date)
   )`,
+  `CREATE TABLE IF NOT EXISTS escrow_contract_deployments (
+    booking_id TEXT NOT NULL REFERENCES bookings(id),
+    contract_id TEXT NOT NULL,
+    deployed_at INTEGER NOT NULL,
+    PRIMARY KEY (booking_id, contract_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS escrow_events (
+    id TEXT PRIMARY KEY,
+    booking_id TEXT NOT NULL REFERENCES bookings(id),
+    wallet_address TEXT NOT NULL,
+    type TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
 ];
 
 /** `true` when `table` already has a column named `column` -- `PRAGMA
@@ -283,6 +311,12 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "escrow_contract_id")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_contract_id TEXT`);
   }
+  if (!hasColumn(sqlite, "bookings", "escrow_reconciled_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_reconciled_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "escrow_reconcile_attempted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_reconcile_attempted_at INTEGER`);
+  }
   if (!hasColumn(sqlite, "provider_profiles", "display_name")) {
     sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`);
   }
@@ -292,9 +326,24 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "provider_profiles", "location")) {
     sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN location TEXT NOT NULL DEFAULT ''`);
   }
+  if (!hasColumn(sqlite, "provider_profiles", "time_zone")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'UTC'`);
+  }
+  // Admin suspension: nullable, so every pre-existing profile is simply
+  // not suspended. Kept (rather than a boolean) because the panel shows
+  // the reason and the timestamp records when the last suspension began.
+  if (!hasColumn(sqlite, "provider_profiles", "suspended_at")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN suspended_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "provider_profiles", "suspension_reason")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN suspension_reason TEXT`);
+  }
   // Issue #36: minimum notice minutes (0-7 days)
   if (!hasColumn(sqlite, "provider_profiles", "minimum_notice_minutes")) {
     sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN minimum_notice_minutes INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!hasColumn(sqlite, "provider_profiles", "max_booking_days_ahead")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN max_booking_days_ahead INTEGER`);
   }
   // Story 3.4: the AD-13 slot hold's own columns -- nullable, since a
   // database created before this story has `bookings` rows that never had a
@@ -454,6 +503,18 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "provider_reminder_shown_at")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN provider_reminder_shown_at INTEGER`);
   }
+  if (!hasColumn(sqlite, "bookings", "verified_session_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN verified_session_counted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "provider_cancellation_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN provider_cancellation_counted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "note")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN note TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "late_note")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN late_note TEXT`);
+  }
   // A shop can decline an unlocked hold on its own slot.
   if (!hasColumn(sqlite, "bookings", "declined_at")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN declined_at INTEGER`);
@@ -466,5 +527,14 @@ export function runMigrations(sqlite: Database): void {
   // another slot is offered. Default 0 keeps adjacent slots (existing rows).
   if (!hasColumn(sqlite, "provider_profiles", "buffer_minutes")) {
     sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN buffer_minutes INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!hasColumn(sqlite, "bookings", "verified_session_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN verified_session_counted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "provider_cancellation_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN provider_cancellation_counted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "note")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN note TEXT`);
   }
 }

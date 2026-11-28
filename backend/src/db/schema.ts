@@ -76,6 +76,7 @@ export const providerProfiles = sqliteTable("provider_profiles", {
   /** Story 3.1: free-text location shown on the card (no geocoding in this
    * story -- Istanbul strings for the demo seed). */
   location: text("location").notNull().default(""),
+  timeZone: text("time_zone").notNull().default("UTC"),
   bio: text("bio").notNull().default(""),
   /** Issues #64/#65: the IANA timezone the shop's hours, slot labels and
    * weekday breaks are named in. Defaults to the zone the demo's hours grid
@@ -93,16 +94,24 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * sooner than this are not offered/held. Zero means immediate booking.
    * Defaults to 0 for profiles created before this field. */
   minimumNoticeMinutes: integer("minimum_notice_minutes").notNull().default(0),
+  /** Null means unlimited; otherwise clients may book only this many days ahead. */
+  maxBookingDaysAhead: integer("max_booking_days_ahead"),
   /** Minutes kept free after a locked booking before another slot may be
    * offered (0-120). Does not change weekly hours or move existing locks. */
   bufferMinutes: integer("buffer_minutes").notNull().default(0),
   isApproved: integer("is_approved", { mode: "boolean" }).notNull().default(false),
+  suspendedAt: integer("suspended_at"),
+  suspensionReason: text("suspension_reason"),
   /** Issue #62: the shop's own pause on *new* bookings. Independent of
    * `isApproved` -- an admin suspension still hides the shop entirely, and
    * this pause never clears one. While `true`, discovery advertises the
    * shop as not taking bookings and `holdSlot` refuses a new hold; existing
    * bookings, locks, releases and disputes are untouched. */
   bookingsPaused: integer("bookings_paused", { mode: "boolean" }).notNull().default(false),
+  /** Issue #145: optional/intake answers stored as JSON. Each entry has
+   * `questionId`, `questionText`, `isOptional`, and `answer`. Null answer
+   * means unanswered (only allowed when `isOptional` is true). */
+  intakeAnswers: text("intake_answers").notNull().default("[]"),
   /** Increases only on the chain's `released` event (FR20); never written
    * by hand outside the event worker's own bookkeeping. */
   verifiedSessionCount: integer("verified_session_count").notNull().default(0),
@@ -242,6 +251,12 @@ export const bookings = sqliteTable("bookings", {
    * earlier deploy may already have landed and been funded.
    */
   escrowContractId: text("escrow_contract_id"),
+   /** UTC epoch seconds when the last chain read for this booking completed
+    * successfully. Failed reads never advance this timestamp. */
+   escrowReconciledAt: integer("escrow_reconciled_at"),
+   /** UTC epoch seconds of the most recent user-requested reconcile attempt,
+    * used to enforce the per-booking refresh interval across app instances. */
+   escrowReconcileAttemptedAt: integer("escrow_reconcile_attempted_at"),
   /**
    * Issue #6: the in-flight first-deploy claim's own token. `lockDeposit`
    * takes this claim with one conditioned `UPDATE` *before* it calls the
@@ -459,6 +474,10 @@ export const bookings = sqliteTable("bookings", {
    * never cleared. When null and appointment is within 24h, reminder is
    * shown to provider. */
   providerReminderShownAt: integer("provider_reminder_shown_at"),
+  /** Issue #77: a short late note (up to 140 chars) the shop sets on a
+   * locked booking. The client sees it on the booking; it never appears on
+   * the public profile. Clearing the note removes it. */
+  lateNote: text("late_note"),
 
   /** Story 3.8: private note left by the client on this booking (up to 500 chars). Visible on the booking detail page to the shop and the client, never on the public profile or discovery. */
   note: text("note"),
@@ -728,6 +747,10 @@ export const passkeyCredentials = sqliteTable("passkey_credentials", {
   /** JSON-encoded array of transport hints (`["internal"]`, ...). */
   transports: text("transports").notNull().default("[]"),
   createdAt: integer("created_at").notNull(),
+  /** Count of failed passkey prompt attempts. Reset on successful sign-in. */
+  failedAttempts: integer("failed_attempts").notNull().default(0),
+  /** Epoch ms when the failure counter was last reset. Used to compute wait time. */
+  failuresResetAt: integer("failures_reset_at"),
 });
 
 /**
@@ -880,3 +903,28 @@ export const waitlistEntries = sqliteTable(
 );
 
 export type WaitlistEntryRow = typeof waitlistEntries.$inferSelect;
+
+export const escrowContractDeployments = sqliteTable(
+  "escrow_contract_deployments",
+  {
+    bookingId: text("booking_id").notNull(),
+    contractId: text("contract_id").notNull(),
+    deployedAt: integer("deployed_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.bookingId, table.contractId] })],
+);
+
+export type EscrowContractDeploymentRow = typeof escrowContractDeployments.$inferSelect;
+
+/**
+ * Issue #31: one in-app event row per party per booking-level action (lock,
+ * release, dispute, resolve). Read by `db/escrowEvents.ts`, scoped to one
+ * `walletAddress` at a time -- a party never sees the other party's rows.
+ */
+export const escrowEvents = sqliteTable("escrow_events", {
+  id: text("id").primaryKey(),
+  bookingId: text("booking_id").notNull(),
+  walletAddress: text("wallet_address").notNull(),
+  type: text("type", { enum: ["lock", "release", "dispute", "resolve"] }).notNull(),
+  createdAt: integer("created_at").notNull(),
+});

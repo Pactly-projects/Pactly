@@ -15,6 +15,7 @@ export interface NewProviderProfile {
   displayName?: string;
   title?: string;
   location?: string;
+  timeZone?: string;
   bio?: string;
   languages?: string[];
   sessionFormat: string;
@@ -24,6 +25,7 @@ export interface NewProviderProfile {
   cancellationWindowHours: number;
   bufferMinutes?: number;
   minimumNoticeMinutes?: number;
+  maxBookingDaysAhead?: number | null;
   isApproved?: boolean;
   /** Issue #2: seed-only. A real profile starts at 0 and only ever moves
    * through the reconciler's own once-only writes -- the demo seeder is the
@@ -41,6 +43,7 @@ export async function insertProviderProfile(db: Db, values: NewProviderProfile):
     displayName: values.displayName ?? "",
     title: values.title ?? "",
     location: values.location ?? "",
+    timeZone: values.timeZone ?? "UTC",
     bio: values.bio ?? "",
     languages: JSON.stringify(values.languages ?? []),
     sessionFormat: values.sessionFormat,
@@ -50,6 +53,7 @@ export async function insertProviderProfile(db: Db, values: NewProviderProfile):
     cancellationWindowHours: values.cancellationWindowHours,
     bufferMinutes: values.bufferMinutes ?? 0,
     minimumNoticeMinutes: values.minimumNoticeMinutes ?? 0,
+    maxBookingDaysAhead: values.maxBookingDaysAhead ?? null,
     isApproved: values.isApproved ?? false,
     verifiedSessionCount: values.verifiedSessionCount ?? 0,
     providerCancellationCount: values.providerCancellationCount ?? 0,
@@ -171,6 +175,7 @@ export async function listApprovedProviderProfilesForDiscover(
       displayName: providerProfiles.displayName,
       title: providerProfiles.title,
       location: providerProfiles.location,
+      timeZone: providerProfiles.timeZone,
       bio: providerProfiles.bio,
       languages: providerProfiles.languages,
       sessionFormat: providerProfiles.sessionFormat,
@@ -179,9 +184,11 @@ export async function listApprovedProviderProfilesForDiscover(
       depositRateBps: providerProfiles.depositRateBps,
       cancellationWindowHours: providerProfiles.cancellationWindowHours,
       minimumNoticeMinutes: providerProfiles.minimumNoticeMinutes,
+      maxBookingDaysAhead: providerProfiles.maxBookingDaysAhead,
       bufferMinutes: providerProfiles.bufferMinutes,
-      minimumNoticeMinutes: providerProfiles.minimumNoticeMinutes,
       isApproved: providerProfiles.isApproved,
+      suspendedAt: providerProfiles.suspendedAt,
+      suspensionReason: providerProfiles.suspensionReason,
       bookingsPaused: providerProfiles.bookingsPaused,
       timezone: providerProfiles.timezone,
       verifiedSessionCount: providerProfiles.verifiedSessionCount,
@@ -200,6 +207,7 @@ export interface ProviderRulesValues {
   cancellationWindowHours: number;
   /** Issue #36: minimum notice in minutes (0-10080). */
   minimumNoticeMinutes?: number;
+  maxBookingDaysAhead?: number | null;
   bufferMinutes: number;
 }
 
@@ -254,6 +262,48 @@ export function setProviderProfileApprovedSync(db: DbOrTx, id: string, isApprove
   }
 }
 
+/** Issue #62: the shop's own pause/resume of new bookings. Idempotent --
+ * pausing an already-paused shop simply writes `true` again. */
+export async function setProviderProfileBookingsPaused(db: Db, id: string, bookingsPaused: boolean): Promise<void> {
+  const result = await db.update(providerProfiles).set({ bookingsPaused }).where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+/** Issue #64: writes the shop's own IANA timezone. Only ever changes the
+ * label a slot is rendered with -- the stored `starts_at` instants are not
+ * touched. */
+export async function updateProviderProfileTimezone(db: Db, id: string, timezone: string): Promise<void> {
+  const result = await db.update(providerProfiles).set({ timezone }).where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+export interface ProviderProfileSuspension {
+  /** UTC epoch milliseconds, like every `createdAt` in the schema. */
+  suspendedAt: number;
+  reason: string;
+}
+
+export async function setProviderProfileSuspension(
+  db: Db,
+  id: string,
+  suspension: ProviderProfileSuspension | null,
+): Promise<void> {
+  const result = await db
+    .update(providerProfiles)
+    .set({
+      suspendedAt: suspension?.suspendedAt ?? null,
+      suspensionReason: suspension?.reason ?? null,
+    })
+    .where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
 /**
  * The approved-provider text-edit write path. Only the fields a shop is
  * allowed to change after approval are in this shape; `price_amount`,
@@ -286,7 +336,7 @@ export async function updateProviderProfileText(db: Db, id: string, values: Prov
 }
 
 export async function updateProviderProfileRules(db: Db, id: string, values: ProviderRulesValues): Promise<void> {
-  const updateFields: Record<string, string | number> = {
+  const updateFields: Record<string, string | number | null> = {
     priceAmount: values.priceAmount,
     depositRateBps: values.depositRateBps,
     cancellationWindowHours: values.cancellationWindowHours,
@@ -294,6 +344,9 @@ export async function updateProviderProfileRules(db: Db, id: string, values: Pro
   // Issue #36: only update minimum notice if provided
   if (values.minimumNoticeMinutes !== undefined) {
     updateFields.minimumNoticeMinutes = values.minimumNoticeMinutes;
+  }
+  if (values.maxBookingDaysAhead !== undefined) {
+    updateFields.maxBookingDaysAhead = values.maxBookingDaysAhead;
   }
   if (values.bufferMinutes !== undefined) {
     updateFields.bufferMinutes = values.bufferMinutes;
