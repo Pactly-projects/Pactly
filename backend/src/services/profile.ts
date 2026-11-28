@@ -34,10 +34,7 @@ import {
   replaceFutureSlots,
   type AvailabilitySlotRow,
 } from "../db/availabilitySlots.js";
-import { listProviderBreaks, replaceProviderBreaks, type ProviderBreak } from "../db/providerBreaks.js";
 import { type ReviewView } from "../db/reviews.js";
-import { isValidTimeZone } from "./timezone.js";
-import { buildPublicHours, type PublicDayHours } from "./publicHours.js";
 import { getCategoryById, getCategoryBySlug, listCategories, listVisibleCategories, type CategoryRow } from "../db/categories.js";
 import type { Db } from "../db/client.js";
 import {
@@ -47,10 +44,12 @@ import {
   listOfferedSlots,
   validateBreaks,
   workingRangesForSlots,
+  type ProviderBreak,
 } from "./availability.js";
 import { isWithinBookingWindow } from "./bookingWindow.js";
-import { buildPublicHours, type PublicDayHours } from "./publicHours.js";
+import { type PublicDayHours, buildPublicHours } from "./publicHours.js";
 import { isValidTimeZone } from "./timezone.js";
+import { listProviderBreaks, replaceProviderBreaks } from "../db/providerBreaks.js";
 
 /** Pactly's only supported asset for now (matches `services/booking.ts`'s
  * own `DEPOSIT_ASSET_SYMBOL`). Every amount this module returns is shaped
@@ -110,6 +109,15 @@ export function getProfile(db: Db, id: string): Promise<ProviderProfileRow | und
 
 export function getProfileByWallet(db: Db, walletAddress: string): Promise<ProviderProfileRow | undefined> {
   return getProviderProfileByWallet(db, walletAddress);
+}
+
+/** Issue #158: the address a shop's escrow releases to. It is simply the
+ * wallet stored on the shop's profile -- never a newly generated key -- so
+ * the booking can show the same address the contract already pays. `null`
+ * only when the profile itself cannot be found. */
+export async function getProviderReceivingAddress(db: Db, providerProfileId: string): Promise<string | null> {
+  const profile = await getProfile(db, providerProfileId);
+  return profile?.walletAddress ?? null;
 }
 
 /** Only ever returns approved profiles -- the marketplace-listing rule
@@ -719,14 +727,6 @@ export async function updateProviderIntake(
     null,
   );
   // Update the profile's intake answers.
-  const intakeAnswersJson = JSON.stringify(
-    Object.entries(newAnswers).map(([questionId, { answer, isOptional }]) => ({
-      questionId,
-      answer: answer ?? null,
-      isOptional,
-    })),
-    null,
-  );
   // Use drizzle-orm to update the intake_answers column.
   await db
     .update(providerProfiles)
@@ -1197,10 +1197,18 @@ export async function listDiscoverProviders(
     return [];
   }
 
-  // Money filters: BigInt comparisons over the SQL layer's already-
-  // text/category/format-filtered rows (the I/O matrix's own "Price range"
-  // and "Deposit cap" rows) -- app.ts has already dropped a non-integer or
-  // out-of-bounds param, so every value reaching here is trusted.
+  // Issue #154: shops in a hidden category stay off discovery -- they are
+  // still reachable by their own direct URL (getPublicProviderProfile does
+  // not filter on category visibility). Filter them out here so they never
+  // appear in listings or search results.
+  const allCategories = await listCategories(db);
+  const visibleCategoryIds = new Set(
+    allCategories.filter((category) => category.visible).map((category) => category.id),
+  );
+  profiles = profiles.filter((profile) => visibleCategoryIds.has(profile.categoryId));
+  if (profiles.length === 0) {
+    return [];
+  }
   if (filters.minPriceAmount !== undefined || filters.maxPriceAmount !== undefined) {
     const min = filters.minPriceAmount !== undefined ? BigInt(filters.minPriceAmount) : undefined;
     const max = filters.maxPriceAmount !== undefined ? BigInt(filters.maxPriceAmount) : undefined;
@@ -1219,7 +1227,6 @@ export async function listDiscoverProviders(
     return [];
   }
 
-  const allCategories = await listCategories(db);
   const categoryById = new Map(allCategories.map((row) => [row.id, row]));
   const weeklyPatternSlotsByProvider = await listWeeklyPatternSlotsByProvider(
     db,
@@ -1439,13 +1446,13 @@ export async function suggestDiscoverQueries(db: Db, rawQuery: string): Promise<
   }
   const needle = query.toLowerCase();
 
-  const [allCategories, categoryCounts, approvedProfiles] = await Promise.all([
-    listCategories(db),
+  const [visibleCategories, categoryCounts, approvedProfiles] = await Promise.all([
+    listVisibleCategories(db),
     countApprovedProvidersByCategory(db),
     listApprovedProviderProfilesForDiscover(db),
   ]);
 
-  const categorySuggestions: DiscoverSuggestion[] = allCategories
+  const categorySuggestions: DiscoverSuggestion[] = visibleCategories
     .filter((category) => category.name.toLowerCase().includes(needle))
     .map((category) => ({
       kind: "category",
