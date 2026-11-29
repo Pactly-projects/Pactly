@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import {
@@ -11,9 +12,11 @@ import {
   openLocalDeposit,
   requestAnchorChallenge,
   rescheduleBooking,
+  reconcileBooking,
   simulateLocalDeposit,
   submitLocalDepositTrustline,
   submitSignedTransaction,
+  updateIntakeAnswers,
   useBooking,
   useHoldSlot,
   usePublicProviderProfile,
@@ -27,6 +30,8 @@ import { EscrowConfirmation } from "../../components/EscrowConfirmation";
 import { EscrowLane } from "../../components/EscrowLane";
 import { LocalCurrencyPanel, localDepositErrorMessage } from "../../components/LocalCurrencyPanel";
 import { LockButton } from "../../components/LockButton";
+import { IntakeAnswersForm } from "../../components/IntakeAnswersForm";
+import { lockBlockedReason as describeLockBlock } from "../../lib/intakeAnswers";
 import { ProviderHeader } from "../../components/ProviderHeader";
 import { Seal } from "../../components/Seal";
 import { TryAmount, useFormatTry } from "../../components/TryAmount";
@@ -91,6 +96,7 @@ const SESSION_FORMAT_LABEL: Record<string, string> = {
 };
 
 const RECONCILE_SLOW_AFTER_MS = 3 * 60 * 1000;
+const RECONCILE_STALE_AFTER_SECONDS = 5 * 60;
 
 function formatDeadline(epochSeconds: number): string {
   return `${formatSlotDay(epochSeconds)} · ${formatSlotTime(epochSeconds)}`;
@@ -127,6 +133,7 @@ export function BookingPage() {
   const [rescheduleError, setRescheduleError] = useState<string | undefined>();
   const [rescheduleNotice, setRescheduleNotice] = useState<string | undefined>();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const holdMutation = useHoldSlot();
 
@@ -147,6 +154,8 @@ export function BookingPage() {
   const [clientEmail, setClientEmail] = useState("");
   const [localBusy, setLocalBusy] = useState(false);
   const [localNotice, setLocalNotice] = useState<string | undefined>();
+  const [chainRefreshBusy, setChainRefreshBusy] = useState(false);
+  const [chainRefreshError, setChainRefreshError] = useState<string | undefined>();
   const [lockWalletConfirm, setLockWalletConfirm] = useState<
     | { kind: "flow"; address: string; rebuild: boolean }
     | { kind: "retry"; address: string }
@@ -187,6 +196,38 @@ export function BookingPage() {
   const booking = useBooking(hold?.bookingId, session, {
     enabled: Boolean(hold?.bookingId && session),
   });
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const interval = setInterval(() => setClockNowMs(Date.now()), 15_000);
+    return () => clearInterval(interval);
+  }, []);
+  const lastReconciledAt = booking.data?.lastReconciledAt;
+  const chainStatusStale = Boolean(booking.data?.contractId) && (
+    lastReconciledAt === null
+      || lastReconciledAt === undefined
+      || Math.floor(clockNowMs / 1000) - lastReconciledAt > RECONCILE_STALE_AFTER_SECONDS
+  );
+
+  // Issues #146-#148: the booking's own intake questions and the answers so
+  // far. Editable only while this is still a hold -- once a deploy is
+  // relayed or the deposit is locked, the server refuses an edit too.
+  const intakeAnswers = booking.data?.intakeAnswers ?? hold?.intakeAnswers ?? [];
+  const intakeEditable =
+    Boolean(hold) && !isLocked && booking.data?.escrowState == null && !booking.data?.deploySubmitted;
+  const lockBlockedReason = intakeEditable ? describeLockBlock(intakeAnswers) : undefined;
+
+  async function saveIntakeAnswers(answers: Record<string, string>): Promise<void> {
+    if (!hold || !session) return;
+    try {
+      await updateIntakeAnswers(hold.bookingId, answers, session);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        handleUnauthorized();
+      }
+      throw error;
+    }
+    await booking.refetch();
+  }
 
   const prefersReducedMotion = useMemo(
     () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
@@ -407,6 +448,28 @@ export function BookingPage() {
       });
   }
 
+  async function refreshChainState(): Promise<void> {
+    if (!hold || !session || !booking.data?.contractId || chainRefreshBusy) return;
+    setChainRefreshBusy(true);
+    setChainRefreshError(undefined);
+    try {
+      const refreshed = await reconcileBooking(hold.bookingId, session);
+      queryClient.setQueryData(["bookings", hold.bookingId], refreshed);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setChainRefreshError(
+        error instanceof ApiError && error.code === "RECONCILE_RATE_LIMITED"
+          ? error.message
+          : "The chain check failed. The last known status is unchanged.",
+      );
+    } finally {
+      setChainRefreshBusy(false);
+    }
+  }
+
   async function ensureSessionAndHold() {
     setHoldError(undefined);
     setHoldEndedWhileIdle(false);
@@ -540,6 +603,14 @@ export function BookingPage() {
   function handleFlowError(error: unknown): void {
     if (error instanceof ApiError && error.status === 401) {
       handleUnauthorized();
+      return;
+    }
+    // Issue #148: a required intake answer is blank. Nothing was built and
+    // the hold is still there -- the client answers and locks again.
+    if (error instanceof ApiError && error.code === "INTAKE_INCOMPLETE") {
+      setPhase("idle");
+      setFlowNotice(error.message);
+      void booking.refetch();
       return;
     }
     // Issue #6: this booking's first deploy is already running on another
@@ -1100,6 +1171,14 @@ export function BookingPage() {
             )}
           </div>
 
+          {hold && (
+            <IntakeAnswersForm
+              answers={intakeAnswers}
+              editable={intakeEditable}
+              onSave={saveIntakeAnswers}
+            />
+          )}
+
           <div className="booking-summary-note">
             <b>YOUR PROTECTION</b>
             <p>
@@ -1245,6 +1324,7 @@ export function BookingPage() {
                         waitingOn={waitingOn}
                         actionLabel={actionLabel}
                         disabled={lockInFlight}
+                        blockedReason={lockBlockedReason}
                         onClick={() => void runLockFlow()}
                         onOpenWalletAgain={() => void retryPendingSignature()}
                       />
@@ -1282,6 +1362,28 @@ export function BookingPage() {
           stateDetail={escrowStateDetail(phase)}
           contractHistory={depositFacts?.contractHistory}
         >
+          {chainStatusStale && booking.data && (
+            <div className="escrow-lane__notice" role="status">
+              <p>
+                {lastReconciledAt == null
+                  ? "The chain status has not been checked yet."
+                  : `Status last checked ${new Date(lastReconciledAt * 1000).toLocaleString()}.`}
+              </p>
+              <button
+                type="button"
+                className="button-ghost"
+                onClick={() => void refreshChainState()}
+                disabled={chainRefreshBusy}
+              >
+                {chainRefreshBusy ? "Checking chain…" : "Refresh status"}
+              </button>
+              {chainRefreshError && (
+                <p className="escrow-lane__notice--alert" role="alert">
+                  {chainRefreshError}
+                </p>
+              )}
+            </div>
+          )}
           {showLock && !isLocked && phase === "confirming-escrow" && escrowConfirmation && (
             <EscrowConfirmation
               contractId={escrowConfirmation.contractId}
@@ -1300,6 +1402,7 @@ export function BookingPage() {
                   waitingOn={waitingOn}
                   actionLabel={actionLabel}
                   disabled={lockInFlight}
+                  blockedReason={lockBlockedReason}
                   onClick={() => void runLockFlow()}
                   onOpenWalletAgain={() => void retryPendingSignature()}
                 />
