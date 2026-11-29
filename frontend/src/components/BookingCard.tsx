@@ -83,6 +83,9 @@ export interface BookingCardProps {
   clientReminderSilenced?: boolean;
   /** Issue #152: toggle client silence */
   onToggleSilence?: () => void;
+  /** Issue #158: the shop's stored receiving address, passed through to
+   * {@link BookingActions}. */
+  receivingAddress?: string | null;
 }
 
 /** The balance row's own three-state wording (Epic 3 context: "Balance
@@ -134,6 +137,7 @@ export function BookingCard({
   noFurtherReminder,
   clientReminderSilenced,
   onToggleSilence,
+  receivingAddress,
 }: BookingCardProps) {
   const declined = declinedAt != null;
   const [oneOffEmail, setOneOffEmail] = useState("");
@@ -254,6 +258,7 @@ export function BookingCard({
         cancelDeadline={cancelDeadline}
         serverTime={serverTime}
         session={session}
+        receivingAddress={receivingAddress}
         onActionSubmitted={onActionSubmitted}
         onUnauthorized={onUnauthorized}
       />

@@ -13,6 +13,7 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { listBookingRowsForProvider } from "../db/bookings.js";
 import {
   countApprovedProvidersByCategory,
   getProviderProfileById,
@@ -33,10 +34,7 @@ import {
   replaceFutureSlots,
   type AvailabilitySlotRow,
 } from "../db/availabilitySlots.js";
-import { listProviderBreaks, replaceProviderBreaks, type ProviderBreak } from "../db/providerBreaks.js";
 import { type ReviewView } from "../db/reviews.js";
-import { isValidTimeZone } from "./timezone.js";
-import { buildPublicHours, type PublicDayHours } from "./publicHours.js";
 import { getCategoryById, getCategoryBySlug, listCategories, listVisibleCategories, type CategoryRow } from "../db/categories.js";
 import type { Db } from "../db/client.js";
 import {
@@ -46,8 +44,12 @@ import {
   listOfferedSlots,
   validateBreaks,
   workingRangesForSlots,
+  type ProviderBreak,
 } from "./availability.js";
 import { isWithinBookingWindow } from "./bookingWindow.js";
+import { type PublicDayHours, buildPublicHours } from "./publicHours.js";
+import { isValidTimeZone } from "./timezone.js";
+import { listProviderBreaks, replaceProviderBreaks } from "../db/providerBreaks.js";
 
 /** Pactly's only supported asset for now (matches `services/booking.ts`'s
  * own `DEPOSIT_ASSET_SYMBOL`). Every amount this module returns is shaped
@@ -107,6 +109,15 @@ export function getProfile(db: Db, id: string): Promise<ProviderProfileRow | und
 
 export function getProfileByWallet(db: Db, walletAddress: string): Promise<ProviderProfileRow | undefined> {
   return getProviderProfileByWallet(db, walletAddress);
+}
+
+/** Issue #158: the address a shop's escrow releases to. It is simply the
+ * wallet stored on the shop's profile -- never a newly generated key -- so
+ * the booking can show the same address the contract already pays. `null`
+ * only when the profile itself cannot be found. */
+export async function getProviderReceivingAddress(db: Db, providerProfileId: string): Promise<string | null> {
+  const profile = await getProfile(db, providerProfileId);
+  return profile?.walletAddress ?? null;
 }
 
 /** Only ever returns approved profiles -- the marketplace-listing rule
@@ -495,6 +506,8 @@ export interface ProviderProfileView {
    * view (`GET /me/provider`), omitted from the public profile, which only
    * ever sees the effect of them (those slots are simply not offered). */
   breaks?: ProviderBreak[];
+  /** Issue #3: verified reviews, newest first (the db layer's own order). */
+  reviews: ReviewView[];
 }
 
 /** The one place a `ProviderProfileRow` becomes an HTTP response -- shared
@@ -543,6 +556,7 @@ export function buildProviderProfileView(
     isSuspended: profile.suspendedAt !== null,
     suspensionReason: profile.suspensionReason ?? null,
     slots: slots.map((slot) => (typeof slot === "number" ? slot : slot.startsAt)),
+    reviews,
   };
 }
 
@@ -612,7 +626,8 @@ export async function getPublicProviderProfile(
   visibleStarts = visibleStarts.filter((startsAt) =>
     isWithinBookingWindow(startsAt, now, profile.maxBookingDaysAhead),
   );
-  return buildProviderProfileView(profile, category, visibleStarts);
+  const reviewRows = await listReviewsForProvider(db, profile.id);
+  return buildProviderProfileView(profile, category, visibleStarts, reviewRows.map(toReviewView));
 }
 
 /** `GET /me/provider`: the caller's own profile, including while
@@ -725,14 +740,6 @@ export async function updateProviderIntake(
     null,
   );
   // Update the profile's intake answers.
-  const intakeAnswersJson = JSON.stringify(
-    Object.entries(newAnswers).map(([questionId, { answer, isOptional }]) => ({
-      questionId,
-      answer: answer ?? null,
-      isOptional,
-    })),
-    null,
-  );
   // Use drizzle-orm to update the intake_answers column.
   await db
     .update(providerProfiles)
@@ -1203,10 +1210,18 @@ export async function listDiscoverProviders(
     return [];
   }
 
-  // Money filters: BigInt comparisons over the SQL layer's already-
-  // text/category/format-filtered rows (the I/O matrix's own "Price range"
-  // and "Deposit cap" rows) -- app.ts has already dropped a non-integer or
-  // out-of-bounds param, so every value reaching here is trusted.
+  // Issue #154: shops in a hidden category stay off discovery -- they are
+  // still reachable by their own direct URL (getPublicProviderProfile does
+  // not filter on category visibility). Filter them out here so they never
+  // appear in listings or search results.
+  const allCategories = await listCategories(db);
+  const visibleCategoryIds = new Set(
+    allCategories.filter((category) => category.visible).map((category) => category.id),
+  );
+  profiles = profiles.filter((profile) => visibleCategoryIds.has(profile.categoryId));
+  if (profiles.length === 0) {
+    return [];
+  }
   if (filters.minPriceAmount !== undefined || filters.maxPriceAmount !== undefined) {
     const min = filters.minPriceAmount !== undefined ? BigInt(filters.minPriceAmount) : undefined;
     const max = filters.maxPriceAmount !== undefined ? BigInt(filters.maxPriceAmount) : undefined;
@@ -1225,8 +1240,12 @@ export async function listDiscoverProviders(
     return [];
   }
 
-  const allCategories = await listCategories(db);
   const categoryById = new Map(allCategories.map((row) => [row.id, row]));
+  const weeklyPatternSlotsByProvider = await listWeeklyPatternSlotsByProvider(
+    db,
+    profiles.map((profile) => profile.id),
+    now,
+  );
   const earliestSlotsByProvider = await listEarliestOfferedSlotsByProvider(
     db,
     profiles.map((profile) => ({
@@ -1236,11 +1255,6 @@ export async function listDiscoverProviders(
     })),
     now,
     CARD_EARLIEST_SLOTS_LIMIT,
-  );
-  const weeklyPatternSlotsByProvider = await listWeeklyPatternSlotsByProvider(
-    db,
-    profiles.map((profile) => profile.id),
-    now,
   );
   for (const profile of profiles) {
     if (profile.bookingsPaused) {
@@ -1440,13 +1454,13 @@ export async function suggestDiscoverQueries(db: Db, rawQuery: string): Promise<
   }
   const needle = query.toLowerCase();
 
-  const [allCategories, categoryCounts, approvedProfiles] = await Promise.all([
-    listCategories(db),
+  const [visibleCategories, categoryCounts, approvedProfiles] = await Promise.all([
+    listVisibleCategories(db),
     countApprovedProvidersByCategory(db),
     listApprovedProviderProfilesForDiscover(db),
   ]);
 
-  const categorySuggestions: DiscoverSuggestion[] = allCategories
+  const categorySuggestions: DiscoverSuggestion[] = visibleCategories
     .filter((category) => category.name.toLowerCase().includes(needle))
     .map((category) => ({
       kind: "category",
@@ -1490,4 +1504,45 @@ export async function suggestDiscoverQueries(db: Db, rawQuery: string): Promise<
   );
 
   return [...categorySuggestions, ...serviceSuggestions, ...providerSuggestions].slice(0, MAX_SUGGESTIONS);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #164: the bookings behind a shop's verified-session count.
+// ---------------------------------------------------------------------------
+
+export interface VerifiedSessionBookingView {
+  id: string;
+  slotStartsAt: number | null;
+  deposit: { amount: string; asset: string };
+}
+
+export interface VerifiedSessionsView {
+  /** Always exactly `bookings.length` -- the count and the list agree. */
+  count: number;
+  bookings: VerifiedSessionBookingView[];
+}
+
+/** `GET /me/provider/verified-sessions`: only the caller's own *released*
+ * bookings are in the list -- a returned (`refunded`) or disputed booking
+ * was never a completed session and is never counted. Resolving the shop
+ * from the caller's wallet is the ownership check: another shop's wallet
+ * has no profile here and gets `NotAProviderError`, never that shop's rows. */
+export async function listVerifiedSessionBookings(
+  db: Db,
+  walletAddress: string,
+): Promise<VerifiedSessionsView> {
+  const profile = await getProviderProfileByWallet(db, walletAddress);
+  if (!profile) {
+    throw new NotAProviderError();
+  }
+  const rows = await listBookingRowsForProvider(db, profile.id);
+  const bookings = rows
+    .filter(({ booking }) => booking.escrowState === "released")
+    .sort((a, b) => (b.slotStartsAt ?? 0) - (a.slotStartsAt ?? 0))
+    .map(({ booking, slotStartsAt }) => ({
+      id: booking.id,
+      slotStartsAt,
+      deposit: { amount: booking.depositAmount, asset: ASSET },
+    }));
+  return { count: bookings.length, bookings };
 }
