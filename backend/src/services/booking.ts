@@ -2969,3 +2969,58 @@ export async function getSlotUnbookableReason(
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// Issue #163: the shop's week -- money returned to clients vs. released to
+// the shop. The two totals are always disjoint: a booking's escrowState is
+// at most one of "refunded" or "released", never both.
+// ---------------------------------------------------------------------------
+
+export interface DepositWeekTotals {
+  returned: { amount: string; asset: string };
+  released: { amount: string; asset: string };
+}
+
+/** Pure summary over booking rows whose slot falls in `(windowStart,
+ * windowEnd]` -- a row with no slot, or outside the window, is in neither
+ * total. Amounts are the bookings' own stored deposit amounts, summed with
+ * `BigInt` (never a float). */
+export function computeDepositWeekTotals(
+  rows: Array<{ booking: Pick<BookingRow, "escrowState" | "depositAmount">; slotStartsAt: number | null }>,
+  windowStart: number,
+  windowEnd: number,
+): DepositWeekTotals {
+  let returned = 0n;
+  let released = 0n;
+  for (const { booking, slotStartsAt } of rows) {
+    if (slotStartsAt === null || slotStartsAt <= windowStart || slotStartsAt > windowEnd) {
+      continue;
+    }
+    if (booking.escrowState === "refunded") {
+      returned += BigInt(booking.depositAmount);
+    } else if (booking.escrowState === "released") {
+      released += BigInt(booking.depositAmount);
+    }
+  }
+  return {
+    returned: { amount: returned.toString(), asset: ASSET },
+    released: { amount: released.toString(), asset: ASSET },
+  };
+}
+
+/** `GET /me/provider/deposit-week-totals`: the caller's own shop, the last
+ * seven days up to `now`. Refuses {@link NotAProviderError} for a wallet
+ * with no shop. */
+export async function getProviderDepositWeekTotals(
+  db: Db,
+  walletAddress: string,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<DepositWeekTotals> {
+  const profile = await getProviderProfileByWallet(db, walletAddress);
+  if (!profile) {
+    throw new NotAProviderError();
+  }
+  const windowStart = now - 7 * 24 * 60 * 60;
+  const rows = await listBookingRowsForProviderInRange(db, profile.id, windowStart, now);
+  return computeDepositWeekTotals(rows, windowStart, now);
+}
+

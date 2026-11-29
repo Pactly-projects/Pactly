@@ -13,6 +13,7 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { listBookingRowsForProvider } from "../db/bookings.js";
 import {
   countApprovedProvidersByCategory,
   getProviderProfileById,
