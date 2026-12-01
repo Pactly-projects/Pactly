@@ -35,6 +35,7 @@ test("an approved provider edits description/title/languages/session length; the
   const result = openTestDatabase();
   try {
     const wallet = "GAPPROVEDEDITWALLET";
+    const updatedDisplayName = "Shop One Rebranded";
     const profileId = await seedProviderProfile(result, {
       isApproved: true,
       walletAddress: wallet,
@@ -45,7 +46,9 @@ test("an approved provider edits description/title/languages/session length; the
     });
     const before = await getProviderProfileByWallet(result.db, wallet);
 
-    const view = await updateProviderProfile(result.db, wallet, EDIT);
+    const view = await updateProviderProfile(result.db, wallet, { ...EDIT, displayName: updatedDisplayName });
+    assert.equal(view.displayName, updatedDisplayName);
+    assert.equal(view.id, profileId);
     assert.equal(view.bio, EDIT.bio);
     assert.equal(view.title, EDIT.title);
     assert.deepEqual(view.languages, EDIT.languages);
@@ -55,6 +58,8 @@ test("an approved provider edits description/title/languages/session length; the
     assert.equal(view.deposit.amount, "2469135", "deposit is recomputed from the frozen price and rate");
 
     const after = await getProviderProfileByWallet(result.db, wallet);
+    assert.equal(after?.id, profileId);
+    assert.equal(after?.displayName, updatedDisplayName);
     assert.equal(after?.priceAmount, before?.priceAmount);
     assert.equal(after?.depositRateBps, before?.depositRateBps);
     assert.equal(after?.categoryId, before?.categoryId);
@@ -64,6 +69,21 @@ test("an approved provider edits description/title/languages/session length; the
     const publicProfile = await getPublicProviderProfile(result.db, profileId);
     assert.equal(publicProfile.bio, EDIT.bio);
     assert.deepEqual(publicProfile.languages, EDIT.languages);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("an invalid display name is rejected without changing the saved name", async () => {
+  const result = openTestDatabase();
+  try {
+    const wallet = "GINVALIDDISPLAYNAMEWALLET";
+    await seedProviderProfile(result, { isApproved: true, walletAddress: wallet, displayName: "Original Shop" });
+    await assert.rejects(
+      updateProviderProfile(result.db, wallet, { ...EDIT, displayName: "x" }),
+      (error: unknown) => error instanceof InvalidProviderProfileError && Boolean(error.details.displayName),
+    );
+    assert.equal((await getProviderProfileByWallet(result.db, wallet))?.displayName, "Original Shop");
   } finally {
     closeDatabase(result);
   }
@@ -127,17 +147,70 @@ test("PUT /me/provider/profile returns the updated view with the original price"
     const response = await app.request("/me/provider/profile", {
       method: "PUT",
       headers: await headers(wallet),
-      body: JSON.stringify({ ...EDIT, priceAmount: "1", depositRateBps: 1, categoryId: "cat-other" }),
+      body: JSON.stringify({
+        ...EDIT,
+        displayName: "Renamed Shop",
+        priceAmount: "1",
+        depositRateBps: 1,
+        categoryId: "cat-other",
+      }),
     });
     assert.equal(response.status, 200);
-    const body = (await response.json()) as { bio: string; price: { amount: string }; depositRateBps: number };
+    const body = (await response.json()) as {
+      id: string;
+      displayName: string;
+      bio: string;
+      price: { amount: string };
+      depositRateBps: number;
+    };
+    assert.equal(body.id, profileId);
+    assert.equal(body.displayName, "Renamed Shop");
     assert.equal(body.bio, EDIT.bio);
     assert.equal(body.price.amount, "9000000");
     assert.equal(body.depositRateBps, 2500);
 
     const own = await getOwnProviderProfile(result.db, wallet);
+    assert.equal(own.id, profileId);
+    assert.equal(own.displayName, "Renamed Shop");
     assert.equal(own.bio, EDIT.bio);
     assert.equal((await getPublicProviderProfile(result.db, profileId)).bio, EDIT.bio);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("PUT /me/provider/profile preserves the name for old clients and rejects an invalid new name", async () => {
+  const result = openTestDatabase();
+  try {
+    const wallet = "GLEGACYPROFILEEDITWALLET";
+    const profileId = await seedProviderProfile(result, {
+      isApproved: true,
+      walletAddress: wallet,
+      displayName: "Original Shop",
+    });
+    const app = createApp(result.db);
+
+    const legacyResponse = await app.request("/me/provider/profile", {
+      method: "PUT",
+      headers: await headers(wallet),
+      body: JSON.stringify(EDIT),
+    });
+    assert.equal(legacyResponse.status, 200);
+    const legacyBody = (await legacyResponse.json()) as { id: string; displayName: string };
+    assert.equal(legacyBody.id, profileId);
+    assert.equal(legacyBody.displayName, "Original Shop");
+
+    const invalidResponse = await app.request("/me/provider/profile", {
+      method: "PUT",
+      headers: await headers(wallet),
+      body: JSON.stringify({ ...EDIT, displayName: "x" }),
+    });
+    assert.equal(invalidResponse.status, 400);
+    assert.equal(
+      ((await invalidResponse.json()) as { details: Record<string, string> }).details.displayName,
+      "Shop name must be between 2 and 80 characters.",
+    );
+    assert.equal((await getProviderProfileByWallet(result.db, wallet))?.displayName, "Original Shop");
   } finally {
     closeDatabase(result);
   }

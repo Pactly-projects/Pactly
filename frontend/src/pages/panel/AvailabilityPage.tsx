@@ -205,6 +205,12 @@ export function AvailabilityPage() {
   const [closeBusy, setCloseBusy] = useState(false);
   const [closeResult, setCloseResult] = useState<Awaited<ReturnType<typeof closeProviderDate>> | undefined>();
   const [closeError, setCloseError] = useState<string | undefined>();
+  const [editDisplayName, setEditDisplayName] = useState("");
+  const [editTitle, setEditTitle] = useState("");
+  const [editBio, setEditBio] = useState("");
+  const [editLanguages, setEditLanguages] = useState("");
+  const [editSessionLength, setEditSessionLength] = useState("");
+  const [editLocation, setEditLocation] = useState("");
   const [editWeekday, setEditWeekday] = useState<number | undefined>(undefined);
 
   // Seeds local form state only the first time a profile loads, or when it
@@ -231,6 +237,7 @@ export function AvailabilityPage() {
       );
       setTimezoneInput(profileQuery.data.timezone);
       setSelectedSlots(new Set(profileQuery.data.slots));
+      setEditDisplayName(profileQuery.data.displayName);
       setBreaks(profileQuery.data.breaks ?? []);
       setEditTitle(profileQuery.data.title);
       setEditBio(profileQuery.data.bio ?? "");
@@ -284,6 +291,13 @@ export function AvailabilityPage() {
     updateRules.error instanceof ApiError ? (updateRules.error.details as Record<string, string> | undefined) : undefined;
   const rulesHasFieldError = Boolean(rulesErrorDetails && Object.keys(rulesErrorDetails).length > 0);
   const rulesGenericError = updateRules.error && !rulesHasFieldError ? saveErrorMessage(updateRules.error) : undefined;
+  const profileErrorDetails =
+    updateProfile.error instanceof ApiError
+      ? (updateProfile.error.details as Record<string, string> | undefined)
+      : undefined;
+  const profileHasFieldError = Boolean(profileErrorDetails && Object.keys(profileErrorDetails).length > 0);
+  const profileGenericError =
+    updateProfile.error && !profileHasFieldError ? saveErrorMessage(updateProfile.error) : undefined;
 
   async function handleSaveRules(event: React.FormEvent): Promise<void> {
     event.preventDefault();
@@ -434,15 +448,11 @@ export function AvailabilityPage() {
     }
   }
 
-  const profileErrorDetails =
-    updateProfile.error instanceof ApiError ? (updateProfile.error.details as Record<string, string> | undefined) : undefined;
-  const profileNotApproved =
-    updateProfile.error instanceof ApiError && updateProfile.error.code === "NOT_APPROVED";
-
   async function handleSaveProfile(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     try {
       const saved = await updateProfile.mutateAsync({
+        displayName: editDisplayName.trim(),
         title: editTitle,
         bio: editBio,
         languages: editLanguages
@@ -451,12 +461,17 @@ export function AvailabilityPage() {
           .filter(Boolean),
         sessionLengthMinutes: Number(editSessionLength),
         location: editLocation,
+        noticeText: editNoticeText,
+        noticeEndDate: editNoticeEndDate.trim() === "" ? 0 : Number(editNoticeEndDate),
       });
+      setEditDisplayName(saved.displayName);
       setEditTitle(saved.title);
       setEditBio(saved.bio ?? "");
       setEditLanguages((saved.languages ?? []).join(", "));
       setEditSessionLength(String(saved.sessionLengthMinutes));
       setEditLocation(saved.location);
+      setEditNoticeText(saved.noticeText ?? "");
+      setEditNoticeEndDate(String(saved.noticeEndDate ?? ""));
     } catch {
       // Surfaced through `updateProfile.error`/`profileErrorDetails`.
     }
@@ -534,6 +549,7 @@ export function AvailabilityPage() {
   if (!profile) {
     return null;
   }
+  const profileNotApproved = !profile.isApproved;
 
   return (
     <div className="page">
@@ -576,8 +592,8 @@ export function AvailabilityPage() {
       <section className="card" style={{ marginBottom: "var(--space-6)" }}>
         <h2 style={{ fontSize: "var(--text-18)", marginTop: 0 }}>Your shop's copy</h2>
         <p>
-          Title, description, languages, session length and location are yours to edit. Price, deposit rate and category
-          stay as they were approved.
+          Shop name, title, description, languages, session length and location are yours to edit. Price, deposit rate
+          and category stay as they were approved.
         </p>
         {profileNotApproved && (
           <div className="banner banner--alert" role="alert" style={{ marginBottom: "var(--space-4)" }}>
@@ -589,14 +605,42 @@ export function AvailabilityPage() {
             {Object.values(profileErrorDetails).join(" ")}
           </div>
         )}
+        {profileGenericError && (
+          <div className="banner banner--alert" role="alert" style={{ marginBottom: "var(--space-4)" }}>
+            {profileGenericError}
+          </div>
+        )}
         <form onSubmit={handleSaveProfile}>
           <div className="field">
+            <label htmlFor="profile-display-name">Shop name</label>
+            <input
+              id="profile-display-name"
+              value={editDisplayName}
+              onChange={(event) => setEditDisplayName(event.target.value)}
+              minLength={2}
+              maxLength={80}
+              required
+              disabled={!profile.isApproved}
+            />
+          </div>
+          <div className="field">
             <label htmlFor="profile-title">Title</label>
-            <input id="profile-title" value={editTitle} onChange={(event) => setEditTitle(event.target.value)} />
+            <input
+              id="profile-title"
+              value={editTitle}
+              onChange={(event) => setEditTitle(event.target.value)}
+              disabled={!profile.isApproved}
+            />
           </div>
           <div className="field">
             <label htmlFor="profile-bio">Description</label>
-            <textarea id="profile-bio" rows={4} value={editBio} onChange={(event) => setEditBio(event.target.value)} />
+            <textarea
+              id="profile-bio"
+              rows={4}
+              value={editBio}
+              onChange={(event) => setEditBio(event.target.value)}
+              disabled={!profile.isApproved}
+            />
           </div>
           <div className="field">
             <label htmlFor="profile-languages">Languages (comma separated)</label>
@@ -604,6 +648,7 @@ export function AvailabilityPage() {
               id="profile-languages"
               value={editLanguages}
               onChange={(event) => setEditLanguages(event.target.value)}
+              disabled={!profile.isApproved}
             />
           </div>
           <div className="field">
@@ -613,15 +658,27 @@ export function AvailabilityPage() {
               inputMode="numeric"
               value={editSessionLength}
               onChange={(event) => setEditSessionLength(event.target.value)}
+              disabled={!profile.isApproved}
             />
           </div>
           <div className="field">
             <label htmlFor="profile-location">How to find the shop</label>
-            <input id="profile-location" value={editLocation} onChange={(event) => setEditLocation(event.target.value)} />
+            <input
+              id="profile-location"
+              value={editLocation}
+              onChange={(event) => setEditLocation(event.target.value)}
+              disabled={!profile.isApproved}
+            />
           </div>
           <div className="field">
             <label htmlFor="profile-notice-text">Notice text</label>
-            <textarea id="profile-notice-text" rows={2} value={editNoticeText} onChange={(event) => setEditNoticeText(event.target.value)} />
+            <textarea
+              id="profile-notice-text"
+              rows={2}
+              value={editNoticeText}
+              onChange={(event) => setEditNoticeText(event.target.value)}
+              disabled={!profile.isApproved}
+            />
             <small className="field__error">Leave blank to clear the notice</small>
           </div>
           <div className="field">
@@ -631,10 +688,15 @@ export function AvailabilityPage() {
               inputMode="numeric"
               value={editNoticeEndDate}
               onChange={(event) => setEditNoticeEndDate(event.target.value)}
+              disabled={!profile.isApproved}
             />
             <small className="field__error">Leave blank to clear the notice after saving</small>
           </div>
-          <button type="submit" className="button-primary" disabled={updateProfile.isPending}>
+          <button
+            type="submit"
+            className="button-primary"
+            disabled={!profile.isApproved || updateProfile.isPending}
+          >
             {updateProfile.isPending ? "Saving…" : "Save profile"}
           </button>
         </form>

@@ -52,6 +52,8 @@ export interface ProviderProfile {
   languages: string[];
   category: Category;
   location: string;
+  noticeText?: string;
+  noticeEndDate?: number;
   sessionFormat: string;
   sessionLengthMinutes: number;
   price: Money;
@@ -103,11 +105,14 @@ export interface ClosedDatesResponse {
  * the approval flag are deliberately absent, so an edit cannot change what
  * a client pays. */
 export interface ProviderProfileEditInput {
+  displayName?: string;
   title: string;
   bio: string;
   languages: string[];
   sessionLengthMinutes: number;
   location: string;
+  noticeText?: string;
+  noticeEndDate?: number;
 }
 
 export interface CategoriesResponse {
@@ -899,15 +904,6 @@ export interface VerifiedSessionBooking {
 export interface VerifiedSessionsResponse {
   count: number;
   bookings: VerifiedSessionBooking[];
-}
-
-/** `PUT /me/provider/profile` -- only the copy an approved shop owns. */
-export interface ProviderProfileEditInput {
-  title: string;
-  bio: string;
-  languages: string[];
-  sessionLengthMinutes: number;
-  location: string;
 }
 
 /** A verified review on a public profile (issue #3). */

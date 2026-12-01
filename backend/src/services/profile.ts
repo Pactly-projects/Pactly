@@ -944,6 +944,7 @@ export async function updateProviderAvailability(
 // ---------------------------------------------------------------------------
 
 export interface ProviderProfileTextInput {
+  displayName?: string;
   title: string;
   bio: string;
   languages: string[];
@@ -951,29 +952,39 @@ export interface ProviderProfileTextInput {
   /** "How to find the shop" -- free text, no geocoding. */
   location: string;
   /** Issue #128: notice text shown on public profile and booking page */
-  noticeText: string;
+  noticeText?: string;
   /** Issue #128: epoch seconds after which the notice is no longer shown */
-  noticeEndDate: number;
+  noticeEndDate?: number;
 }
 
 const MIN_PROFILE_SESSION_LENGTH_MINUTES = 15;
 const MAX_PROFILE_SESSION_LENGTH_MINUTES = 240;
+const MIN_PROFILE_DISPLAY_NAME_LENGTH = 2;
+const MAX_PROFILE_DISPLAY_NAME_LENGTH = 80;
 
 /** Field-level validation for the approved-provider edit form. Empty object
  * means valid; the route wraps a non-empty result in
  * {@link InvalidProviderProfileError}. */
 export function validateProviderProfileText(input: ProviderProfileTextInput): Record<string, string> {
   const details: Record<string, string> = {};
+  if (
+    input.displayName !== undefined &&
+    (typeof input.displayName !== "string" ||
+      input.displayName.trim().length < MIN_PROFILE_DISPLAY_NAME_LENGTH ||
+      input.displayName.trim().length > MAX_PROFILE_DISPLAY_NAME_LENGTH)
+  ) {
+    details.displayName = `Shop name must be between ${MIN_PROFILE_DISPLAY_NAME_LENGTH} and ${MAX_PROFILE_DISPLAY_NAME_LENGTH} characters.`;
+  }
   if (typeof input.title !== "string" || input.title.trim() === "") {
     details.title = "Title is required.";
   }
   if (typeof input.bio !== "string" || input.bio.trim() === "") {
     details.bio = "Description is required.";
   }
-  if (typeof input.noticeText !== "string") {
+  if (input.noticeText !== undefined && typeof input.noticeText !== "string") {
     details.noticeText = "Notice text must be a string.";
   }
-  if (typeof input.noticeEndDate !== "number" || isNaN(input.noticeEndDate)) {
+  if (input.noticeEndDate !== undefined && (typeof input.noticeEndDate !== "number" || isNaN(input.noticeEndDate))) {
     details.noticeEndDate = "Notice end date must be a number.";
   }
   if (
@@ -1022,13 +1033,14 @@ export async function updateProviderProfile(
     throw new InvalidProviderProfileError(details);
   }
   await persistProviderProfileText(db, profile.id, {
+    ...(input.displayName !== undefined ? { displayName: input.displayName.trim() } : {}),
     title: input.title.trim(),
     bio: input.bio.trim(),
     languages: JSON.stringify([...new Set(input.languages.map((language) => language.trim()))]),
     sessionLengthMinutes: input.sessionLengthMinutes,
     location: input.location.trim(),
-    noticeText: input.noticeText.trim(),
-    noticeEndDate: input.noticeEndDate,
+    ...(input.noticeText !== undefined ? { noticeText: input.noticeText.trim() } : {}),
+    ...(input.noticeEndDate !== undefined ? { noticeEndDate: input.noticeEndDate } : {}),
   });
   return getOwnProviderProfile(db, walletAddress, now);
 }

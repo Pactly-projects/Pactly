@@ -314,26 +314,28 @@ export async function setProviderProfileSuspension(
  * editing its profile copy.
  */
 export interface ProviderProfileTextValues {
+  displayName?: string;
   title: string;
   bio: string;
   languages: string;
   sessionLengthMinutes: number;
   location: string;
-  noticeText: string;
-  noticeEndDate: number;
+  noticeText?: string;
+  noticeEndDate?: number;
 }
 
 export async function updateProviderProfileText(db: Db, id: string, values: ProviderProfileTextValues): Promise<void> {
   const result = await db
     .update(providerProfiles)
     .set({
+      ...(values.displayName !== undefined ? { displayName: values.displayName } : {}),
       title: values.title,
       bio: values.bio,
       languages: values.languages,
       sessionLengthMinutes: values.sessionLengthMinutes,
       location: values.location,
-      noticeText: values.noticeText,
-      noticeEndDate: values.noticeEndDate,
+      ...(values.noticeText !== undefined ? { noticeText: values.noticeText } : {}),
+      ...(values.noticeEndDate !== undefined ? { noticeEndDate: values.noticeEndDate } : {}),
     })
     .where(eq(providerProfiles.id, id));
   if (result.changes === 0) {

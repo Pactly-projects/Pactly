@@ -282,7 +282,7 @@ export async function requirePactlyAuth(c: Context<{ Variables: Variables }>, ne
       // Check if this was specifically an expired token
       const cause = (error as Error).cause as Error | undefined;
       const isExpired = cause && (cause.name === "JWTExpired" || cause.code === "ERR_JWT_EXPIRED");
-      
+
       if (isExpired) {
         return c.json({ code: "session_expired", message: "Session expired. Confirm again to continue." }, 401);
       }
@@ -1082,13 +1082,31 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     const int = (value: unknown) => (typeof value === "number" ? value : Number.NaN);
     try {
       const profile = await updateProviderProfile(db, c.get("walletAddress"), {
+        displayName:
+          body?.displayName === undefined
+            ? undefined
+            : typeof body.displayName === "string"
+              ? body.displayName
+              : "",
         title: text(body?.title),
         bio: text(body?.bio),
         languages: Array.isArray(body?.languages)
-          ? body.languages.filter((l): l is string => typeof l === "string")
+          ? body.languages.filter((language: unknown): language is string => typeof language === "string")
           : [],
         sessionLengthMinutes: int(body?.sessionLengthMinutes),
         location: text(body?.location),
+        noticeText:
+          body?.noticeText === undefined
+            ? undefined
+            : typeof body.noticeText === "string"
+              ? body.noticeText
+              : "",
+        noticeEndDate:
+          body?.noticeEndDate === undefined
+            ? undefined
+            : typeof body.noticeEndDate === "number"
+              ? body.noticeEndDate
+              : Number.NaN,
       });
       return c.json(profile);
     } catch (error) {
@@ -2852,7 +2870,6 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       throw error;
     }
   });
-
   // ---------------------------------------------------------------------
   // Story 5.8: admin category management. Any admin wallet may create a
   // category or hide/show an existing one.
