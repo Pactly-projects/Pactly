@@ -1,3 +1,4 @@
+import type { BookingView } from "../api/types";
 import { useState } from "react";
 import { Link } from "react-router";
 
@@ -33,7 +34,7 @@ export interface BookingCardProps {
   serverTime: number;
   deposit: Money;
   balance: Money;
-  escrowState: "locked" | "released" | "refunded" | null;
+  escrowState: BookingView["escrowState"];
   lifecycle: BookingLifecycle;
   /** Story 3.6 (review round): passed straight through to
    * {@link BookingActions} -- see its own doc comment. */

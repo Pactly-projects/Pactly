@@ -1,3 +1,4 @@
+import type { BookingView } from "../api/types";
 import { useState } from "react";
 
 import { ApiError } from "../api/client";
@@ -9,7 +10,7 @@ import { displayAnswer, isBlankAnswer } from "../lib/intakeAnswers";
 
 export interface ProviderBookingExtrasProps {
   bookingId: string;
-  escrowState: "locked" | "released" | "refunded" | null;
+  escrowState: BookingView["escrowState"];
   intakeAnswers: IntakeAnswer[];
   inPersonBalance: InPersonBalance | null;
   session: Session;

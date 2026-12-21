@@ -268,7 +268,7 @@ SEP-6 is the local-currency rail. SEP-10/12/38 exist to open that deposit honest
 
 **Two states on a booking.** `escrow_state` is chain. `balance_state` is the rest of the invoice (USDC to the shop, or marked paid in person). They never overwrite each other.
 
-**TRY pay-in, not cash-out.** SEP-6 deposit against the hackathon sandbox is the Genesis local-payments bar. Shop withdrawal in TRY is Story 2.3 and is not in this build.
+**TRY pay-in and cash-out.** SEP-6 deposit uses the hackathon sandbox. Approved shops can start a TRY cash-out, submit the signed XDR and check its status through the provider panel.
 
 **TRY on screen, USDC underneath.** Prices, deposits and balances are stored as USDC smallest-unit integer strings (never floats) and converted for display with the anchor's indicative rate (`GET /rate`, cached 60 s, last-good value on failure). A provider types a lira price; the frontend converts at the rate on screen before saving. Cost: a price saved at one rate and read at another can drift by a kuruş, and a stored amount is exact only in USDC. We accepted that over storing TRY, which would have put a fiat number into an on-chain escrow that only holds USDC.
 
@@ -316,6 +316,18 @@ frontend/           # React + TypeScript + Vite
 scripts/            # testnet account/trustline funding (npm run setup:testnet)
 ```
 
+## HTTP API
+
+The [OpenAPI document](docs/openapi.json) covers the backend's JSON routes
+and CSV and calendar downloads. In development it is available at
+`GET /openapi.json` on the backend. The frontend types come from that
+document.
+
+Run `npm run openapi -w backend` after editing a route or its schema in
+`backend/src/http/requestSchemas.ts`. Requests accept unknown properties,
+and invalid documented fields use the existing error envelope with
+`details` keyed by field. Domain checks inside services still apply.
+
 ## What's built
 
 Built against [`sprint-status.yaml`](_bmad-output/implementation-artifacts/sprint-status.yaml) and each story's own spec frontmatter — a row is "Built" only when both agree and the actual code (routes, services, frontend screens) backs them up.
@@ -329,19 +341,14 @@ Built against [`sprint-status.yaml`](_bmad-output/implementation-artifacts/sprin
 | Two-sided status panel, countdown, explorer link (Story 3.5) | **Built** | `escrow_state`/`balance_state` always shown separately; every proof point also links Trustless Work's own [Escrow Viewer](https://viewer.trustlesswork.com/) |
 | Complete → approve → release, dispute → resolve (Story 3.6) | **Built** | `backend/src/app.ts`'s `/bookings/:id/{complete,approve,release,dispute}` and `/admin/bookings/:id/resolve`, wired to `frontend/src/components/BookingActions.tsx` |
 | Paying the balance before the session (Story 3.7) | **Built** | The client pays the balance in USDC directly to the provider (`POST /bookings/:id/balance/pay`+`/submit`, a plain Stellar payment independent of the escrow — `backend/src/payments/stellar.ts`); the provider can mark it paid in person (`/bookings/:id/balance/mark-cash`); both panels show unpaid / paid through Pactly / paid in person |
-| Local-currency pay-in / cash-out via SEP-6 (Stories 2.2–2.4) | **Pay-in built; cash-out not built** | A client on the booking screen can pay the deposit in TRY via the hackathon sandbox (`tr-mock-anchor.fly.dev`): SEP-10 in their wallet, SEP-12 (auto-approved), SEP-6 deposit, then Lock with Pactly once the USDC lands. Provider cash-out (Story 2.3) is not built yet. |
+| Local-currency pay-in / cash-out via SEP-6 (Stories 2.2–2.4) | **Built** | Clients can pay deposits in TRY via SEP-6. Approved providers can start and track TRY withdrawals under `/me/provider/cash-out`; both flows depend on anchor availability. |
 | Trustless Work live compatibility, real operator key (Story 1.8) | **In progress** | The adapter and reconciler are built and unit-tested against a fake Trustless Work server; the API host is now verified reachable (see [Live status](#live-status)), but no lock, release or resolve has yet run against a real, accepted operator key on testnet |
 | Provider application + admin approval queue (Stories 4.1–4.2) | **Built** | "List your shop" (`/providers/apply`) collects the shop, session, TRY price, deposit rate and cancellation window; the applicant's panel opens at once with a pending banner; admins approve or reject with a reason at `/admin/applications` (`backend/src/services/providerApplications.ts`, 4 HTTP tests) |
-| Reviews, verified-session counter (Epic 4) | **Not built** | Vision-scoped, not started |
+| Reviews, verified-session counter (Epic 4) | **Built** | Released bookings can receive a verified review. Public profiles display verified-session counts and the provider can inspect the underlying bookings. |
 
 ## After the hackathon (roadmap)
 
 **Soon — earn on your escrow money.** While a deposit waits for the appointment, that USDC could supply on [XOXNO](https://github.com/XOXNO/rs-lending-xlm/tree/main/skills) instead of sitting idle. Client opt-in at lock, off by default: the shop still receives the exact deposit on release; the client keeps any yield. Trustless Work's current single-release contract cannot do this internally (yield-aware wrapper or TW strategy hook). Not in this build.
-
-Ordered on purpose — cash-out first, then that item:
-
-1. **Provider cash-out (Story 2.3)** — SEP-6 withdraw so a released deposit can leave Stellar as TRY. Load-bearing for the same anchor already used on pay-in.
-2. **Optional yield on a locked deposit** — as above. Not for TRY-pay-in users until the USDC has actually landed and the risk copy is on screen.
 
 Do not auto-yield every lock. A 6-hour barber hold is not worth the risk; a 72-hour clinic deposit is the case that earns it.
 
@@ -381,7 +388,7 @@ Pactly is submitted to the **Genesis Track**. Mapped against the organizers' own
 | Documented architecture, decisions and trade-offs | [Technical documentation](#technical-documentation) — overall architecture, components, Stellar integrations, design decisions, technical challenges |
 | Understandable UX for someone new to crypto | Implementation vocabulary (Soroban, XDR, trustline, milestone) never appears on screen — see the [Demo script](#demo-script)'s closing note |
 | Setup and test instructions | [Quick start](#quick-start), [Other commands](#other-commands) |
-| Traction & continuity (post-hackathon roadmap) | [After the hackathon](#after-the-hackathon-roadmap) — cash-out, then optional yield on locked deposits (not in this build) |
+| Traction & continuity (post-hackathon roadmap) | [After the hackathon](#after-the-hackathon-roadmap) — optional yield on locked deposits (not in this build) |
 
 ## Planning documents
 

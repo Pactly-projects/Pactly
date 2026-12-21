@@ -294,6 +294,7 @@ export function useUpdateProviderProfile(session: Session | undefined) {
     onSuccess: (profile) => {
       queryClient.setQueryData(OWN_PROVIDER_KEY(session?.walletAddress), profile);
       queryClient.invalidateQueries({ queryKey: ["providers"] });
+      void queryClient.invalidateQueries({ queryKey: PROVIDER_INSIGHTS_KEY(session?.walletAddress) });
     },
   });
 }
@@ -600,20 +601,6 @@ export function submitBalancePayment(bookingId: string, signedXdr: string, sessi
   return apiPost<BalancePaymentSubmitResponse>(`/bookings/${bookingId}/balance/submit`, { signedXdr }, session.token);
 }
 
-/** The shop declines an unlocked hold on its own slot. */
-/** The opener takes back an unresolved dispute, leaving the deposit where
- * it was. A dispute that was already resolved is refused by the server. */
-export function withdrawDispute(
-  bookingId: string,
-  session: Session,
-): Promise<{ escrowState: "locked" | "disputed"; withdrawnAt: number | null }> {
-  return apiPost<{ escrowState: "locked" | "disputed"; withdrawnAt: number | null }>(
-    `/bookings/${bookingId}/dispute/withdraw`,
-    {},
-    session.token,
-  );
-}
-
 /** A client's verified review of a released booking (Issue #3). */
 export function createBookingReview(
   bookingId: string,
@@ -624,6 +611,7 @@ export function createBookingReview(
   return apiPost<{ review: ProviderReview }>(`/bookings/${bookingId}/review`, { rating, comment }, session.token);
 }
 
+/** The shop declines an unlocked hold on its own slot. */
 export function declineHold(bookingId: string, session: Session): Promise<{ ok: true }> {
   return apiPost<{ ok: true }>(`/bookings/${bookingId}/decline`, {}, session.token);
 }
@@ -1011,20 +999,5 @@ export function useVerifiedSessionBookings(session: Session | undefined) {
     queryFn: () => apiGet<VerifiedSessionsResponse>("/me/provider/verified-sessions", session?.token),
     enabled: Boolean(session),
     retry: false,
-  });
-}
-
-/** `PUT /me/provider/profile` -- saves only the copy the shop owns, then
- * seeds the own-profile cache with the saved view (which clears the editor's
- * unsaved marker). */
-export function useUpdateProviderProfile(session: Session | undefined) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: ProviderProfileEditInput) =>
-      apiPut<ProviderProfile>("/me/provider/profile", input, session?.token),
-    onSuccess: (profile) => {
-      queryClient.setQueryData(OWN_PROVIDER_KEY(session?.walletAddress), profile);
-      void queryClient.invalidateQueries({ queryKey: PROVIDER_INSIGHTS_KEY(session?.walletAddress) });
-    },
   });
 }
