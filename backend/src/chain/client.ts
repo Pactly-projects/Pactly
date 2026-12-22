@@ -23,18 +23,18 @@
  */
 import {
   Account,
-  Address,
   BASE_FEE,
   Contract,
   Keypair,
   Transaction,
   TransactionBuilder,
-  nativeToScVal,
   scValToNative,
   rpc,
+  xdr,
 } from "@stellar/stellar-sdk";
 
 import { config } from "../config.js";
+import { encodeContractArgs } from "./encode.js";
 import { ChainConfigError, ChainRequestError, translateHostErrorMessage } from "./errors.js";
 
 export interface ChainCallDeps {
@@ -107,7 +107,7 @@ export interface ContractCallResult {
  */
 async function invoke(
   method: string,
-  scArgs: ReturnType<typeof nativeToScVal>[],
+  scArgs: xdr.ScVal[],
   signer: Keypair,
   overrides: Partial<ChainCallDeps>,
 ): Promise<ContractCallResult> {
@@ -177,10 +177,6 @@ function parseAmount(amount: string): bigint {
   return BigInt(amount);
 }
 
-function scBookingId(bookingId: string) {
-  return nativeToScVal(bookingIdToBytes(bookingId), { type: "bytes" });
-}
-
 /** UTC epoch seconds -- a non-negative safe integer, same validate-before-use
  * pattern as {@link parseAmount} and {@link bookingIdToBytes}. Without this,
  * a non-finite `cancelDeadline` (e.g. `NaN`) would reach `BigInt()` inside
@@ -219,14 +215,14 @@ export function createBooking(
   signer: Keypair,
   overrides: Partial<ChainCallDeps> = {},
 ): Promise<ContractCallResult> {
-  const scArgs = [
-    scBookingId(args.bookingId),
-    new Address(args.professional).toScVal(),
-    new Address(args.client).toScVal(),
-    new Address(args.token).toScVal(),
-    nativeToScVal(parseAmount(args.amount), { type: "i128" }),
-    nativeToScVal(parseCancelDeadline(args.cancelDeadline), { type: "u64" }),
-  ];
+  const scArgs = encodeContractArgs("create_booking", {
+    booking_id: bookingIdToBytes(args.bookingId),
+    professional: args.professional,
+    client: args.client,
+    token: args.token,
+    amount: parseAmount(args.amount),
+    cancel_deadline: parseCancelDeadline(args.cancelDeadline),
+  });
   return invoke("create_booking", scArgs, signer, overrides);
 }
 
@@ -238,7 +234,7 @@ export function release(
   signer: Keypair,
   overrides: Partial<ChainCallDeps> = {},
 ): Promise<ContractCallResult> {
-  return invoke("release", [scBookingId(bookingId)], signer, overrides);
+  return invoke("release", encodeContractArgs("release", { booking_id: bookingIdToBytes(bookingId) }), signer, overrides);
 }
 
 /** Refunds the client because the professional called the session off.
@@ -248,7 +244,12 @@ export function cancelByProfessional(
   signer: Keypair,
   overrides: Partial<ChainCallDeps> = {},
 ): Promise<ContractCallResult> {
-  return invoke("cancel_by_professional", [scBookingId(bookingId)], signer, overrides);
+  return invoke(
+    "cancel_by_professional",
+    encodeContractArgs("cancel_by_professional", { booking_id: bookingIdToBytes(bookingId) }),
+    signer,
+    overrides,
+  );
 }
 
 /** Refunds or forfeits the deposit depending on the ledger clock. Requires
@@ -258,7 +259,12 @@ export function cancelByClient(
   signer: Keypair,
   overrides: Partial<ChainCallDeps> = {},
 ): Promise<ContractCallResult> {
-  return invoke("cancel_by_client", [scBookingId(bookingId)], signer, overrides);
+  return invoke(
+    "cancel_by_client",
+    encodeContractArgs("cancel_by_client", { booking_id: bookingIdToBytes(bookingId) }),
+    signer,
+    overrides,
+  );
 }
 
 /** Claims a forfeited deposit after the free-cancellation window has
@@ -268,7 +274,12 @@ export function claimNoShow(
   signer: Keypair,
   overrides: Partial<ChainCallDeps> = {},
 ): Promise<ContractCallResult> {
-  return invoke("claim_no_show", [scBookingId(bookingId)], signer, overrides);
+  return invoke(
+    "claim_no_show",
+    encodeContractArgs("claim_no_show", { booking_id: bookingIdToBytes(bookingId) }),
+    signer,
+    overrides,
+  );
 }
 
 // Exported for tests that want to build a fake account without a real

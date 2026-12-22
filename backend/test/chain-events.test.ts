@@ -13,7 +13,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { nativeToScVal, type rpc } from "@stellar/stellar-sdk";
 
-import { decodeEvent, realFetchEvents } from "../src/chain/events.js";
+import { EVENT_NAMES, decodeEvent, realFetchEvents } from "../src/chain/events.js";
+import { CONTRACT_EVENT_TOPICS } from "../src/chain/generated/escrow-bindings.js";
 import { ChainConfigError } from "../src/chain/errors.js";
 import { config } from "../src/config.js";
 
@@ -40,6 +41,11 @@ function fakeEventResponse(options: {
     value: nativeToScVal(options.amount, { type: "i128" }),
   };
 }
+
+test("EVENT_NAMES is derived from the generated contract spec", () => {
+  assert.deepEqual([...EVENT_NAMES], [...CONTRACT_EVENT_TOPICS]);
+  assert.ok(EVENT_NAMES.includes("locked"));
+});
 
 test("decodeEvent decodes a real event: name from topic[0], booking id from topic[1], amount from value", () => {
   const bookingIdHex = randomBytes(16).toString("hex");
