@@ -759,7 +759,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   app.get("/rate", async (c) => {
     try {
       const rate = await getTryRate({ fetchImpl: rateFetchImpl });
-      return c.json(rate);
+      return c.json({ ...rate, indicative: true });
     } catch (error) {
       if (error instanceof RateUnavailableError) {
         return c.json({ code: "RATE_UNAVAILABLE", message: "We couldn't reach the currency exchange just now." }, 503);
@@ -906,7 +906,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       // read -- no hold, no booking, no escrow state is touched.
       const refresh = c.req.query("refresh") === "1";
       const quote = await fetchIndicativePrice({ amount }, { fetchImpl: quoteFetchImpl, forceRefresh: refresh });
-      return c.json(quote);
+      return c.json({ ...quote, indicative: true });
     } catch (error) {
       if (error instanceof AnchorQuoteUnsupportedError) {
         return c.json(

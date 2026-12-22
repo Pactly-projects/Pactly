@@ -9,22 +9,11 @@ import {
   AmountOutOfRangeError,
   AnchorQuoteUnavailableError,
   AnchorQuoteUnsupportedError,
+  FirmQuoteUnsupportedError,
   QuoteMismatchError,
   QuoteStaleError,
 } from "../anchor/errors.js";
 import { type AnchorFetchLike } from "../anchor/http.js";
-
-/** Compares two anchor amounts as 2-decimal money: `"1250.0"` and
- * `"1250.00"` are the same price, `"1250.01"` is not. The anchor is free to
- * trim trailing zeros, so a plain string compare would refuse a perfectly
- * unchanged price. */
-function toTwoDecimalPlaces(amount: string): string {
-  const parsed = Number(amount);
-  if (!Number.isFinite(parsed)) {
-    return amount.trim();
-  }
-  return parsed.toFixed(2);
-}
 import {
   fetchSep6DepositLimits,
   fetchSep6Transaction,
@@ -39,14 +28,16 @@ import {
   DEFAULT_QUOTE_MAX_AGE_SECONDS,
   fetchIndicativePrice,
   isQuoteStale,
+  requestFirmQuote,
+  type FirmQuote,
   type IndicativePrice,
 } from "../anchor/sep38.js";
 import { accountHasUsdcTrustline } from "../anchor/trustline.js";
 import { resolveUsdcAsset } from "../anchor/usdc.js";
-import { accountHasUsdcTrustline } from "../anchor/trustline.js";
 import {
   extendHoldExpiresAt,
   setAnchorDeposit,
+  setAnchorQuote,
   setAnchorTrustlineTxHash,
   type BookingRow,
 } from "../db/bookings.js";
@@ -71,7 +62,6 @@ import {
   XdrMismatchError,
   getBookingForClient,
 } from "./booking.js";
-import { accountHasUsdcTrustline } from "../anchor/trustline.js";
 
 export { BookingEscrowStateError, BookingHoldExpiredError, BookingNotFoundError, XdrMismatchError } from "./booking.js";
 
@@ -141,6 +131,24 @@ function fiatToMinor(decimal: string, decimals: number): bigint | undefined {
 
 function toTwoDecimalPlaces(decimal: string): string {
   return toConfiguredDecimalPlaces(decimal, 2);
+}
+
+/** Rounds a decimal string to `decimals` places, half up. A firm quote may
+ * carry more places than the currency's display precision. */
+function roundToDecimals(decimal: string, decimals: number): string {
+  const trimmed = decimal.trim();
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    throw new AnchorQuoteUnavailableError(`Could not format the local-currency amount "${decimal}"`);
+  }
+  const [whole = "0", fraction = ""] = trimmed.split(".");
+  if (fraction.length <= decimals) return toConfiguredDecimalPlaces(trimmed, decimals);
+  const kept = fraction.slice(0, decimals);
+  let minor = BigInt(whole) * (10n ** BigInt(decimals)) + BigInt(kept === "" ? "0" : kept);
+  if (fraction[decimals]! >= "5") minor += 1n;
+  const divisor = 10n ** BigInt(decimals);
+  const roundedWhole = minor / divisor;
+  const roundedFraction = decimals > 0 ? `.${(minor % divisor).toString().padStart(decimals, "0")}` : "";
+  return `${roundedWhole}${roundedFraction}`;
 }
 
 function toConfiguredDecimalPlaces(decimal: string, decimals: number): string {
@@ -270,9 +278,22 @@ export interface LocalDepositView {
   sandbox: boolean;
   stale?: boolean;
   reason?: string;
+  /** Fiat amount the firm quote says to transfer. */
+  sellAmount?: string;
+  /** Epoch seconds when the reserved quote stops being honoured. */
+  quoteExpiresAt?: number;
+  /** True when the anchor offered no firm quote. */
+  indicative?: boolean;
+  /** True when the quote expired and the client must accept a new figure. */
+  needsNewQuote?: boolean;
+  replacementSellAmount?: string;
+  shortfall?: boolean;
 }
 
-function toView(booking: BookingRow, extras: { stale?: boolean; reason?: string } = {}): LocalDepositView {
+function toView(
+  booking: BookingRow,
+  extras: { stale?: boolean; reason?: string; needsNewQuote?: boolean; replacementSellAmount?: string; shortfall?: boolean } = {},
+): LocalDepositView {
   const raw = booking.anchorDepositStatus ?? "pending_user_transfer_start";
   const status = mapSep6Status(raw);
   return {
@@ -285,7 +306,69 @@ function toView(booking: BookingRow, extras: { stale?: boolean; reason?: string 
     sandbox: isSandboxAnchor(),
     stale: extras.stale,
     reason: extras.reason ?? (status === "failed" ? "The transfer did not go through. You can try again or pay with your wallet." : undefined),
+    sellAmount: booking.anchorQuoteSellAmount ?? undefined,
+    quoteExpiresAt: booking.anchorQuoteExpiresAt ?? undefined,
+    indicative: booking.anchorQuoteIndicative === 1 ? true : undefined,
+    needsNewQuote: extras.needsNewQuote,
+    replacementSellAmount: extras.replacementSellAmount,
+    shortfall: extras.shortfall,
   };
+}
+
+function holdCap(booking: BookingRow, nowSeconds: number): number {
+  const natural = nowSeconds + HOLD_DURATION_SECONDS;
+  if (booking.anchorQuoteIndicative === 1 || booking.anchorQuoteExpiresAt === null) return natural;
+  return Math.min(natural, booking.anchorQuoteExpiresAt);
+}
+
+function quoteExpired(booking: BookingRow, nowSeconds: number): boolean {
+  return booking.anchorQuoteIndicative !== 1 && booking.anchorQuoteExpiresAt !== null && nowSeconds >= booking.anchorQuoteExpiresAt;
+}
+
+async function reserveQuote(
+  db: Db,
+  booking: BookingRow,
+  token: string,
+  deps: LocalDepositDeps,
+): Promise<{ sellAmount: string; quoteId?: string }> {
+  try {
+    const firm: FirmQuote = await requestFirmQuote(
+      { amount: booking.depositAmount },
+      { token, fetchImpl: deps.fetchImpl, now: deps.now },
+    );
+    const sellAmount = roundToDecimals(firm.sellAmount, firm.decimals);
+    await setAnchorQuote(db, booking.id, {
+      id: firm.id,
+      sellAmount,
+      buyAmount: firm.buyAmount,
+      fee: firm.fee ?? null,
+      feeAsset: firm.feeAsset ?? null,
+      expiresAt: firm.expiresAt,
+      indicative: false,
+    });
+    return { sellAmount, quoteId: firm.id };
+  } catch (error) {
+    if (!(error instanceof FirmQuoteUnsupportedError)) throw error;
+    const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl, now: deps.now });
+    const sellAmount = toConfiguredDecimalPlaces(quote.fiat.amount, quote.fiat.decimals);
+    await setAnchorQuote(db, booking.id, {
+      id: null,
+      sellAmount,
+      buyAmount: quote.amount,
+      fee: null,
+      feeAsset: null,
+      expiresAt: quote.expiresAt,
+      indicative: true,
+    });
+    return { sellAmount };
+  }
+}
+
+function usdcDecimalCovers(amountOut: string, depositSmallest: string): boolean {
+  if (!/^\d+(\.\d+)?$/.test(amountOut.trim()) || !/^\d+$/.test(depositSmallest)) return false;
+  const [whole = "0", fraction = ""] = amountOut.trim().split(".");
+  const units = BigInt(whole) * 10_000_000n + BigInt((fraction + "0000000").slice(0, 7));
+  return units >= BigInt(depositSmallest);
 }
 
 async function loadOwnedHold(db: Db, bookingId: string, walletAddress: string, nowSeconds: number): Promise<BookingRow> {
@@ -386,14 +469,17 @@ async function openAgainstAnchor(
   const nowMs = deps.now?.() ?? Date.now();
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
   await ensureSep12Approved({ token, account: walletAddress }, { fetchImpl: deps.fetchImpl });
-  const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl });
-  const localAmount = toConfiguredDecimalPlaces(quote.fiat.amount, quote.fiat.decimals);
+  const reserved = await reserveQuote(db, booking, token, deps);
   const opened = await openSep6Deposit(
-    { token, account: walletAddress, amount: localAmount, memo: booking.id.slice(0, 28) },
+    { token, account: walletAddress, amount: reserved.sellAmount, memo: booking.id.slice(0, 28), quoteId: reserved.quoteId },
     { fetchImpl: deps.fetchImpl },
   );
   await persistOpened(db, booking.id, opened, nowMs);
-  await extendHoldExpiresAt(db, booking.id, Math.floor(nowMs / 1000) + HOLD_DURATION_SECONDS);
+  const quoted = await getBookingForClient(db, booking.id, walletAddress);
+  const nextHold = holdCap(quoted, Math.floor(nowMs / 1000));
+  if (quoted.holdExpiresAt === null || nextHold > quoted.holdExpiresAt) {
+    await extendHoldExpiresAt(db, booking.id, nextHold);
+  }
   const fresh = await getBookingForClient(db, booking.id, walletAddress);
   return toView(fresh);
 }
@@ -411,6 +497,28 @@ export async function openLocalDeposit(
   }
 
   if (booking.anchorDepositId && booking.anchorDepositStatus && mapSep6Status(booking.anchorDepositStatus) !== "failed") {
+    if (quoteExpired(booking, nowSeconds) && deps.confirmedQuote) {
+      const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
+      const reserved = await reserveQuote(db, booking, token, deps);
+      const accepted = toConfiguredDecimalPlaces(deps.confirmedQuote.fiat.amount, 2);
+      if (accepted !== reserved.sellAmount) {
+        throw new QuoteMismatchError("The new figure changed. Accept the amount shown before continuing.");
+      }
+      const quoted = await getBookingForClient(db, booking.id, walletAddress);
+      const nextHold = holdCap(quoted, nowSeconds);
+      if (quoted.holdExpiresAt === null || nextHold > quoted.holdExpiresAt) {
+        await extendHoldExpiresAt(db, booking.id, nextHold);
+      }
+      const fresh = await getBookingForClient(db, booking.id, walletAddress);
+      return toView(fresh);
+    }
+    if (quoteExpired(booking, nowSeconds)) {
+      return toView(booking, {
+        needsNewQuote: true,
+        replacementSellAmount: booking.anchorQuoteSellAmount ?? undefined,
+        reason: "The quoted figure has expired. Accept a new figure to keep this hold.",
+      });
+    }
     return toView(booking);
   }
 
@@ -534,8 +642,40 @@ export async function pollLocalDeposit(
       amountIn: tx.amountIn ?? booking.anchorDepositAmountIn,
       updatedAt: nowSeconds,
     });
+    const stored = await getBookingForClient(db, bookingId, walletAddress);
+    if (ui === "received" && quoteExpired(stored, nowSeconds)) {
+      const covers = tx.amountOut === undefined || usdcDecimalCovers(tx.amountOut, stored.depositAmount);
+      const fresh = stored;
+      if (!covers) {
+        return toView(fresh, {
+          shortfall: true,
+          reason: "The transfer completed after the quote expired and the USDC credited is short of the deposit.",
+        });
+      }
+      return toView(fresh, { reason: tx.message });
+    }
     if (ui === "waiting" || ui === "paying" || ui === "needs_trustline") {
-      await extendHoldExpiresAt(db, bookingId, nowSeconds + HOLD_DURATION_SECONDS);
+      if (quoteExpired(stored, nowSeconds)) {
+        let replacement = stored.anchorQuoteSellAmount ?? undefined;
+        try {
+          const preview = await fetchIndicativePrice(
+            { amount: stored.depositAmount },
+            { fetchImpl: deps.fetchImpl, now: deps.now, forceRefresh: true },
+          );
+          replacement = toConfiguredDecimalPlaces(preview.fiat.amount, preview.fiat.decimals);
+        } catch {
+          // Keep the last quoted figure when a replacement cannot be read.
+        }
+        return toView(stored, {
+          needsNewQuote: true,
+          replacementSellAmount: replacement,
+          reason: "The quoted figure has expired. Accept the new figure to keep this hold.",
+        });
+      }
+      const nextHold = holdCap(stored, nowSeconds);
+      if (stored.holdExpiresAt === null || nextHold > stored.holdExpiresAt) {
+        await extendHoldExpiresAt(db, bookingId, nextHold);
+      }
     }
     const fresh = await getBookingForClient(db, bookingId, walletAddress);
     return toView(fresh, { reason: tx.message });
@@ -559,7 +699,7 @@ export async function simulateLocalDeposit(
   if (!booking.anchorDepositId) {
     throw new BookingEscrowStateError("No local-currency transfer is in progress for this booking.");
   }
-  const rawAmount = booking.anchorDepositAmountIn ?? smallestUnitToStellarAmount(booking.depositAmount);
+  const rawAmount = booking.anchorQuoteSellAmount ?? booking.anchorDepositAmountIn ?? smallestUnitToStellarAmount(booking.depositAmount);
   const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl });
   const amount = toConfiguredDecimalPlaces(rawAmount, quote.fiat.decimals);
   await simulateSep6BankTransfer(booking.anchorDepositId, amount, { fetchImpl: deps.fetchImpl });

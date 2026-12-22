@@ -16,6 +16,7 @@ import type { AnchorFetchLike } from "../src/anchor/http.js";
 import { upsertAnchorJwt } from "../src/db/anchorJwts.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { holdSlot } from "../src/services/booking.js";
+import { getBookingById } from "../src/db/bookings.js";
 import { closeDatabase, openTestDatabase, seedProviderProfile } from "./helpers.js";
 
 const NETWORK = "Test SDF Network ; September 2015";
@@ -64,13 +65,14 @@ const DEPOSIT_OPEN_BODY = {
   amount_in: "97.51",
 };
 
-function transactionBody(status: string) {
+function transactionBody(status: string, amountOut?: string) {
   return {
     transaction: {
       id: "dep-1",
       status,
       more_info_url: `https://${HOME}/sep6/tx/dep-1`,
       amount_in: "97.51",
+      amount_out: amountOut,
       instructions: DEPOSIT_OPEN_BODY.instructions,
     },
   };
@@ -80,6 +82,12 @@ interface RouterState {
   depositCalls: number;
   simulateCalls: number;
   lastDepositAmount?: string;
+  lastQuoteId?: string;
+  firmQuotes?: boolean;
+  quoteExpiresAt?: string;
+  quoteStatus?: number;
+  quoteSellAmount?: string;
+  amountOut?: string;
   minAmount?: string;
   maxAmount?: string;
   depositStatus?: number;
@@ -108,6 +116,18 @@ function makeRouter(anchorServer: Keypair, state: RouterState): AnchorFetchLike 
     if (parsed.pathname === "/sep38/price") {
       return json(200, { buy_amount: "97.51" });
     }
+    if (parsed.pathname === "/sep38/quote") {
+      if (state.firmQuotes === false || state.quoteStatus === 404) return json(404, { error: "not found" });
+      if (state.quoteStatus && state.quoteStatus >= 400) return json(state.quoteStatus, { error: "amount outside limits" });
+      return json(200, {
+        id: "quote-1",
+        price: "0.02",
+        sell_amount: state.quoteSellAmount ?? "97.51",
+        buy_amount: "0.2000000",
+        expires_at: state.quoteExpiresAt ?? new Date(Date.now() + 3_600_000).toISOString(),
+        fee: { total: "0.10", asset: "iso4217:TRY" },
+      });
+    }
     if (parsed.pathname === "/sep6/info") {
       const usdc: Record<string, unknown> = { enabled: true, authentication_required: true };
       if (state.minAmount) usdc.min_amount = state.minAmount;
@@ -121,6 +141,7 @@ function makeRouter(anchorServer: Keypair, state: RouterState): AnchorFetchLike 
       state.depositCalls += 1;
       const amount = parsed.searchParams.get("amount") ?? "";
       state.lastDepositAmount = amount;
+      state.lastQuoteId = parsed.searchParams.get("quote_id") ?? undefined;
       if (/\.\d{3,}/.test(amount)) {
         return json(400, { error: "amount supports at most 2 decimal places" });
       }
@@ -130,7 +151,7 @@ function makeRouter(anchorServer: Keypair, state: RouterState): AnchorFetchLike 
       if (state.txFail) {
         return json(503, { error: "down" });
       }
-      return json(200, transactionBody(state.txStatus));
+      return json(200, transactionBody(state.txStatus, state.amountOut));
     }
     if (parsed.pathname.endsWith("/simulate-bank-transfer")) {
       state.simulateCalls += 1;
@@ -517,6 +538,128 @@ test("POST /bookings/:id/deposit/local returns 401 ANCHOR_AUTH_REQUIRED without 
     assert.equal(response.status, 401);
     const body = (await response.json()) as { code: string };
     assert.equal(body.code, "ANCHOR_AUTH_REQUIRED");
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("opening a deposit reserves a firm quote and sends its id to the anchor", async () => {
+  resetCaches();
+  const result = openTestDatabase();
+  try {
+    const client = Keypair.random().publicKey();
+    const hold = await seedHeldBooking(result, client);
+    await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 3_600_000, updatedAt: Date.now() });
+    const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_user_transfer_start" };
+    const app = createApp(result.db, {
+      localDepositDeps: { fetchImpl: makeRouter(Keypair.random(), state), hasTrustline: async () => true },
+    });
+    const response = await app.request(`/bookings/${hold.bookingId}/deposit/local`, {
+      method: "POST",
+      headers: await authHeader(client),
+    });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { sellAmount?: string; quoteExpiresAt?: number; indicative?: boolean };
+    assert.equal(body.sellAmount, "97.51");
+    assert.equal(body.indicative, undefined);
+    assert.equal(typeof body.quoteExpiresAt, "number");
+    assert.equal(state.lastQuoteId, "quote-1");
+    const booking = await getBookingById(result.db, hold.bookingId);
+    assert.equal(booking?.anchorQuoteId, "quote-1");
+    assert.equal(booking?.anchorQuoteSellAmount, "97.51");
+    assert.equal(booking?.anchorQuoteBuyAmount, "0.2000000");
+    assert.equal(booking?.anchorQuoteFee, "0.10");
+    assert.equal(booking?.anchorQuoteFeeAsset, "iso4217:TRY");
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("an anchor without firm quotes falls back and flags the response", async () => {
+  resetCaches();
+  const result = openTestDatabase();
+  try {
+    const client = Keypair.random().publicKey();
+    const hold = await seedHeldBooking(result, client);
+    await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 3_600_000, updatedAt: Date.now() });
+    const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_user_transfer_start", firmQuotes: false };
+    const app = createApp(result.db, {
+      localDepositDeps: { fetchImpl: makeRouter(Keypair.random(), state), hasTrustline: async () => true },
+    });
+    const response = await app.request(`/bookings/${hold.bookingId}/deposit/local`, {
+      method: "POST",
+      headers: await authHeader(client),
+    });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { indicative?: boolean; sellAmount?: string };
+    assert.equal(body.indicative, true);
+    assert.equal(body.sellAmount, "97.51");
+    assert.equal(state.lastQuoteId, undefined);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("a quote shorter than the hold caps the hold and asks for a new figure after expiry", async () => {
+  resetCaches();
+  const result = openTestDatabase();
+  try {
+    const client = Keypair.random().publicKey();
+    const hold = await seedHeldBooking(result, client);
+    await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 3_600_000, updatedAt: Date.now() });
+    let nowMs = Date.now();
+    const state: RouterState = {
+      depositCalls: 0,
+      simulateCalls: 0,
+      txStatus: "pending_user_transfer_start",
+      quoteExpiresAt: new Date(nowMs + 30_000).toISOString(),
+    };
+    const app = createApp(result.db, {
+      localDepositDeps: { fetchImpl: makeRouter(Keypair.random(), state), hasTrustline: async () => true, now: () => nowMs },
+    });
+    const opened = await app.request(`/bookings/${hold.bookingId}/deposit/local`, {
+      method: "POST",
+      headers: await authHeader(client),
+    });
+    assert.equal(opened.status, 200);
+    const openedBody = (await opened.json()) as { holdExpiresAt: number; quoteExpiresAt: number };
+    assert.ok(openedBody.quoteExpiresAt < openedBody.holdExpiresAt);
+
+    nowMs += 40_000;
+    const polled = await app.request(`/bookings/${hold.bookingId}/deposit/local`, { headers: await authHeader(client) });
+    assert.equal(polled.status, 200);
+    const polledBody = (await polled.json()) as { needsNewQuote?: boolean; holdExpiresAt: number };
+    assert.equal(polledBody.needsNewQuote, true);
+    assert.equal(polledBody.holdExpiresAt, openedBody.holdExpiresAt);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("a deposit completed after quote expiry is a shortfall when credited USDC is short", async () => {
+  resetCaches();
+  const result = openTestDatabase();
+  try {
+    const client = Keypair.random().publicKey();
+    const hold = await seedHeldBooking(result, client);
+    await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 3_600_000, updatedAt: Date.now() });
+    let nowMs = Date.now();
+    const state: RouterState = {
+      depositCalls: 0,
+      simulateCalls: 0,
+      txStatus: "pending_user_transfer_start",
+      quoteExpiresAt: new Date(nowMs + 30_000).toISOString(),
+      amountOut: "0.1000000",
+    };
+    const app = createApp(result.db, {
+      localDepositDeps: { fetchImpl: makeRouter(Keypair.random(), state), hasTrustline: async () => true, now: () => nowMs },
+    });
+    await app.request(`/bookings/${hold.bookingId}/deposit/local`, { method: "POST", headers: await authHeader(client) });
+    nowMs += 40_000;
+    state.txStatus = "completed";
+    const polled = await app.request(`/bookings/${hold.bookingId}/deposit/local`, { headers: await authHeader(client) });
+    const body = (await polled.json()) as { shortfall?: boolean; status: string };
+    assert.equal(body.shortfall, true);
   } finally {
     closeDatabase(result);
   }

@@ -313,6 +313,16 @@ export const bookings = sqliteTable("bookings", {
    * on re-lock; persists even if deposit later fails.
    */
   anchorQuoteId: text("anchor_quote_id"),
+  /** Firm quote sell amount (fiat the client transfers), buy amount (USDC),
+   * fee, fee asset, and expiry in epoch seconds. `anchorQuoteIndicative` is
+   * 1 when the anchor offered no firm quote and the deposit used the
+   * indicative price instead. */
+  anchorQuoteSellAmount: text("anchor_quote_sell_amount"),
+  anchorQuoteBuyAmount: text("anchor_quote_buy_amount"),
+  anchorQuoteFee: text("anchor_quote_fee"),
+  anchorQuoteFeeAsset: text("anchor_quote_fee_asset"),
+  anchorQuoteExpiresAt: integer("anchor_quote_expires_at"),
+  anchorQuoteIndicative: integer("anchor_quote_indicative").notNull().default(0),
   /**
    * Issue #6: the in-flight first-deploy claim's own token. `lockDeposit`
    * takes this claim with one conditioned `UPDATE` *before* it calls the

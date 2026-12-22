@@ -13,8 +13,8 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { fetchIndicativePrice, resetSep38CacheForTests, type Sep38FetchLike } from "../src/anchor/sep38.js";
-import { AnchorQuoteUnavailableError, AnchorQuoteUnsupportedError } from "../src/anchor/errors.js";
+import { fetchIndicativePrice, requestFirmQuote, resetSep38CacheForTests, type Sep38FetchLike } from "../src/anchor/sep38.js";
+import { AmountOutOfRangeError, AnchorQuoteUnavailableError, AnchorQuoteUnsupportedError, FirmQuoteUnsupportedError } from "../src/anchor/errors.js";
 import { resetUsdcAssetCacheForTests } from "../src/anchor/usdc.js";
 
 const USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
@@ -198,5 +198,111 @@ test("the anchor's own 'unsupported pair' error from the price endpoint maps to 
   await assert.rejects(
     () => fetchIndicativePrice({ amount: "4500000000" }, { fetchImpl }),
     (error: unknown) => error instanceof AnchorQuoteUnsupportedError,
+  );
+});
+
+function firmRouter(quoteHandler: (init?: { method?: string; body?: string; headers?: Record<string, string> }) => { status: number; body: unknown }): Sep38FetchLike {
+  return async (url, init) => {
+    if (url.endsWith("/.well-known/stellar.toml")) {
+      return { ok: true, status: 200, text: async () => REALISTIC_TOML, json: async () => ({}) };
+    }
+    if (url.endsWith("/sep38/info")) {
+      return { ok: true, status: 200, json: async () => SEP38_INFO_BODY, text: async () => JSON.stringify(SEP38_INFO_BODY) };
+    }
+    if (url.endsWith("/sep38/quote")) {
+      const { status, body } = quoteHandler(init);
+      return { ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) };
+    }
+    throw new Error(`unexpected URL in test: ${url}`);
+  };
+}
+
+test("requestFirmQuote parses id, price, amounts, fee and expiry", async () => {
+  resetCaches();
+  const fetchImpl = firmRouter((init) => {
+    assert.equal(init?.method, "POST");
+    assert.equal(init?.headers?.authorization, "Bearer tok");
+    const body = JSON.parse(init?.body ?? "{}") as { buy_amount: string; sell_asset: string; buy_asset: string };
+    assert.equal(body.buy_amount, "2.0000000");
+    assert.equal(body.sell_asset, "iso4217:TRY");
+    assert.equal(body.buy_asset, SELL_ASSET);
+    return {
+      status: 200,
+      body: {
+        id: "q-1",
+        price: "48.75",
+        sell_amount: "97.51",
+        buy_amount: "2.0000000",
+        expires_at: "2026-01-05T00:01:00Z",
+        fee: { total: "0.10", asset: "iso4217:TRY" },
+      },
+    };
+  });
+  const quote = await requestFirmQuote({ amount: "20000000" }, { token: "tok", fetchImpl });
+  assert.equal(quote.id, "q-1");
+  assert.equal(quote.price, "48.75");
+  assert.equal(quote.sellAmount, "97.51");
+  assert.equal(quote.buyAmount, "2.0000000");
+  assert.equal(quote.fee, "0.10");
+  assert.equal(quote.feeAsset, "iso4217:TRY");
+  assert.equal(quote.expiresAt, Math.floor(Date.parse("2026-01-05T00:01:00Z") / 1000));
+});
+
+test("requestFirmQuote keeps a fee charged in the buy asset", async () => {
+  resetCaches();
+  const fetchImpl = firmRouter(() => ({
+    status: 200,
+    body: {
+      id: "q-buy-fee",
+      sell_amount: "97.51",
+      buy_amount: "1.9900000",
+      expires_at: "2026-01-05T00:01:00Z",
+      fee: { total: "0.0100000", asset: SELL_ASSET },
+    },
+  }));
+  const quote = await requestFirmQuote({ amount: "20000000" }, { token: "tok", fetchImpl });
+  assert.equal(quote.fee, "0.0100000");
+  assert.equal(quote.feeAsset, SELL_ASSET);
+});
+
+test("requestFirmQuote accepts a response that omits optional price and fee", async () => {
+  resetCaches();
+  const fetchImpl = firmRouter(() => ({
+    status: 200,
+    body: { id: "q-2", sell_amount: "97.51", buy_amount: "2.0000000", expires_at: "2026-01-05T00:01:00Z" },
+  }));
+  const quote = await requestFirmQuote({ amount: "20000000" }, { token: "tok", fetchImpl });
+  assert.equal(quote.id, "q-2");
+  assert.equal(quote.fee, undefined);
+  assert.equal(quote.price, undefined);
+});
+
+test("requestFirmQuote maps a missing quote endpoint to FirmQuoteUnsupportedError", async () => {
+  resetCaches();
+  const fetchImpl = firmRouter(() => ({ status: 404, body: { error: "not found" } }));
+  await assert.rejects(
+    () => requestFirmQuote({ amount: "20000000" }, { token: "tok", fetchImpl }),
+    (error: unknown) => error instanceof FirmQuoteUnsupportedError,
+  );
+});
+
+test("requestFirmQuote maps an amount outside the anchor limits", async () => {
+  resetCaches();
+  const fetchImpl = firmRouter(() => ({ status: 400, body: { error: "amount outside limits" } }));
+  await assert.rejects(
+    () => requestFirmQuote({ amount: "20000000" }, { token: "tok", fetchImpl }),
+    (error: unknown) => error instanceof AmountOutOfRangeError,
+  );
+});
+
+test("requestFirmQuote rejects a response missing the quote id", async () => {
+  resetCaches();
+  const fetchImpl = firmRouter(() => ({
+    status: 200,
+    body: { sell_amount: "97.51", buy_amount: "2.0000000", expires_at: "2026-01-05T00:01:00Z" },
+  }));
+  await assert.rejects(
+    () => requestFirmQuote({ amount: "20000000" }, { token: "tok", fetchImpl }),
+    (error: unknown) => error instanceof AnchorQuoteUnavailableError,
   );
 });

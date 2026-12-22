@@ -41,7 +41,7 @@ import { formatFiatAmount, formatMoney } from "../../lib/money";
 import { providerPhotoSrc } from "../../lib/providerPhotos";
 import { formatSlotDay, formatSlotTime, formatSlotWithZone } from "../../lib/time";
 import { signingAddressMismatch } from "../../lib/walletConfirmation";
-import { displayedQuoteIsStale, freshQuote, rememberQuote, type DisplayedQuote } from "../../lib/quoteFreshness";
+import { displayedQuoteIsStale, formatQuoteExpiry, freshQuote, rememberQuote, type DisplayedQuote } from "../../lib/quoteFreshness";
 import { signInErrorMessage } from "../../components/SignInPanel";
 import {
   SignInCancelledError,
@@ -1013,6 +1013,33 @@ export function BookingPage() {
     }
   }
 
+  async function acceptNewQuote(): Promise<void> {
+    if (!hold || !session || !localDeposit?.replacementSellAmount) return;
+    setLocalBusy(true);
+    setLocalNotice(undefined);
+    try {
+      const quote: QuoteResponse = {
+        amount: depositAmount,
+        asset: "USDC",
+        fiat: {
+          amount: localDeposit.replacementSellAmount,
+          currency: depositQuote?.quote.fiat.currency ?? "TRY",
+          decimals: depositQuote?.quote.fiat.decimals ?? 2,
+        },
+        quotedAt: Math.floor(Date.now() / 1000),
+        maxAgeSeconds: 60,
+        expiresAt: Math.floor(Date.now() / 1000) + 60,
+        spreadApplied: true,
+      };
+      const result = await openLocalDeposit(hold.bookingId, session, quote);
+      await applyLocalDepositResponse(session, hold.bookingId, result);
+    } catch (error) {
+      setLocalNotice(localDepositErrorMessage(error));
+    } finally {
+      setLocalBusy(false);
+    }
+  }
+
   /** Story #19: retry a failed local-currency transfer against the *same*
    * hold/booking, never opening a new one or asking for bank details twice. */
   async function retryFailedDeposit(): Promise<void> {
@@ -1198,6 +1225,7 @@ export function BookingPage() {
                 <strong>
                   {formatFiatAmount(depositQuote.quote.fiat.amount)} {depositQuote.quote.fiat.currency}
                   {displayedQuoteIsStale(depositQuote) ? " · price is old" : " · indicative"}
+                  {` · ${formatQuoteExpiry(depositQuote.quote.expiresAt)}`}
                 </strong>
               </div>
             )}
@@ -1371,6 +1399,7 @@ export function BookingPage() {
                     busy={localBusy}
                     onSimulate={() => void handleSimulate()}
                     onRetry={() => void retryFailedDeposit()}
+                    onAcceptQuote={() => void acceptNewQuote()}
                   />
                 )}
                 {localReceived && (

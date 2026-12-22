@@ -126,8 +126,11 @@ test("GET /quote?refresh=1 bypasses the cache so the client can confirm a new pr
     const cached = (await (await liveApp.request("/quote?amount=10000000")).json()) as { fiat: { amount: string } };
     assert.equal(cached.fiat.amount, first.fiat.amount);
     price = "999.00";
-    const refreshed = (await (await liveApp.request("/quote?amount=10000000&refresh=1")).json()) as { fiat: { amount: string } };
+    const refreshed = (await (await liveApp.request("/quote?amount=10000000&refresh=1")).json()) as { fiat: { amount: string }; indicative?: boolean };
     assert.equal(refreshed.fiat.amount, "999.00", "refresh returns the anchor's current price");
+    assert.equal(refreshed.indicative, true);
+    const rate = (await (await liveApp.request("/rate")).json()) as { indicative?: boolean };
+    assert.equal(rate.indicative, true);
   } finally {
     closeDatabase(result);
   }
@@ -158,6 +161,15 @@ function anchorRouter(anchorServer: Keypair, state: RouterState): AnchorFetchLik
     if (parsed.pathname === "/sep38/price") {
       if (state.priceFail) return json(503, { error: "down" });
       return json(200, { buy_amount: state.price });
+    }
+    if (parsed.pathname === "/sep38/quote") {
+      if (state.priceFail) return json(503, { error: "down" });
+      return json(200, {
+        id: "quote-fresh",
+        sell_amount: state.price,
+        buy_amount: "0.2000000",
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      });
     }
     if (parsed.pathname === "/sep6/info") {
       return json(200, { deposit: { USDC: { enabled: true, authentication_required: true } } });

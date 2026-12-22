@@ -40,6 +40,8 @@ export interface OpenSep6DepositParams {
   amount: string;
   /** Booking id, sent as the anchor's memo/reference when it accepts one. */
   memo: string;
+  /** Firm SEP-38 quote id, when the anchor issued one. */
+  quoteId?: string;
 }
 
 export interface OpenSep6DepositResult {
@@ -57,6 +59,8 @@ export interface Sep6Transaction {
   moreInfoUrl?: string;
   expiresAt?: string;
   amountIn?: string;
+  /** USDC credited by a completed deposit, when the anchor reports it. */
+  amountOut?: string;
   bankDetails: BankDetails;
 }
 
@@ -139,7 +143,8 @@ function parseSep6Transaction(body: unknown): Sep6Transaction {
     typeof tx.more_info_url === "string" && tx.more_info_url.trim() !== "" ? tx.more_info_url.trim() : undefined;
   const expiresAt = typeof tx.expires_at === "string" && tx.expires_at.trim() !== "" ? tx.expires_at.trim() : undefined;
   const amountIn = typeof tx.amount_in === "string" && tx.amount_in.trim() !== "" ? tx.amount_in.trim() : undefined;
-  return { id, status, message, moreInfoUrl, expiresAt, amountIn, bankDetails: parseBankDetails({ ...tx, instructions: tx.instructions }) };
+  const amountOut = typeof tx.amount_out === "string" && tx.amount_out.trim() !== "" ? tx.amount_out.trim() : undefined;
+  return { id, status, message, moreInfoUrl, expiresAt, amountIn, amountOut, bankDetails: parseBankDetails({ ...tx, instructions: tx.instructions }) };
 }
 
 /** Reads advertised min/max from `/sep6/info` for the anchor's USDC
@@ -187,6 +192,9 @@ export async function openSep6Deposit(
   if (params.memo.length > 0 && params.memo.length <= 28) {
     url.searchParams.set("memo", params.memo);
     url.searchParams.set("memo_type", "text");
+  }
+  if (params.quoteId) {
+    url.searchParams.set("quote_id", params.quoteId);
   }
 
   let response: Pick<Response, "ok" | "status" | "json" | "text">;

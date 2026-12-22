@@ -4,6 +4,7 @@ import { ApiError } from "../api/client";
 import type { LocalDepositView } from "../api/types";
 import { TryAmount } from "./TryAmount";
 import { useTryRate } from "../api/hooks";
+import { formatQuoteExpiry } from "../lib/quoteFreshness";
 
 export interface LocalCurrencyPanelProps {
   deposit: LocalDepositView;
@@ -14,6 +15,8 @@ export interface LocalCurrencyPanelProps {
   onSimulate: () => void;
   /** After a failed transfer: open a fresh one. */
   onRetry: () => void;
+  /** Accepts a replacement figure after the reserved quote expires. */
+  onAcceptQuote?: () => void;
 }
 
 function CopyRow({ label, value }: { label: string; value: string }) {
@@ -46,7 +49,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
  * pivot), so this panel never offers another rail. SEP vocabulary never
  * appears (NFR9); neither does the escrow asset.
  */
-export function LocalCurrencyPanel({ deposit, amount, busy, onSimulate, onRetry }: LocalCurrencyPanelProps) {
+export function LocalCurrencyPanel({ deposit, amount, busy, onSimulate, onRetry, onAcceptQuote }: LocalCurrencyPanelProps) {
   const { bankDetails } = deposit;
   const { currency, isFallback } = useTryRate();
   const currencyLabel = isFallback ? "local currency" : currency;
@@ -59,8 +62,14 @@ export function LocalCurrencyPanel({ deposit, amount, busy, onSimulate, onRetry 
       <dl className="local-deposit__details">
         <dt>Amount</dt>
         <dd>
-          <TryAmount amount={amount} />
+          {deposit.sellAmount ? `${deposit.sellAmount} ${currencyLabel}` : <TryAmount amount={amount} />}
         </dd>
+        {deposit.quoteExpiresAt !== undefined && (
+          <>
+            <dt>Quote</dt>
+            <dd>{formatQuoteExpiry(deposit.quoteExpiresAt)}{deposit.indicative ? " · indicative" : ""}</dd>
+          </>
+        )}
         {bankDetails.organization && (
           <>
             <dt>Bank</dt>
@@ -70,6 +79,22 @@ export function LocalCurrencyPanel({ deposit, amount, busy, onSimulate, onRetry 
         {bankDetails.iban && <CopyRow label="IBAN" value={bankDetails.iban} />}
         {bankDetails.reference && <CopyRow label="Reference" value={bankDetails.reference} />}
       </dl>
+      {deposit.needsNewQuote && (
+        <p className="local-deposit__reason" role="alert">
+          {deposit.reason ?? "The quoted figure has expired."}
+          {deposit.replacementSellAmount ? ` New amount: ${deposit.replacementSellAmount} ${currencyLabel}.` : ""}
+        </p>
+      )}
+      {deposit.needsNewQuote && onAcceptQuote && (
+        <button type="button" className="button-primary" disabled={busy} onClick={onAcceptQuote}>
+          {busy ? "Updating the figure…" : "Accept the new figure"}
+        </button>
+      )}
+      {deposit.shortfall && (
+        <p className="local-deposit__reason" role="alert">
+          {deposit.reason ?? "The USDC credited is short of the deposit."}
+        </p>
+      )}
       {deposit.status === "failed" && (
         <p className="local-deposit__reason" role="alert">
           {deposit.reason ?? "The transfer did not go through. Nothing was taken -- try again."}
