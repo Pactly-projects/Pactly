@@ -115,3 +115,29 @@ test("starts and serves /health when declared-but-empty variables are empty", as
     await exited;
   }
 });
+
+test("issue #267: refuses to start in production without a field-encryption key", async () => {
+  const env = { ...baseEnv(await freePort()), NODE_ENV: "production" };
+  const child = startBackend(env);
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  const code = await new Promise<number | null>((done) => child.on("exit", done));
+  assert.equal(code, 1);
+  assert.match(stderr, /FIELD_ENCRYPTION_KEYS/);
+});
+
+test("issue #267: refuses a field-encryption key shared with the custodial key", async () => {
+  const shared = "shared-encryption-material-0123456789abcdef";
+  const env = {
+    ...baseEnv(await freePort()),
+    FIELD_ENCRYPTION_KEY: shared,
+    PACTLY_CUSTODIAL_ENCRYPTION_KEY: shared,
+  };
+  const child = startBackend(env);
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  const code = await new Promise<number | null>((done) => child.on("exit", done));
+  assert.equal(code, 1);
+  assert.match(stderr, /FIELD_ENCRYPTION_KEYS must not reuse/);
+  assert.ok(!stderr.includes(shared), "the key material itself is never logged");
+});

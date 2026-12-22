@@ -345,6 +345,82 @@ Ordered on purpose — cash-out first, then that item:
 
 Do not auto-yield every lock. A 6-hour barber hold is not worth the risk; a 72-hour clinic deposit is the case that earns it.
 
+## Data retention, field encryption, and the waitlist
+
+### Retention and purge (issue #266)
+
+A purge job runs every six hours in the backend runner (and on demand with
+`npm run -w backend purge -- [--dry-run] [--batch-size N]`). It deletes, in
+bounded batches:
+
+- **Expired auth rows** — used challenge nonces, WebAuthn challenges and
+  cached anchor JWTs — once past expiry plus a safety margin
+  (`PACTLY_PURGE_SAFETY_MARGIN_HOURS`, default 24). A challenge nonce is
+  never removed while its challenge could still be accepted, whatever the
+  margin is set to, so replay protection is unaffected.
+- **Booking personal data**, per field, a set number of days after the
+  booking reaches a final state (released/refunded, declined, hold
+  released or lapsed):
+
+  | Field | Default | Override |
+  | --- | --- | --- |
+  | Client email | 90 days | `PACTLY_RETENTION_CLIENT_EMAIL_DAYS` |
+  | Private note | 90 days | `PACTLY_RETENTION_BOOKING_NOTE_DAYS` |
+  | Late note | 30 days | `PACTLY_RETENTION_LATE_NOTE_DAYS` |
+  | Intake answers (blanked; questions kept) | 90 days | `PACTLY_RETENTION_INTAKE_ANSWERS_DAYS` |
+  | Anchor bank-detail snapshot | 30 days | `PACTLY_RETENTION_BANK_DETAILS_DAYS` |
+
+  Bookings in dispute, or with an unresolved anomaly, are exempt until
+  they close. Bookings themselves are never deleted, and a provider CSV
+  export after clearance simply has no personal data left to show (it never
+  included email or intake answers). Each run writes a `purge_summaries`
+  row per table (rows affected and cutoff, never values); `--dry-run`
+  reports the same numbers and writes nothing. A client can also erase
+  their own booking's personal data at any time with
+  `DELETE /bookings/:id/personal-data` (refused while in dispute), which
+  shares the same clearing implementation as the scheduled retention.
+
+### Field encryption at rest (issue #267)
+
+Anchor JWTs, bank-detail snapshots, client emails, private notes and late
+notes are stored AES-256-GCM-encrypted (`enc:v1:k<version>:...`, random IV
+per value, column name bound as authenticated data) under a key separate
+from the custodial account-key encryption. Configure it with
+`FIELD_ENCRYPTION_KEYS="1:<material>,2:<material>"` (or the single-key
+`FIELD_ENCRYPTION_KEY`; material is 64 hex characters, base64 for 32
+bytes, or a passphrase of at least 32 characters). Outside local
+development (Vercel or `NODE_ENV=production`) the backend refuses to start
+without it; local dev and tests derive a dev-only key instead. Client
+emails also carry a keyed-hash column so equality lookup never compares
+plain text.
+
+Existing plain values keep reading during migration. Convert them, check
+for plain values left, and rotate keys with:
+
+```bash
+npm run -w backend field-crypto -- check     # plain values left, per column
+npm run -w backend field-crypto -- migrate   # encrypt plain values, resumable batches
+npm run -w backend field-crypto -- rotate    # re-encrypt under the current key version
+```
+
+For rotation, add the new key as the highest version, run `rotate`, then
+remove the old key. `FIELD_ENCRYPTION_CURRENT_VERSION` can name the write
+version explicitly instead of using the highest.
+
+### Hold expiry and waitlist offers (issue #265)
+
+The hold-expiry tick now records each lapsed hold's release
+(`hold_release_reason = 'expiry'`, exactly once), except a hold with a
+submitted but unconfirmed deploy/fund transaction, which stays spoken for
+until its outcome is known. When a slot is freed by expiry, cancellation,
+decline, a refund, or a reopened date, waiting clients for that shop and
+date are matched in join order: the first eligible client gets an in-app
+event (`GET /me/events`) and a 15-minute first claim before the slot
+returns to general sale; an unclaimed offer passes to the next waiter.
+Clients join/list/leave via `POST|GET|DELETE /providers/:id/waitlist`
+(booking rate limit), see their entries at `GET /me/waitlist`, and shops
+see the waitlist per date at `GET /me/provider/waitlist?date=YYYY-MM-DD`.
+
 ## Other commands
 
 ```bash

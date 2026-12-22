@@ -7,6 +7,7 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 
 import type { Db, DbOrTx } from "./client.js";
+import { FIELD_CONTEXTS, clientEmailHash, fieldCrypto, isEncryptedFieldValue } from "./fieldCrypto.js";
 import {
   availabilitySlots,
   bookings,
@@ -46,6 +47,36 @@ export interface NewBooking {
 
 export type BookingRow = typeof bookings.$inferSelect;
 
+/** Issue #51/#265: the per-wallet open-hold cap, shared by `holdSlot` and
+ * waitlist matching (a client at the cap is skipped for an offer). */
+export const MAX_PENDING_HOLDS_PER_WALLET = 3;
+
+/**
+ * Issue #267: every booking row that leaves this module carries plain
+ * `clientEmail` / `note` / `lateNote` / `anchorDepositBankDetails`; the
+ * stored columns are field-encrypted (plain pre-migration values read
+ * back unchanged). Writers below encrypt, so no caller ever handles
+ * ciphertext -- and no caller may write these columns directly.
+ */
+export function decryptBookingRow(row: BookingRow): BookingRow {
+  const crypto = fieldCrypto();
+  return {
+    ...row,
+    clientEmail: crypto.decryptNullable(row.clientEmail, FIELD_CONTEXTS.clientEmail),
+    note: crypto.decryptNullable(row.note, FIELD_CONTEXTS.bookingNote),
+    lateNote: crypto.decryptNullable(row.lateNote, FIELD_CONTEXTS.lateNote),
+    anchorDepositBankDetails: crypto.decryptNullable(row.anchorDepositBankDetails, FIELD_CONTEXTS.bankDetails),
+  };
+}
+
+function storedClientEmail(email: string | null | undefined): { clientEmail: string | null; clientEmailHash: string | null } {
+  const trimmed = email?.trim() || null;
+  return {
+    clientEmail: trimmed === null ? null : fieldCrypto().encrypt(trimmed, FIELD_CONTEXTS.clientEmail),
+    clientEmailHash: clientEmailHash(trimmed),
+  };
+}
+
 /** Writes a booking's initial row -- before any chain call, per AD-13: the
  * backend's hold generates the id and this row exists so the event worker
  * has something to mirror state onto once the chain confirms it. Never
@@ -62,7 +93,7 @@ export async function insertBooking(db: Db, values: NewBooking): Promise<void> {
     id: values.id,
     providerProfileId: values.providerProfileId,
     clientWalletAddress: values.clientWalletAddress,
-    clientEmail: values.clientEmail ?? null,
+    ...storedClientEmail(values.clientEmail),
     tokenAddress: values.tokenAddress,
     depositAmount: values.depositAmount,
     balanceAmount: values.balanceAmount ?? "0",
@@ -95,14 +126,15 @@ export async function insertBookingHoldIfSlotFree(
   values: NewBooking & { slotId: string; holdExpiresAt: number },
   now: number,
 ): Promise<boolean> {
+  const email = storedClientEmail(values.clientEmail);
   const result = db.run(sql`
     INSERT INTO bookings (
-      id, provider_profile_id, client_wallet_address, client_email, token_address,
+      id, provider_profile_id, client_wallet_address, client_email, client_email_hash, token_address,
       deposit_amount, balance_amount, cancel_deadline, slot_id, hold_expires_at,
       balance_state, intake_answers, created_at
     )
     SELECT
-      ${values.id}, ${values.providerProfileId}, ${values.clientWalletAddress}, ${values.clientEmail ?? null}, ${values.tokenAddress},
+      ${values.id}, ${values.providerProfileId}, ${values.clientWalletAddress}, ${email.clientEmail}, ${email.clientEmailHash}, ${values.tokenAddress},
       ${values.depositAmount}, ${values.balanceAmount ?? "0"}, ${values.cancelDeadline}, ${values.slotId}, ${values.holdExpiresAt},
       ${values.balanceState ?? "unpaid"}, ${values.intakeAnswers ?? "[]"}, ${values.createdAt}
     WHERE NOT EXISTS (
@@ -112,6 +144,16 @@ export async function insertBookingHoldIfSlotFree(
           (existing.escrow_state IS NOT NULL AND existing.escrow_state != 'refunded')
           OR (existing.escrow_state IS NULL AND existing.hold_expires_at >= ${now})
         )
+    )
+    AND NOT EXISTS (
+      -- Issue #265: a slot under a live waitlist offer is reserved for the
+      -- matched client's first claim; anyone else's hold insert is refused
+      -- by this same atomic statement, never by a racy pre-check alone.
+      SELECT 1 FROM waitlist_entries offered
+      WHERE offered.offered_slot_id = ${values.slotId}
+        AND offered.status = 'offered'
+        AND offered.offer_expires_at > ${now}
+        AND offered.client_wallet_address != ${values.clientWalletAddress}
     )
   `);
   return result.changes > 0;
@@ -142,7 +184,7 @@ export async function getActiveBookingForWalletAndSlot(
       ),
     )
     .limit(1);
-  return rows[0];
+  return rows[0] ? decryptBookingRow(rows[0]) : undefined;
 }
 
 /** Finds the original, never-deployed hold for one wallet and slot. A hold
@@ -169,7 +211,7 @@ export async function getExpiredHoldForWalletAndSlot(
       ),
     )
     .limit(1);
-  return rows[0];
+  return rows[0] ? decryptBookingRow(rows[0]) : undefined;
 }
 
 /**
@@ -366,7 +408,17 @@ export async function rescheduleBookingSlot(
 
 export async function getBookingById(db: Db, id: string): Promise<BookingRow | undefined> {
   const rows = await db.select().from(bookings).where(eq(bookings.id, id)).limit(1);
-  return rows[0];
+  return rows[0] ? decryptBookingRow(rows[0]) : undefined;
+}
+
+/** Issue #267: equality lookup by client email through the keyed hash
+ * column -- the plain email is never compared in SQL. Case-insensitive,
+ * matching how the hash is normalized on write. */
+export async function listBookingsByClientEmail(db: Db, email: string): Promise<BookingRow[]> {
+  const hash = clientEmailHash(email);
+  if (hash === null) return [];
+  const rows = await db.select().from(bookings).where(eq(bookings.clientEmailHash, hash));
+  return rows.map(decryptBookingRow);
 }
 
 /** Story 3.6: every booking named in `ids`, in one query -- the admin
@@ -375,7 +427,8 @@ export async function getBookingById(db: Db, id: string): Promise<BookingRow | u
  * array. */
 export async function getBookingsByIds(db: Db, ids: string[]): Promise<BookingRow[]> {
   if (ids.length === 0) return [];
-  return db.select().from(bookings).where(inArray(bookings.id, ids));
+  const rows = await db.select().from(bookings).where(inArray(bookings.id, ids));
+  return rows.map(decryptBookingRow);
 }
 
 /** The event worker's own write path, as a synchronous call -- callable
@@ -386,8 +439,22 @@ export async function getBookingsByIds(db: Db, ids: string[]): Promise<BookingRo
  * before the awaited write actually runs). Touches `escrowState` alone --
  * never `balanceState`, which is a different owner's column (AD-3).
  * Throws if `id` matches no row, rather than silently writing nothing. */
-export function updateEscrowStateSync(db: DbOrTx, id: string, escrowState: EscrowState): void {
-  const result = db.update(bookings).set({ escrowState }).where(eq(bookings.id, id)).run();
+export function updateEscrowStateSync(
+  db: DbOrTx,
+  id: string,
+  escrowState: EscrowState,
+  now: number = Math.floor(Date.now() / 1000),
+): void {
+  // Issue #266: stamp when the booking became final; retention counts from
+  // here. Only the first terminal write counts (later writes keep it).
+  const result =
+    escrowState === "released" || escrowState === "refunded"
+      ? db
+          .update(bookings)
+          .set({ escrowState, finalStateAt: sql`COALESCE(${bookings.finalStateAt}, ${now})` })
+          .where(eq(bookings.id, id))
+          .run()
+      : db.update(bookings).set({ escrowState }).where(eq(bookings.id, id)).run();
   if (result.changes === 0) {
     throw new TypeError(`No booking exists with id "${id}"`);
   }
@@ -402,8 +469,7 @@ export async function updateEscrowState(db: Db, id: string, escrowState: EscrowS
 /** Stores an optional client contact email for post-release mailto drafts.
  * Empty / whitespace clears the field back to null. */
 export async function updateClientEmail(db: Db, id: string, clientEmail: string | null): Promise<void> {
-  const trimmed = clientEmail?.trim() || null;
-  await db.update(bookings).set({ clientEmail: trimmed }).where(eq(bookings.id, id));
+  await db.update(bookings).set(storedClientEmail(clientEmail)).where(eq(bookings.id, id));
 }
 
 /** Same as {@link updateEscrowStateSync}, except the write itself is
@@ -418,10 +484,19 @@ export async function updateClientEmail(db: Db, id: string, clientEmail: string 
  * actually written -- `false` when the booking was already terminal (by
  * this point, not necessarily by the caller's own possibly-stale check) or
  * does not exist. */
-export function updateEscrowStateIfNotTerminalSync(db: DbOrTx, id: string, escrowState: EscrowState): boolean {
+export function updateEscrowStateIfNotTerminalSync(
+  db: DbOrTx,
+  id: string,
+  escrowState: EscrowState,
+  now: number = Math.floor(Date.now() / 1000),
+): boolean {
   const result = db
     .update(bookings)
-    .set({ escrowState })
+    .set(
+      escrowState === "released" || escrowState === "refunded"
+        ? { escrowState, finalStateAt: sql`COALESCE(${bookings.finalStateAt}, ${now})` }
+        : { escrowState },
+    )
     .where(
       and(
         eq(bookings.id, id),
@@ -452,7 +527,7 @@ export async function setBookingNote(db: Db, id: string, note: string): Promise<
   }
   const result = await db
     .update(bookings)
-    .set({ note })
+    .set({ note: fieldCrypto().encrypt(note, FIELD_CONTEXTS.bookingNote) })
     .where(eq(bookings.id, id));
   if (result.changes === 0) {
     throw new TypeError(`No booking exists with id "${id}"`);
@@ -471,11 +546,9 @@ export async function clearBookingNote(db: Db, id: string): Promise<boolean> {
   if (booking.escrowState === "released" || booking.escrowState === "refunded") {
     return false;
   }
-  const result = await db
-    .update(bookings)
-    .set({ note: null })
-    .where(eq(bookings.id, id));
-  return result.changes > 0;
+  // Issue #266: note clearing is one field of the shared personal-data
+  // clearing implementation the purge and client erasure also use.
+  return clearBookingPersonalDataSync(db, id, ["bookingNote"]) > 0;
 }
 
 /** Issue #77: sets or clears the shop's late note on a locked booking.
@@ -495,7 +568,7 @@ export async function setLateNote(db: Db, id: string, note: string | null): Prom
   }
   const result = await db
     .update(bookings)
-    .set({ lateNote: note ?? null })
+    .set({ lateNote: fieldCrypto().encryptNullable(note, FIELD_CONTEXTS.lateNote) })
     .where(eq(bookings.id, id));
   if (result.changes === 0) {
     throw new TypeError(`No booking exists with id "${id}"`);
@@ -701,6 +774,19 @@ export async function recordDeploySubmission(
  * built fund transaction is ever the one worth signing. */
 export async function setEscrowFundTxHash(db: Db, id: string, txHash: string): Promise<void> {
   await db.update(bookings).set({ escrowFundTxHash: txHash }).where(eq(bookings.id, id));
+}
+
+/** Issue #265: records that a signed fund transaction was relayed, the
+ * fund-side mirror of {@link recordDeploySubmission}. Write-once and only
+ * while `escrow_state` is still `null`: while this is set, hold expiry
+ * must not release the hold, because the fund outcome is not yet known.
+ * Returns whether this call recorded it. */
+export async function recordFundSubmission(db: Db, id: string, submittedAt: number): Promise<boolean> {
+  const result = await db
+    .update(bookings)
+    .set({ fundSubmittedAt: submittedAt })
+    .where(and(eq(bookings.id, id), isNull(bookings.fundSubmittedAt), isNull(bookings.escrowState)));
+  return result.changes > 0;
 }
 
 /** Story 3.6: every action past deploy/fund shares this one write path --
@@ -963,7 +1049,7 @@ export async function getReconcilableBookings(db: Db): Promise<ReconcilableBooki
         or(isNull(bookings.escrowState), notInArray(bookings.escrowState, [...TERMINAL_ESCROW_STATES])),
       ),
     );
-  return rows.map((row) => ({ booking: row.booking, providerAddress: row.providerAddress }));
+  return rows.map((row) => ({ booking: decryptBookingRow(row.booking), providerAddress: row.providerAddress }));
 }
 
 /** Returns a single booking with a persisted contract for an explicit
@@ -977,7 +1063,7 @@ export async function getBookingForReconciliation(db: Db, bookingId: string): Pr
     .where(and(eq(bookings.id, bookingId), isNotNull(bookings.escrowContractId)))
     .limit(1);
   const row = rows[0];
-  return row ? { booking: row.booking, providerAddress: row.providerAddress } : undefined;
+  return row ? { booking: decryptBookingRow(row.booking), providerAddress: row.providerAddress } : undefined;
 }
 
 /** Claims a caller-triggered reconcile. The conditional update is atomic,
@@ -1031,7 +1117,7 @@ export async function listBookingRowsForClient(db: Db, clientWalletAddress: stri
     .from(bookings)
     .leftJoin(availabilitySlots, eq(bookings.slotId, availabilitySlots.id))
     .where(eq(bookings.clientWalletAddress, clientWalletAddress));
-  return rows.map((row) => ({ booking: row.booking, slotStartsAt: row.slotStartsAt ?? null }));
+  return rows.map((row) => ({ booking: decryptBookingRow(row.booking), slotStartsAt: row.slotStartsAt ?? null }));
 }
 
 /** `GET /me/provider/bookings`'s own read: every booking against one
@@ -1045,7 +1131,7 @@ export async function listBookingRowsForProvider(db: Db, providerProfileId: stri
     .from(bookings)
     .leftJoin(availabilitySlots, eq(bookings.slotId, availabilitySlots.id))
     .where(eq(bookings.providerProfileId, providerProfileId));
-  return rows.map((row) => ({ booking: row.booking, slotStartsAt: row.slotStartsAt ?? null }));
+  return rows.map((row) => ({ booking: decryptBookingRow(row.booking), slotStartsAt: row.slotStartsAt ?? null }));
 }
 
 /** Issue #67: one provider's bookings whose own slot starts inside
@@ -1071,7 +1157,7 @@ export async function listBookingRowsForProviderInRange(
       ),
     )
     .orderBy(asc(availabilitySlots.startsAt));
-  return rows.map((row) => ({ booking: row.booking, slotStartsAt: row.slotStartsAt ?? null }));
+  return rows.map((row) => ({ booking: decryptBookingRow(row.booking), slotStartsAt: row.slotStartsAt ?? null }));
 }
 
 export interface AnchorDepositSnapshot {
@@ -1092,13 +1178,23 @@ export interface AnchorDepositSnapshot {
  * transfer that actually funded the booking). Refreshing the same id is
  * always allowed. Returns `false` when the write was refused. */
 export async function setAnchorDeposit(db: Db, bookingId: string, snapshot: AnchorDepositSnapshot): Promise<boolean> {
+  // Issue #267: the bank-detail snapshot is stored field-encrypted. A
+  // caller re-persisting a snapshot it read back gets plain JSON from the
+  // accessors; decrypt-then-encrypt also normalizes an already-encrypted
+  // value to the current key version instead of double-encrypting it.
+  const bankDetailsPlain =
+    snapshot.bankDetailsJson == null
+      ? null
+      : isEncryptedFieldValue(snapshot.bankDetailsJson)
+        ? fieldCrypto().decrypt(snapshot.bankDetailsJson, FIELD_CONTEXTS.bankDetails)
+        : snapshot.bankDetailsJson;
   const result = await db
     .update(bookings)
     .set({
       anchorDepositId: snapshot.id,
       anchorDepositStatus: snapshot.status,
       anchorDepositMoreInfoUrl: snapshot.moreInfoUrl ?? null,
-      anchorDepositBankDetails: snapshot.bankDetailsJson ?? null,
+      anchorDepositBankDetails: fieldCrypto().encryptNullable(bankDetailsPlain, FIELD_CONTEXTS.bankDetails),
       anchorDepositExpiresAt: snapshot.expiresAt ?? null,
       anchorDepositAmountIn: snapshot.amountIn ?? null,
       anchorDepositUpdatedAt: snapshot.updatedAt,
@@ -1301,4 +1397,188 @@ export async function correctInPersonBalanceOnce(db: Db, bookingId: string, amou
       ),
     );
   return result.changes > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Issue #266: shared personal-data clearing (client erasure + retention).
+// ---------------------------------------------------------------------------
+
+/** The booking personal-data fields retention/erasure can clear. */
+export type BookingPersonalDataField = "clientEmail" | "bookingNote" | "lateNote" | "intakeAnswers" | "bankDetails";
+
+export const BOOKING_PERSONAL_DATA_FIELDS: readonly BookingPersonalDataField[] = [
+  "clientEmail",
+  "bookingNote",
+  "lateNote",
+  "intakeAnswers",
+  "bankDetails",
+];
+
+/** Intake answers with every answer blanked but the questions kept, so a
+ * later read still shows what was asked. Unparseable JSON clears to `[]`. */
+export function blankIntakeAnswers(intakeAnswers: string): string {
+  try {
+    const parsed: unknown = JSON.parse(intakeAnswers);
+    if (!Array.isArray(parsed)) return "[]";
+    return JSON.stringify(
+      parsed.map((entry) =>
+        entry !== null && typeof entry === "object" ? { ...(entry as Record<string, unknown>), answer: "" } : entry,
+      ),
+    );
+  } catch {
+    return "[]";
+  }
+}
+
+/** `true` when the intake JSON still carries a non-empty answer. */
+export function intakeAnswersHaveAnswers(intakeAnswers: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(intakeAnswers);
+    return (
+      Array.isArray(parsed) &&
+      parsed.some(
+        (entry) =>
+          entry !== null &&
+          typeof entry === "object" &&
+          typeof (entry as Record<string, unknown>).answer === "string" &&
+          ((entry as Record<string, unknown>).answer as string).trim() !== "",
+      )
+    );
+  } catch {
+    return intakeAnswers !== "[]" && intakeAnswers !== "";
+  }
+}
+
+/**
+ * The one implementation behind client-requested erasure and the scheduled
+ * retention purge (issue #266): clears exactly `fields` on one booking.
+ * Encrypted fields clear to `null` (issue #267 interaction), the email
+ * hash clears with the email, and intake answers are blanked in place.
+ * Synchronous so it can run inside a caller's transaction (the purge's
+ * batches). Returns how many of the named fields actually held a value.
+ */
+export function clearBookingPersonalDataSync(
+  db: DbOrTx,
+  bookingId: string,
+  fields: readonly BookingPersonalDataField[],
+): number {
+  const rows = db.select().from(bookings).where(eq(bookings.id, bookingId)).limit(1).all();
+  const row = rows[0];
+  if (!row) return 0;
+  const patch: Partial<BookingRow> = {};
+  let cleared = 0;
+  for (const field of fields) {
+    switch (field) {
+      case "clientEmail":
+        if (row.clientEmail !== null || row.clientEmailHash !== null) cleared += 1;
+        patch.clientEmail = null;
+        patch.clientEmailHash = null;
+        break;
+      case "bookingNote":
+        if (row.note !== null) cleared += 1;
+        patch.note = null;
+        break;
+      case "lateNote":
+        if (row.lateNote !== null) cleared += 1;
+        patch.lateNote = null;
+        break;
+      case "bankDetails":
+        if (row.anchorDepositBankDetails !== null) cleared += 1;
+        patch.anchorDepositBankDetails = null;
+        break;
+      case "intakeAnswers":
+        if (intakeAnswersHaveAnswers(row.intakeAnswers)) cleared += 1;
+        patch.intakeAnswers = blankIntakeAnswers(row.intakeAnswers);
+        break;
+    }
+  }
+  if (Object.keys(patch).length > 0) {
+    db.update(bookings).set(patch).where(eq(bookings.id, bookingId)).run();
+  }
+  return cleared;
+}
+
+// ---------------------------------------------------------------------------
+// Issue #265: recorded hold expiry.
+// ---------------------------------------------------------------------------
+
+export interface ReleasedHold {
+  bookingId: string;
+  providerProfileId: string;
+  clientWalletAddress: string;
+  slotId: string | null;
+  slotStartsAt: number | null;
+  holdExpiresAt: number;
+}
+
+/**
+ * Marks every lapsed, unlocked hold released with reason `expiry`,
+ * exactly once, in one transaction, and returns the holds this call
+ * released -- the single event follow-ups (waitlist matching) run from.
+ * A hold is lapsed on the same boundary every timestamp-inferred check
+ * already uses (`hold_expires_at < now`, `escrow_state` still `null`), so
+ * those checks keep giving the same answers; this only records it.
+ *
+ * Never released here:
+ * - a hold with a submitted, unconfirmed deploy or fund transaction
+ *   (`deploy_submitted_at` / `fund_submitted_at` set, escrow not yet
+ *   locked): its outcome is not known, so the slot stays spoken for;
+ * - a hold whose deploy build claim is still fresh (a lock request is
+ *   mid-flight right now);
+ * - a declined or already-released hold (its release already happened).
+ */
+export function releaseLapsedHoldsSync(db: Db, now: number): ReleasedHold[] {
+  return db.transaction((tx) => {
+    const rows = tx
+      .select({ booking: bookings, slotStartsAt: availabilitySlots.startsAt })
+      .from(bookings)
+      .leftJoin(availabilitySlots, eq(bookings.slotId, availabilitySlots.id))
+      .where(
+        and(
+          isNull(bookings.escrowState),
+          isNotNull(bookings.holdExpiresAt),
+          lt(bookings.holdExpiresAt, now),
+          isNull(bookings.holdReleasedAt),
+          isNull(bookings.declinedAt),
+          isNull(bookings.deploySubmittedAt),
+          isNull(bookings.fundSubmittedAt),
+          or(
+            isNull(bookings.escrowLockClaimedAt),
+            lte(bookings.escrowLockClaimedAt, now - ESCROW_LOCK_CLAIM_STALE_AFTER_SECONDS),
+          ),
+        ),
+      )
+      .all();
+    const released: ReleasedHold[] = [];
+    for (const { booking, slotStartsAt } of rows) {
+      // Conditioned again in the UPDATE itself: exactly-once even if a
+      // concurrent tick (or a lock landing) raced this read.
+      const result = tx
+        .update(bookings)
+        .set({ holdReleasedAt: now, holdReleaseReason: "expiry" })
+        .where(
+          and(
+            eq(bookings.id, booking.id),
+            isNull(bookings.escrowState),
+            isNull(bookings.holdReleasedAt),
+            isNull(bookings.declinedAt),
+            isNull(bookings.deploySubmittedAt),
+            isNull(bookings.fundSubmittedAt),
+            lt(bookings.holdExpiresAt, now),
+          ),
+        )
+        .run();
+      if (result.changes > 0) {
+        released.push({
+          bookingId: booking.id,
+          providerProfileId: booking.providerProfileId,
+          clientWalletAddress: booking.clientWalletAddress,
+          slotId: booking.slotId,
+          slotStartsAt: slotStartsAt ?? null,
+          holdExpiresAt: booking.holdExpiresAt!,
+        });
+      }
+    }
+    return released;
+  });
 }

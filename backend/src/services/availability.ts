@@ -40,6 +40,7 @@ import {
   type BookingView,
 } from "./booking.js";
 import { NotAProviderError } from "./profile.js";
+import { matchWaitlistForFreedSlotSync } from "./waitlist.js";
 import { zonedClock } from "./timezone.js";
 
 export { NotAProviderError };
@@ -404,13 +405,35 @@ export async function closeDate(
 /** Alias named for the shop-facing wording. */
 export const closeAvailabilityDate = closeDate;
 
-/** Removes a closure. Removing a date that was never closed is a no-op. */
-export async function reopenDate(db: Db, walletAddress: string, date: unknown): Promise<string[]> {
+/** Removes a closure. Removing a date that was never closed is a no-op.
+ * Issue #265: reopening frees that date's slots, so each open slot is
+ * offered to the waitlist (in start order) before general sale. */
+export async function reopenDate(
+  db: Db,
+  walletAddress: string,
+  date: unknown,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<string[]> {
   if (!isValidClosedDate(date)) {
     throw new InvalidClosedDateError(date);
   }
   const providerProfileId = await ownProviderId(db, walletAddress);
+  const wasClosed = await isDateClosed(db, providerProfileId, date);
   await deleteClosedDate(db, providerProfileId, date);
+  if (wasClosed) {
+    const dayStart = Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000);
+    const openStarts = await listOpenSlotsInRange(db, providerProfileId, dayStart, dayStart + 24 * 60 * 60, now);
+    for (const startsAt of openStarts) {
+      const slot = await getSlotByProviderAndStart(db, providerProfileId, startsAt);
+      if (slot) {
+        matchWaitlistForFreedSlotSync(
+          db,
+          { providerProfileId, slotId: slot.id, slotStartsAt: slot.startsAt },
+          now,
+        );
+      }
+    }
+  }
   return listClosedDates(db, providerProfileId);
 }
 

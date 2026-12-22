@@ -783,3 +783,124 @@ test("expireHolds also catches two bookings sharing one slot where one is locked
     closeDatabase(result);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Issue #265: recorded hold expiry.
+// ---------------------------------------------------------------------------
+
+test("expireHolds marks a lapsed hold released with reason expiry, exactly once", async () => {
+  const result = openTestDatabase();
+  try {
+    const providerProfileId = await seedProviderProfile(result, { isApproved: true });
+    const now = 1_000_000;
+    const slotStartsAt = now + 7200;
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], now);
+    const hold = await holdSlot(
+      result.db,
+      { providerProfileId, clientWalletAddress: Keypair.random().publicKey(), slotStartsAt },
+      { now, resolveUsdcAsset: resolveUsdc },
+    );
+
+    // Not yet lapsed at the boundary (holdExpiresAt == now is still held).
+    expireHolds(result.db, now + 600, () => {});
+    let booking = await getBookingById(result.db, hold.bookingId);
+    assert.equal(booking?.holdReleasedAt, null);
+    assert.equal(booking?.holdReleaseReason, null);
+
+    expireHolds(result.db, now + 601, () => {});
+    booking = await getBookingById(result.db, hold.bookingId);
+    assert.equal(booking?.holdReleasedAt, now + 601);
+    assert.equal(booking?.holdReleaseReason, "expiry");
+
+    // Exactly once: a later tick does not move the release moment.
+    expireHolds(result.db, now + 1200, () => {});
+    booking = await getBookingById(result.db, hold.bookingId);
+    assert.equal(booking?.holdReleasedAt, now + 601);
+
+    // Timestamp-inferred answers are unchanged: the slot is holdable by
+    // someone else, and the expired hold still lists as expired.
+    const second = await holdSlot(
+      result.db,
+      { providerProfileId, clientWalletAddress: Keypair.random().publicKey(), slotStartsAt },
+      { now: now + 1200, resolveUsdcAsset: resolveUsdc },
+    );
+    assert.ok(second.bookingId);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("expireHolds does not release a hold with a submitted unconfirmed deploy or fund transaction", async () => {
+  const result = openTestDatabase();
+  try {
+    const providerProfileId = await seedProviderProfile(result, { isApproved: true });
+    const now = 1_000_000;
+    const slotStartsAt = now + 7200;
+    const slot2StartsAt = now + 10800;
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt, slot2StartsAt], now);
+
+    const deployHold = await holdSlot(
+      result.db,
+      { providerProfileId, clientWalletAddress: Keypair.random().publicKey(), slotStartsAt },
+      { now, resolveUsdcAsset: resolveUsdc },
+    );
+    const fundHold = await holdSlot(
+      result.db,
+      { providerProfileId, clientWalletAddress: Keypair.random().publicKey(), slotStartsAt: slot2StartsAt },
+      { now, resolveUsdcAsset: resolveUsdc },
+    );
+    const { recordDeploySubmission, recordFundSubmission } = await import("../src/db/bookings.js");
+    await updateEscrowContractId(result.db, deployHold.bookingId, "CDEPLOYCONTRACT000000000000000000000000000000000");
+    // recordDeploySubmission also extends the hold; set expiry back via a
+    // direct update so the in-flight exception is what is being tested.
+    const { sql } = await import("drizzle-orm");
+    result.db.run(sql`
+      UPDATE bookings SET deploy_submitted_at = ${now + 10}, hold_expires_at = ${now + 600}
+      WHERE id = ${deployHold.bookingId}
+    `);
+    await recordFundSubmission(result.db, fundHold.bookingId, now + 10);
+    void recordDeploySubmission;
+
+    expireHolds(result.db, now + 601, () => {});
+    assert.equal((await getBookingById(result.db, deployHold.bookingId))?.holdReleasedAt, null);
+    assert.equal((await getBookingById(result.db, fundHold.bookingId))?.holdReleasedAt, null);
+
+    // Once the outcome is known (escrow locked), expiry still never
+    // releases it -- it is no longer an unlocked hold at all.
+    updateEscrowStateSync(result.db, deployHold.bookingId, "locked");
+    expireHolds(result.db, now + 7200, () => {});
+    const locked = await getBookingById(result.db, deployHold.bookingId);
+    assert.equal(locked?.escrowState, "locked");
+    assert.equal(locked?.holdReleasedAt, null);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("submitSignedTransaction records a fund submission so expiry holds off", async () => {
+  const result = openTestDatabase();
+  try {
+    const providerProfileId = await seedProviderProfile(result, { isApproved: true });
+    const now = 1_000_000;
+    const slotStartsAt = now + 7200;
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], now);
+    const hold = await holdSlot(
+      result.db,
+      { providerProfileId, clientWalletAddress: Keypair.random().publicKey(), slotStartsAt },
+      { now, resolveUsdcAsset: resolveUsdc },
+    );
+    const fundTx = buildFakeTransactionXdr();
+    await setEscrowFundTxHash(result.db, hold.bookingId, fundTx.hash);
+    const adapter = {
+      ...unreachableEscrowAdapter(),
+      submit: async () => ({ txHash: fundTx.hash }),
+    };
+    await submitSignedTransaction(result.db, hold.bookingId, fundTx.xdr, "client", adapter, now + 30);
+    const booking = await getBookingById(result.db, hold.bookingId);
+    assert.equal(booking?.fundSubmittedAt, now + 30);
+    expireHolds(result.db, now + 601, () => {});
+    assert.equal((await getBookingById(result.db, hold.bookingId))?.holdReleasedAt, null);
+  } finally {
+    closeDatabase(result);
+  }
+});

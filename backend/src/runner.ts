@@ -14,11 +14,15 @@
 import { config } from "./config.js";
 import type { Db } from "./db/client.js";
 import { expireHolds } from "./services/booking.js";
+import { runPurge } from "./jobs/purge.js";
 import { realListEscrows, runReconcilerOnce } from "./escrow/trustless-work/reconciler.js";
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
 
 const RECONCILER_INTERVAL_MS = 15_000;
 const HOLD_EXPIRY_INTERVAL_MS = 30_000;
+/** Issue #266: auth-row purge + booking retention. Six-hourly is plenty
+ * for day-scale retention periods and keeps the batch deletes rare. */
+const PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 function defaultLog(message: string): void {
   console.error(message);
@@ -50,6 +54,8 @@ export interface StartRunnerOptions {
   log?: (message: string) => void;
   reconcilerIntervalMs?: number;
   holdExpiryIntervalMs?: number;
+  /** Overrides the purge tick interval (issue #266). */
+  purgeIntervalMs?: number;
   /** Overrides the reconciler's own `listEscrows` read seam -- defaults to
    * the real Trustless Work call. A test injects a fake here to exercise a
    * real reconciler tick (moving a booking to `locked`, or throwing) without
@@ -83,12 +89,14 @@ export function startRunner(db: Db, options: StartRunnerOptions = {}): RunnerHan
   const log = options.log ?? defaultLog;
   const reconcilerIntervalMs = options.reconcilerIntervalMs ?? RECONCILER_INTERVAL_MS;
   const holdExpiryIntervalMs = options.holdExpiryIntervalMs ?? HOLD_EXPIRY_INTERVAL_MS;
+  const purgeIntervalMs = options.purgeIntervalMs ?? PURGE_INTERVAL_MS;
   const trustlessWorkConfigComplete = options.reconcilerConfigComplete ?? defaultTrustlessWorkConfigComplete;
   const listEscrows = options.listEscrows ?? realListEscrows();
 
   let stopped = false;
   let reconcilerTimer: NodeJS.Timeout | undefined;
   let holdExpiryTimer: NodeJS.Timeout | undefined;
+  let purgeTimer: NodeJS.Timeout | undefined;
   let warnedConfigIncomplete = false;
 
   function scheduleReconciler(): void {
@@ -140,14 +148,40 @@ export function startRunner(db: Db, options: StartRunnerOptions = {}): RunnerHan
     holdExpiryTimer.unref?.();
   }
 
+  function schedulePurge(): void {
+    if (stopped) return;
+    purgeTimer = setTimeout(async () => {
+      await runTickIsolated(
+        "purge",
+        async () => {
+          const result = runPurge(db);
+          const affected = result.summaries.reduce((sum, entry) => sum + entry.rowsAffected, 0);
+          if (affected > 0) {
+            log(
+              `[runner] purge tick: ${result.summaries
+                .filter((entry) => entry.rowsAffected > 0)
+                .map((entry) => `${entry.table}=${entry.rowsAffected}`)
+                .join(" ")}`,
+            );
+          }
+        },
+        log,
+      );
+      schedulePurge();
+    }, purgeIntervalMs);
+    purgeTimer.unref?.();
+  }
+
   scheduleReconciler();
   scheduleHoldExpiry();
+  schedulePurge();
 
   return {
     stop: () => {
       stopped = true;
       if (reconcilerTimer) clearTimeout(reconcilerTimer);
       if (holdExpiryTimer) clearTimeout(holdExpiryTimer);
+      if (purgeTimer) clearTimeout(purgeTimer);
     },
   };
 }

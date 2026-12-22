@@ -15,6 +15,7 @@ import { insertProcessedEventIfNewSync } from "../db/processedEvents.js";
 import type { Db, DbOrTx } from "../db/client.js";
 import type { EscrowState } from "../db/schema.js";
 import type { ChainEvent, EventName, FetchEvents } from "./events.js";
+import { matchWaitlistForBookingSlotSync } from "../services/waitlist.js";
 
 /**
  * `released` and `forfeited` both end with the professional paid, so both
@@ -96,6 +97,11 @@ export async function processEvent(
     // Replay of an already-processed (booking_id, event_type) pair:
     // nothing changes, including the booking row untouched below.
     return "duplicate";
+  }
+  if (booking && escrowStateForEvent(event.eventType) === "refunded") {
+    // Issue #265: a cancelled/refunded booking frees its slot; offer it to
+    // the waitlist before it returns to general sale.
+    matchWaitlistForBookingSlotSync(db, event.bookingId);
   }
   if (!booking) {
     // Recorded above (so a later reconciliation can find it), but no
