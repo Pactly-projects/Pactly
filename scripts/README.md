@@ -63,6 +63,23 @@ command. The contract's `initialize` (admin address) is also a separate,
 deliberate step — this command only deploys the wasm and hands you the
 contract id.
 
+## Contract bindings
+
+The backend encodes escrow calls, error codes and event names from
+`backend/src/chain/generated/escrow-bindings.ts`. That file is generated
+from the contract wasm's embedded spec and committed, so backend tests run
+without a Rust toolchain.
+
+Regenerate after any contract change:
+
+```bash
+npm run contracts:bindings
+```
+
+`npm test` at the repository root rebuilds the wasm, regenerates into a
+temporary file, and fails when the committed copy differs. Line endings
+are normalised before the comparison.
+
 ## Layout
 
 - `src/toml.ts`, `src/decisions.ts`, `src/demo-accounts.ts`, `src/env-lines.ts`

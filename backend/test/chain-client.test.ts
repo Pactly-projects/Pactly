@@ -23,6 +23,8 @@ import {
   type CreateBookingArgs,
 } from "../src/chain/client.js";
 import { ChainConfigError, ChainContractError, ChainRequestError } from "../src/chain/errors.js";
+import { CONTRACT_FUNCTIONS } from "../src/chain/generated/escrow-bindings.js";
+import { encodeContractArgs } from "../src/chain/encode.js";
 import { randomBookingId } from "./helpers.js";
 
 /** A syntactically valid contract StrKey (correct checksum) that names no
@@ -206,6 +208,24 @@ test("a final transaction status of FAILED throws ChainRequestError", async () =
   };
 
   await assert.rejects(() => release(randomBookingId(), signer, deps), ChainRequestError);
+});
+
+test("create_booking arguments are encoded in the order the generated spec declares", () => {
+  const create = CONTRACT_FUNCTIONS.find((fn) => fn.name === "create_booking");
+  assert.ok(create);
+  assert.deepEqual(
+    create.inputs.map((input) => input.name),
+    ["booking_id", "professional", "client", "token", "amount", "cancel_deadline"],
+  );
+  const encoded = encodeContractArgs("create_booking", {
+    booking_id: Uint8Array.from(Buffer.from(randomBookingId(), "hex")),
+    professional: Keypair.random().publicKey(),
+    client: Keypair.random().publicKey(),
+    token: fakeContractId(),
+    amount: 1_000_000n,
+    cancel_deadline: 1_800_000_000n,
+  });
+  assert.equal(encoded.length, create.inputs.length);
 });
 
 test("createBooking rejects a non-finite cancelDeadline with a typed error, before any network access", async () => {

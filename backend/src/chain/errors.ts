@@ -5,6 +5,7 @@
  * AD-8 exists for: a caller of `client.ts` never sees a raw Soroban host
  * error string or numeric code, only one of these.
  */
+import { CONTRACT_ERRORS, CONTRACT_ERROR_NAMES } from "./generated/escrow-bindings.js";
 
 /** `ESCROW_CONTRACT_ID` is empty -- the contract is not deployed yet, or
  * the deploy step's output was never pasted into `.env`. Refused before any
@@ -17,40 +18,22 @@ export class ChainConfigError extends Error {
 }
 
 /**
- * One-to-one with `contracts/escrow/src/error.rs`'s `Error` enum. Discriminant
- * numbers are the contract's own (1-9) and must never be renumbered, since
- * `error.rs`'s own doc comment makes the same promise on the Rust side.
+ * One-to-one with `contracts/escrow/src/error.rs`'s `Error` enum, derived
+ * from the generated contract spec so a removed or renamed variant fails
+ * the bindings drift check instead of leaving a stale table here.
  */
-export const CONTRACT_ERROR_CONDITIONS = [
-  "AlreadyInitialized",
-  "NotInitialized",
-  "BookingExists",
-  "BookingNotFound",
-  "InvalidAmount",
-  "InvalidState",
-  "InvalidDeadline",
-  "InvalidParties",
-  "TooEarly",
-] as const;
+export const CONTRACT_ERROR_CONDITIONS = CONTRACT_ERROR_NAMES;
 
 export type ContractErrorCondition = (typeof CONTRACT_ERROR_CONDITIONS)[number];
 
-const CONTRACT_ERROR_BY_CODE: Readonly<Record<number, ContractErrorCondition>> = {
-  1: "AlreadyInitialized",
-  2: "NotInitialized",
-  3: "BookingExists",
-  4: "BookingNotFound",
-  5: "InvalidAmount",
-  6: "InvalidState",
-  7: "InvalidDeadline",
-  8: "InvalidParties",
-  9: "TooEarly",
-};
+const CONTRACT_ERROR_BY_CODE: Readonly<Record<number, ContractErrorCondition>> = Object.fromEntries(
+  CONTRACT_ERRORS.map((item) => [item.value, item.name]),
+);
 
 /** The condition named in plain language, for the error message a caller
  * (eventually an API's `message` field) sees -- never the bare enum name
  * alone, and never the numeric code. */
-const CONTRACT_ERROR_DESCRIPTIONS: Readonly<Record<ContractErrorCondition, string>> = {
+const CONTRACT_ERROR_DESCRIPTIONS: Readonly<Record<string, string>> = {
   AlreadyInitialized: "the escrow contract already has an admin",
   NotInitialized: "the escrow contract has not been initialized yet",
   BookingExists: "a booking already exists under that booking id",
@@ -69,7 +52,9 @@ const CONTRACT_ERROR_DESCRIPTIONS: Readonly<Record<ContractErrorCondition, strin
  * without parsing `.message`. */
 export class ChainContractError extends Error {
   constructor(public readonly condition: ContractErrorCondition) {
-    super(`Escrow contract refused the call: ${CONTRACT_ERROR_DESCRIPTIONS[condition]} (${condition}).`);
+    super(
+      `Escrow contract refused the call: ${CONTRACT_ERROR_DESCRIPTIONS[condition] ?? condition} (${condition}).`,
+    );
     this.name = "ChainContractError";
   }
 }
@@ -99,7 +84,7 @@ export function parseContractErrorCode(message: string): number | undefined {
 }
 
 export function contractErrorConditionForCode(code: number): ContractErrorCondition | undefined {
-  return CONTRACT_ERROR_BY_CODE[code];
+  return CONTRACT_ERROR_BY_CODE[code] as ContractErrorCondition | undefined;
 }
 
 /** Translates a raw Soroban host error message into the typed error a

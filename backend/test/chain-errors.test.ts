@@ -11,11 +11,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  CONTRACT_ERROR_CONDITIONS,
   ChainContractError,
   ChainRequestError,
+  contractErrorConditionForCode,
   parseContractErrorCode,
   translateHostErrorMessage,
 } from "../src/chain/errors.js";
+import { CONTRACT_ERRORS } from "../src/chain/generated/escrow-bindings.js";
 
 /** A realistic simulateTransaction error string: the host wraps the
  * contract's own error code in this shape, followed by a diagnostic event
@@ -29,6 +32,16 @@ function hostErrorMessage(code: number): string {
     "   1: [Contract Fn] invoking escrow contract\n"
   );
 }
+
+test("the error-code table is derived from the generated contract spec", () => {
+  assert.deepEqual(
+    [...CONTRACT_ERROR_CONDITIONS],
+    CONTRACT_ERRORS.map((item) => item.name),
+  );
+  for (const item of CONTRACT_ERRORS) {
+    assert.equal(contractErrorConditionForCode(item.value), item.name);
+  }
+});
 
 test("parseContractErrorCode pulls the numeric code out of a realistic host error string", () => {
   assert.equal(parseContractErrorCode(hostErrorMessage(6)), 6);

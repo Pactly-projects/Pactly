@@ -7,10 +7,11 @@
 import { rpc, scValToNative } from "@stellar/stellar-sdk";
 
 import { config } from "../config.js";
+import { CONTRACT_EVENT_TOPICS } from "./generated/escrow-bindings.js";
 import { ChainConfigError } from "./errors.js";
 
-/** The five, and only five, names the contract ever emits. */
-export const EVENT_NAMES = ["locked", "released", "refunded", "cancelled", "forfeited"] as const;
+/** Wire topic names the contract emits, derived from the generated spec. */
+export const EVENT_NAMES = CONTRACT_EVENT_TOPICS;
 export type EventName = (typeof EVENT_NAMES)[number];
 
 function isEventName(value: unknown): value is EventName {

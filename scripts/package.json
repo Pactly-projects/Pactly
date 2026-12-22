@@ -8,6 +8,8 @@
   },
   "scripts": {
     "setup:testnet": "tsx src/setup-testnet.ts",
+    "generate:bindings": "tsx src/generate-bindings.ts",
+    "check:bindings": "tsx src/check-bindings.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test test/*.test.ts"
   },
