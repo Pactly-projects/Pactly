@@ -572,6 +572,8 @@ export interface QuoteResponse {
   /** UTC epoch seconds at which the quote stops being honoured. */
   expiresAt: number;
   spreadApplied: true;
+  /** Public price reads are indicative, not a reserved firm quote. */
+  indicative?: boolean;
 }
 
 /** `GET /rate`'s response -- TRY per 1 USDC as a decimal string (e.g.
@@ -583,6 +585,7 @@ export interface RateResponse {
   decimals: number;
   /** UTC epoch seconds. */
   quotedAt: number;
+  indicative?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -610,6 +613,12 @@ export interface LocalDepositView {
   sandbox: boolean;
   stale?: boolean;
   reason?: string;
+  sellAmount?: string;
+  quoteExpiresAt?: number;
+  indicative?: boolean;
+  needsNewQuote?: boolean;
+  replacementSellAmount?: string;
+  shortfall?: boolean;
 }
 
 export type OpenLocalDepositResponse = { needsTrustline: true; unsignedXdr: string } | (LocalDepositView & { needsTrustline?: false });

@@ -84,6 +84,15 @@ export class QuoteMismatchError extends Error {
   }
 }
 
+/** The anchor does not offer SEP-38 firm quotes. The deposit falls back to
+ * the indicative price and the response says so. */
+export class FirmQuoteUnsupportedError extends Error {
+  constructor(message = "The anchor does not offer firm quotes.") {
+    super(message);
+    this.name = "FirmQuoteUnsupportedError";
+  }
+}
+
 /** Story 2.4: the anchor's SEP-12 customer endpoint refused the wallet or
  * returned a status this backend cannot treat as approved. Maps to
  * `502 ANCHOR_KYC_FAILED`. */

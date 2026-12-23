@@ -712,6 +712,25 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "client_reminder_silenced")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN client_reminder_silenced INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!hasColumn(sqlite, "bookings", "anchor_quote_sell_amount")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_quote_sell_amount TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "anchor_quote_buy_amount")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_quote_buy_amount TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "anchor_quote_fee")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_quote_fee TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "anchor_quote_fee_asset")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_quote_fee_asset TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "anchor_quote_expires_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_quote_expires_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "anchor_quote_indicative")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_quote_indicative INTEGER NOT NULL DEFAULT 0`);
+  }
+
   if (!hasColumn(sqlite, "webauthn_challenges", "wallet_contract")) {
     sqlite.exec("ALTER TABLE webauthn_challenges ADD COLUMN wallet_contract TEXT");
   }

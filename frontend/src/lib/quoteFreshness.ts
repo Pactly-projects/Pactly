@@ -9,6 +9,15 @@ import type { QuoteResponse } from "../api/types";
 
 export const DEFAULT_QUOTE_AGE_SECONDS = 60;
 
+/** Plain expiry line for a quoted figure. `expiresAt` is epoch seconds. */
+export function formatQuoteExpiry(expiresAt: number, nowMs: number = Date.now()): string {
+  const remaining = expiresAt - Math.floor(nowMs / 1000);
+  if (remaining <= 0) return "This figure has expired";
+  if (remaining < 60) return `This figure expires in ${remaining} seconds`;
+  const minutes = Math.ceil(remaining / 60);
+  return minutes === 1 ? "This figure expires in 1 minute" : `This figure expires in ${minutes} minutes`;
+}
+
 export interface DisplayedQuote {
   quote: QuoteResponse;
   /** Epoch milliseconds at which this quote was fetched by the screen. */

@@ -29,7 +29,12 @@
  *    difference below what anyone can see.
  */
 import { config } from "../config.js";
-import { AnchorQuoteUnavailableError, AnchorQuoteUnsupportedError } from "./errors.js";
+import {
+  AmountOutOfRangeError,
+  AnchorQuoteUnavailableError,
+  AnchorQuoteUnsupportedError,
+  FirmQuoteUnsupportedError,
+} from "./errors.js";
 import { discoverAnchorSepEndpoints } from "./stellar-toml.js";
 import { resolveUsdcAsset } from "./usdc.js";
 
@@ -57,12 +62,12 @@ const DEFAULT_FIAT_DECIMALS = 2;
  * `resolveUsdcAsset`'s own `FetchLike` parameter. */
 export type Sep38FetchLike = (
   url: string,
-  init?: { method?: string; headers?: Record<string, string> },
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
 ) => Promise<Pick<Response, "ok" | "status" | "json" | "text">>;
 
 function defaultFetch(
   url: string,
-  init?: { method?: string; headers?: Record<string, string> },
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
 ): Promise<Pick<Response, "ok" | "status" | "json" | "text">> {
   return fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 }
@@ -427,4 +432,111 @@ export async function fetchFreshIndicativePrice(
   options: FetchIndicativePriceOptions = {},
 ): Promise<IndicativePrice> {
   return fetchIndicativePrice(params, { ...options, forceRefresh: true });
+}
+
+export interface FirmQuote {
+  id: string;
+  price?: string;
+  /** Fiat the client must send. */
+  sellAmount: string;
+  /** USDC the anchor will deliver, decimal string. */
+  buyAmount: string;
+  fee?: string;
+  feeAsset?: string;
+  /** Epoch seconds. */
+  expiresAt: number;
+  sellAsset: string;
+  buyAsset: string;
+  currency: string;
+  decimals: number;
+}
+
+export interface RequestFirmQuoteOptions extends FetchIndicativePriceOptions {
+  token: string;
+}
+
+function readDecimal(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+function readExpiry(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value);
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const ms = Date.parse(value);
+    if (Number.isFinite(ms)) return Math.floor(ms / 1000);
+  }
+  return undefined;
+}
+
+/** Reserves a firm SEP-38 quote for exactly `amount` USDC smallest units.
+ * The client sells the anchor's fiat and buys USDC, so `sellAmount` is the
+ * figure the bank transfer must carry. Throws {@link FirmQuoteUnsupportedError}
+ * when the anchor has no quote endpoint, and {@link AmountOutOfRangeError}
+ * when the anchor rejects the amount. */
+export async function requestFirmQuote(
+  { amount }: FetchIndicativePriceParams,
+  options: RequestFirmQuoteOptions,
+): Promise<FirmQuote> {
+  const fetchImpl = options.fetchImpl ?? defaultFetch;
+  const cfg = await resolveQuoteConfig(fetchImpl, options.forceRefresh ?? false);
+  const buyAmount = smallestUnitsToDecimalString(BigInt(amount));
+  let response: Pick<Response, "ok" | "status" | "json" | "text">;
+  try {
+    response = await fetchImpl(`${cfg.quoteServer}/quote`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${options.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        context: "sep6",
+        sell_asset: cfg.buyAsset,
+        buy_asset: cfg.sellAsset,
+        buy_amount: buyAmount,
+      }),
+    });
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new AnchorQuoteUnavailableError(`Could not reach ${config.anchorHomeDomain}'s SEP-38 quote endpoint: ${reason}`);
+  }
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    throw new FirmQuoteUnsupportedError(`${config.anchorHomeDomain} does not offer firm quotes`);
+  }
+  if (!response.ok) {
+    const reason = await anchorReasonFromResponse(response);
+    if (response.status === 400 && reason && /limit|amount|minimum|maximum|range|too small|too large/i.test(reason)) {
+      throw new AmountOutOfRangeError("0", "limit", cfg.currency);
+    }
+    if (response.status === 400 && reason && /unsupported|not implemented|firm/i.test(reason)) {
+      throw new FirmQuoteUnsupportedError(reason);
+    }
+    throw new AnchorQuoteUnavailableError(
+      `${config.anchorHomeDomain} refused the SEP-38 quote request (HTTP ${response.status})${reason ? `: ${reason}` : ""}`,
+    );
+  }
+  const body = await tryReadJson(response);
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const id = readDecimal(record.id);
+  const sellAmount = readDecimal(record.sell_amount);
+  const quotedBuy = readDecimal(record.buy_amount);
+  const expiresAt = readExpiry(record.expires_at);
+  if (!id || !sellAmount || !quotedBuy || expiresAt === undefined) {
+    throw new AnchorQuoteUnavailableError(`${config.anchorHomeDomain}'s SEP-38 quote response is missing id, amounts, or expiry`);
+  }
+  const feeRecord = typeof record.fee === "object" && record.fee !== null ? (record.fee as Record<string, unknown>) : undefined;
+  return {
+    id,
+    price: readDecimal(record.price) ?? readDecimal(record.total_price),
+    sellAmount,
+    buyAmount: quotedBuy,
+    fee: feeRecord ? readDecimal(feeRecord.total) : readDecimal(record.fee),
+    feeAsset: feeRecord ? readDecimal(feeRecord.asset) : undefined,
+    expiresAt,
+    sellAsset: cfg.buyAsset,
+    buyAsset: cfg.sellAsset,
+    currency: cfg.currency,
+    decimals: cfg.decimals,
+  };
 }
