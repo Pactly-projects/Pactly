@@ -284,6 +284,7 @@ export function BookingPage() {
   const intakeEditable =
     Boolean(hold) && !isLocked && booking.data?.escrowState == null && !booking.data?.deploySubmitted;
   const lockBlockedReason = intakeEditable ? describeLockBlock(intakeAnswers) : undefined;
+  const [lockShortfall, setLockShortfall] = useState<string | undefined>();
 
   const prefersReducedMotion = useMemo(
     () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
@@ -421,8 +422,8 @@ export function BookingPage() {
   }
 
   const localReceived = localDeposit?.status === "received";
-  // "Lock with Pactly" only ever appears once the bank transfer is in.
-  const showLock = Boolean(hold) && localReceived;
+  // A client who already holds the USDC can lock without a bank transfer.
+  const showLock = Boolean(hold);
   // Once the bank transfer is moving or in, the hold is no longer the
   // client's to give back from this screen.
   const canCancelHold = phase === "idle" && !localReceived && localDeposit?.status !== "paying";
@@ -665,6 +666,7 @@ export function BookingPage() {
                         depositAmount={hold?.deposit.amount}
                         disabled={lockInFlight}
                         blockedReason={lockBlockedReason}
+                        shortfallReason={lockShortfall}
                         onClick={() => void runLockFlow()}
                         onOpenWalletAgain={() => void retryPendingSignature()}
                       />
@@ -744,6 +746,7 @@ export function BookingPage() {
                   depositAmount={hold?.deposit.amount}
                   disabled={lockInFlight}
                   blockedReason={lockBlockedReason}
+                  shortfallReason={lockShortfall}
                   onClick={() => void runLockFlow()}
                   onOpenWalletAgain={() => void retryPendingSignature()}
                 />

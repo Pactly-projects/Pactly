@@ -112,6 +112,26 @@ npm run dev                 # backend + frontend together
 
 The backend reads every variable once in `backend/src/config.ts` and exits, naming the variable, if one is missing from `.env`.
 
+#### Audit log
+
+Every step that moves money and every admin action is stored in `audit_log`, an append-only table in which each entry carries the hash of the one before it. To check it:
+
+```bash
+npm run -w backend audit:verify                                # the configured database
+npm run -w backend audit:verify -- --db backup.db              # any other file; opened read-only
+npm run -w backend audit:verify -- --expect <seq>:<hash>       # also detects a log that was cut short
+```
+
+The command exits with 1 and names the first broken entry. A log that lost its newest entries, for example after restoring a backup, still looks intact on its own. Note down `GET /admin/audit/head` somewhere outside the database from time to time and pass it as `--expect`.
+
+#### End-to-end tests of the escrow contract
+
+```bash
+npm run e2e                 # needs Docker or Podman running, and Rust
+```
+
+This builds `contracts/escrow/`, deploys it with a test token to a throwaway Stellar network in a container, and runs the tests in `backend/e2e/` against it. It never touches testnet and needs no `.env`. Without a running container runtime it prints that it was skipped and exits successfully. The first run downloads the network image.
+
 #### Without a Trustless Work key
 
 ```bash
@@ -289,7 +309,11 @@ SEP-6 is the local-currency rail. SEP-10/12/38 exist to open that deposit honest
 
 **Applying creates the profile, unapproved.** "List your shop" writes an application *and* an unapproved profile at once, so the applicant's panel opens immediately (with a pending banner) and slots can be set before approval; the marketplace and search already filter on `is_approved`, so nothing leaks. Approval flips one bit. Cost: rejected profiles stay in the table (unlisted) rather than being deleted.
 
-**A stateless deployment on purpose.** The live app runs the whole backend as one Vercel function with SQLite on `/tmp`: a cold start reseeds the demo listings and forgets bookings. That is fine for a judged demo and costs nothing; a persistent database is the first thing to change for real users.
+**One SQLite file in Vercel Blob.** The live app runs the whole backend as one Vercel function (`api/index.ts`). Its state is a single SQLite file stored in Vercel Blob (`pactly/state.sqlite`); only the first deployment seeds the demo listings, and bookings survive cold starts. Each request downloads the file into its own `/tmp` copy, runs, and uploads the copy back only if the request actually changed it, so a read-only request never uploads. The upload is conditional on the file's ETag still matching the downloaded one (`api/storage.ts`), so two overlapping requests cannot overwrite each other:
+- a request that only touched the database is replayed against the newer file;
+- a request that had already called an external service (a submitted transaction, an anchor deposit) is never run twice. Its row changes are recorded next to the database (`pactly/state.sqlite.outcomes/`) and merged into the newer file, and a real conflict is reported to the client as `409 STATE_CONFLICT`.
+
+The client's response is held back until the upload succeeds. A short lease (`pactly/state.sqlite.lease`) makes writing requests take turns, but it is best-effort and never blocks a request for long. A downloaded file that is truncated or not a database is refused with `503`, and nothing is uploaded over it. Cost: every request transfers the whole file, and writes are serialised through one object. That is fine at demo scale; a hosted database is the first thing to change for real users.
 
 ### Technical challenges and how we solved them
 
@@ -504,6 +528,21 @@ As required by the hackathon, planning and delivery were run with BMAD Method sk
 | bmad-correct-course | `.claude/skills/bmad-correct-course/SKILL.md` |
 | bmad-retrospective | `.claude/skills/bmad-retrospective/SKILL.md` |
 
+### Passkey wallet fee sponsorship
+
+The Node API uses a dedicated payer, validates each authorized operation, and
+records a fee reservation in SQLite before submitting it. Set
+`PASSKEY_SPONSOR_MAX_FEE` and `PASSKEY_SPONSOR_DAILY_BUDGET` in stroops.
+The budget day uses UTC. The ledger records pending submissions conservatively
+until RPC reports their final fee. Deployments are throttled by IP and
+authenticated calls by wallet. Only the configured deployer and wallet Wasm
+are accepted. Set `PASSKEY_SPONSORED_CALLS` to exact `contract:method` pairs for
+any other Pactly calls you want to sponsor.
+
+The Vercel snapshot adapter has no transactional shared balance and returns
+sponsorship unavailable. Run the sponsorship endpoint on the Node backend
+with persistent SQLite. External relayer fee calculation is outside the
+backend's reservation and is no longer used by this endpoint.
 Passkey Kit sign-in uses `/auth/passkey-kit/session/options` followed by
 `/auth/passkey-kit/session/verify`. Configure `PACTLY_RP_ID` and
 `PACTLY_RP_ORIGIN` for the browser origin, and `PASSKEY_WALLET_WASM_HASH`
