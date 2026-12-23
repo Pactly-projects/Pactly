@@ -17,6 +17,7 @@ Genesis Track · Stellar testnet · USDC · Trustless Work · `tr-mock-anchor.fl
 
 ## Contents
 
+- [Documentation](#documentation)
 - [Live demo](#live-demo)
 - [Contract IDs and deployed artifacts](#contract-ids-and-deployed-artifacts)
 - [Live status](#live-status)
@@ -36,6 +37,16 @@ Genesis Track · Stellar testnet · USDC · Trustless Work · `tr-mock-anchor.fl
 - [Hackathon requirements](#hackathon-requirements)
 - [Planning documents](#planning-documents)
 - [Skill files used](#skill-files-used)
+
+## Documentation
+
+Detailed architectural and protocol references live in [`docs/`](docs/):
+
+- [**Architecture & Sources of Truth**](docs/architecture.md) — Frontend, API, background runner, event worker, Trustless Work reconciler, contracts, and anchors, with a state ownership matrix.
+- [**Booking Lifecycle & Both Escrow Paths**](docs/booking-lifecycle.md) — Mermaid state diagrams (checked against code by `backend/test/docs-diagrams.test.ts`), side-by-side differences between Trustless Work Core v2 and `contracts/escrow/`, sequence diagrams for every action, and a testnet walkthrough.
+- [**Money, Units & Rounding**](docs/money.md) — AD-7 `TEXT` smallest-unit integer strings, deposit/balance split math, rounding rules, and conversion boundaries.
+- [**Pactly Native Escrow Contract Reference**](docs/contract.md) — Every entry point, required signer, `u32` error discriminant, storage TTL rule, and event in `contracts/escrow/`.
+- [**Project Summary**](docs/PROJECT-SUMMARY.md) — Product overview and demo context.
 
 ## Live demo
 
