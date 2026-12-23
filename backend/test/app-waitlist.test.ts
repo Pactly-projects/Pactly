@@ -9,13 +9,12 @@ import assert from "node:assert/strict";
 import { Keypair } from "@stellar/stellar-sdk";
 
 import { createApp } from "../src/app.js";
-import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { RateLimitStore } from "../src/http/rateLimit.js";
-import { closeDatabase, openTestDatabase, seedProviderProfile } from "./helpers.js";
+import { closeDatabase, openTestDatabase, seedProviderProfile, sessionJwt } from "./helpers.js";
 
 async function auth(wallet: string): Promise<Record<string, string>> {
-  return { authorization: `Bearer ${await issuePactlyJwt(wallet)}`, "content-type": "application/json" };
+  return { authorization: `Bearer ${await sessionJwt(wallet)}`, "content-type": "application/json" };
 }
 
 function tomorrow(): string {
