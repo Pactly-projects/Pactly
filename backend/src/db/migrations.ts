@@ -191,6 +191,17 @@ const STATEMENTS: readonly string[] = [
     cursor TEXT,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS reindex_progress (
+    id INTEGER PRIMARY KEY,
+    start_ledger INTEGER NOT NULL,
+    phase TEXT NOT NULL,
+    cursor TEXT,
+    last_booking_id TEXT,
+    contract_id TEXT NOT NULL,
+    latest_ledger INTEGER NOT NULL,
+    oldest_ledger INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS processed_events (
     booking_id TEXT NOT NULL,
     event_type TEXT NOT NULL,
@@ -429,6 +440,11 @@ export const INDEXES: ReadonlyArray<{ name: string; sql: string }> = [
   { name: "idx_idempotency_responses_expires_at", sql: "ON idempotency_responses(expires_at)" },
   // Issue #286: the daily sponsorship budget sum.
   { name: "idx_sponsor_submissions_day", sql: "ON sponsor_submissions(day)" },
+  // Issue #267: lookups by the keyed hash of the encrypted client email.
+  { name: "idx_bookings_client_email_hash", sql: "ON bookings(client_email_hash)" },
+  // Issue #265: the open offer on a freed slot, and a wallet's waitlist events.
+  { name: "idx_waitlist_offered_slot", sql: "ON waitlist_entries(offered_slot_id, status)" },
+  { name: "idx_waitlist_events_wallet", sql: "ON waitlist_events(wallet_address, created_at)" },
 ];
 
 /**
@@ -811,7 +827,6 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "client_email_hash")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN client_email_hash TEXT`);
   }
-  sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_client_email_hash ON bookings(client_email_hash)`);
   // Issue #265: when a signed fund transaction was relayed.
   if (!hasColumn(sqlite, "bookings", "fund_submitted_at")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN fund_submitted_at INTEGER`);
@@ -833,8 +848,21 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "waitlist_entries", "last_offered_slot_id")) {
     sqlite.exec(`ALTER TABLE waitlist_entries ADD COLUMN last_offered_slot_id TEXT`);
   }
-  sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_waitlist_offered_slot ON waitlist_entries(offered_slot_id, status)`);
-  sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_waitlist_events_wallet ON waitlist_events(wallet_address, created_at DESC)`);
+  if (!hasColumn(sqlite, "bookings", "anchor_deposit_needs_reauth")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_deposit_needs_reauth INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!hasColumn(sqlite, "cash_outs", "needs_reauth")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN needs_reauth INTEGER NOT NULL DEFAULT 0`);
+  }
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS anchor_status_transitions (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    previous_status TEXT,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`);
+
   if (!hasColumn(sqlite, "webauthn_challenges", "wallet_contract")) {
     sqlite.exec("ALTER TABLE webauthn_challenges ADD COLUMN wallet_contract TEXT");
   }

@@ -8,8 +8,10 @@
  */
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
 
+import type { AnchorFetchLike } from "../anchor/http.js";
 import type { Db } from "../db/client.js";
 import { runReconcilerOnce } from "../escrow/trustless-work/reconciler.js";
+import { pollAnchorTransfersOnce } from "../services/anchorPoller.js";
 import {
   bindTrustlessWorkCircuit,
   isTrustlessWorkCircuitBlocking,
@@ -57,11 +59,12 @@ export interface JobDefinition {
 
 /** The names of every job {@link buildJobRegistry} declares -- what the
  * admin listing reports as registered. */
-export const JOB_NAMES = ["reconciler", "hold-expiry", "purge"] as const;
+export const JOB_NAMES = ["reconciler", "hold-expiry", "anchor-poll", "purge"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export const RECONCILER_INTERVAL_MS = 15_000;
 export const HOLD_EXPIRY_INTERVAL_MS = 30_000;
+export const ANCHOR_POLL_INTERVAL_MS = 15_000;
 /** Issue #266: auth-row purge + booking retention. Six-hourly is plenty
  * for day-scale retention periods and keeps the batch deletes rare. */
 export const PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -74,6 +77,9 @@ export interface JobRegistryDeps {
   reconcilerPlatformAddress?: string;
   reconcilerIntervalMs?: number;
   holdExpiryIntervalMs?: number;
+  anchorPollIntervalMs?: number;
+  anchorFetch?: AnchorFetchLike;
+  now?: () => number;
   purgeIntervalMs?: number;
   /** When set, reconcile only this booking instead of every open booking. */
   bookingId?: string;
@@ -94,9 +100,9 @@ function definition(name: JobName, intervalMs: number, timeoutMs: number, run: J
   };
 }
 
-/** The two ticks the runner always had, unchanged in what they do: the
- * Trustless Work reconciler (skipped, logged once, while its config is
- * incomplete) and the hold-expiry double-sale sweep. */
+/** The runner ticks: the Trustless Work reconciler (skipped, logged once,
+ * while its config is incomplete), the hold-expiry double-sale sweep, and
+ * the anchor poll for open deposits and cash-outs. */
 export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
   const { db, log } = deps;
   let warnedConfigIncomplete = false;
@@ -150,6 +156,15 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
     purgeExpiredIdempotencyResponses(db);
   });
 
+  const anchorPoll = definition("anchor-poll", deps.anchorPollIntervalMs ?? ANCHOR_POLL_INTERVAL_MS, 60_000, async (context) => {
+    context.assertLease();
+    await pollAnchorTransfersOnce(db, {
+      ...(deps.anchorFetch ? { fetchImpl: deps.anchorFetch } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+    });
+  });
+
+
   const purge = definition("purge", deps.purgeIntervalMs ?? PURGE_INTERVAL_MS, 10 * 60_000, (context) => {
     context.assertLease();
     const result = runPurge(db);
@@ -157,5 +172,5 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
     if (rows > 0) log(`[runner] purge tick: ${rows} rows purged/retention-cleared`);
   });
 
-  return [reconciler, holdExpiry, purge];
+  return [reconciler, holdExpiry, anchorPoll, purge];
 }

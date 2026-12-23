@@ -107,6 +107,7 @@ function mapSep6Status(status: string): LocalDepositUiStatus {
       return "paying";
     case "error":
     case "expired":
+    case "refunded":
     case "no_market":
     case "too_small":
     case "too_large":
@@ -262,6 +263,7 @@ export interface LocalDepositView {
   sandbox: boolean;
   stale?: boolean;
   reason?: string;
+  needsReauth?: boolean;
   amountIn?: string;
   amountOut?: string;
   amountFee?: string;
@@ -283,6 +285,7 @@ function toView(booking: BookingRow, extras: { stale?: boolean; reason?: string 
     sandbox: isSandboxAnchor(),
     stale: extras.stale,
     reason: extras.reason ?? (status === "failed" ? "The transfer did not go through. You can try again or pay with your wallet." : undefined),
+    needsReauth: booking.anchorDepositNeedsReauth === 1 ? true : undefined,
     amountIn: booking.anchorDepositAmountIn ?? undefined,
     amountOut: booking.anchorDepositAmountOut ?? undefined,
     amountFee: booking.anchorDepositAmountFee ?? undefined,
@@ -290,6 +293,20 @@ function toView(booking: BookingRow, extras: { stale?: boolean; reason?: string 
     amountOutAsset: booking.anchorDepositAmountOutAsset ?? undefined,
     amountFeeAsset: booking.anchorDepositAmountFeeAsset ?? undefined,
   };
+}
+
+/** Reads the stored local-deposit state. Does not call the anchor. */
+export async function readLocalDeposit(
+  db: Db,
+  bookingId: string,
+  walletAddress: string,
+  deps: LocalDepositDeps = {},
+): Promise<LocalDepositView> {
+  const booking = await getBookingForClient(db, bookingId, walletAddress);
+  if (!booking.anchorDepositId) {
+    throw new BookingEscrowStateError("No local-currency transfer is in progress for this booking.");
+  }
+  return toView(booking);
 }
 
 async function loadOwnedHold(db: Db, bookingId: string, walletAddress: string, nowSeconds: number): Promise<BookingRow> {
@@ -577,5 +594,9 @@ export async function simulateLocalDeposit(
   const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl });
   const amount = toConfiguredDecimalPlaces(rawAmount, quote.fiat.decimals);
   await simulateSep6BankTransfer(booking.anchorDepositId, amount, { fetchImpl: deps.fetchImpl });
-  return pollLocalDeposit(db, bookingId, walletAddress, deps);
+  const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
+  const { refreshDepositFromAnchor } = await import("./anchorPoller.js");
+  await refreshDepositFromAnchor(db, booking, token, { fetchImpl: deps.fetchImpl, now: deps.now });
+  const fresh = await getBookingForClient(db, bookingId, walletAddress);
+  return toView(fresh);
 }
