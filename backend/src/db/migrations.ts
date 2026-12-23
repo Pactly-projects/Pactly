@@ -302,6 +302,20 @@ const STATEMENTS: readonly string[] = [
     type TEXT NOT NULL,
     created_at INTEGER NOT NULL
   )`,
+  // Issue #355: the append-only provider earnings ledger (see schema.ts).
+  `CREATE TABLE IF NOT EXISTS provider_ledger_entries (
+    id TEXT PRIMARY KEY,
+    provider_profile_id TEXT NOT NULL REFERENCES provider_profiles(id),
+    booking_id TEXT,
+    cash_out_id TEXT,
+    kind TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    asset TEXT NOT NULL DEFAULT 'USDC',
+    tx_hash TEXT,
+    occurred_at INTEGER NOT NULL,
+    source_key TEXT NOT NULL UNIQUE,
+    recorded_at INTEGER NOT NULL
+  )`,
 ];
 
 /**
@@ -356,6 +370,8 @@ export const INDEXES: ReadonlyArray<{ name: string; sql: string }> = [
   { name: "idx_webauthn_challenges_expires_at", sql: "ON webauthn_challenges(expires_at)" },
   // Admin audit log, newest first.
   { name: "idx_admin_decision_audit_decided_at", sql: "ON admin_decision_audit(decided_at DESC, id DESC)" },
+  // Issue #355: a shop's ledger, newest first, for paged reads.
+  { name: "idx_provider_ledger_provider_time", sql: "ON provider_ledger_entries(provider_profile_id, occurred_at, id)" },
 ];
 
 /**

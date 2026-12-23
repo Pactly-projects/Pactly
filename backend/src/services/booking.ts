@@ -44,6 +44,7 @@ import { TransactionBuilder } from "@stellar/stellar-sdk";
 import { and, eq, gte, isNotNull, isNull, ne, or } from "drizzle-orm";
 
 import { config } from "../config.js";
+import { getProviderDepositTotalsFromLedger } from "./providerLedger.js";
 import { isWithinBookingWindow } from "./bookingWindow.js";
 import { defaultEscrowAdapter } from "../escrow/trustless-work/client.js";
 import {
@@ -1964,7 +1965,7 @@ export async function submitBalancePayment(
     throw new XdrMismatchError();
   }
   const result = await submitBalancePaymentTransaction(signedXdr, deps);
-  const recorded = await markBalancePaidPlatform(db, bookingId, result.txHash);
+  const recorded = await markBalancePaidPlatform(db, bookingId, result.txHash, now);
   if (!recorded) {
     console.error(
       `[balance-payment] booking ${bookingId} confirmed on chain (tx ${result.txHash}) but could not be recorded -- ` +
@@ -3170,7 +3171,9 @@ export async function getProviderDepositWeekTotals(
     throw new NotAProviderError();
   }
   const windowStart = now - 7 * 24 * 60 * 60;
-  const rows = await listBookingRowsForProviderInRange(db, profile.id, windowStart, now);
-  return computeDepositWeekTotals(rows, windowStart, now);
+  // Issue #355: the week totals now read from the append-only ledger, so the
+  // figure is reconciled with the earnings ledger route instead of being
+  // recomputed from mutable booking rows.
+  return getProviderDepositTotalsFromLedger(db, profile.id, windowStart, now);
 }
 

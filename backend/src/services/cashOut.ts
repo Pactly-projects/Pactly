@@ -11,6 +11,7 @@
  * anchor bodies never reach the panel.
  */
 import { Horizon, TransactionBuilder } from "@stellar/stellar-sdk";
+import { eq } from "drizzle-orm";
 
 import { config } from "../config.js";
 import { AmountOutOfRangeError, AnchorQuoteUnavailableError } from "../anchor/errors.js";
@@ -27,11 +28,11 @@ import {
   getCashOutForProvider,
   insertCashOut,
   listCashOutsForProvider,
-  updateCashOut,
   type CashOutRow,
 } from "../db/cashOuts.js";
 import { getProviderProfileByWallet } from "../db/providerProfiles.js";
-import type { CashOutState } from "../db/schema.js";
+import { cashOuts, type CashOutState } from "../db/schema.js";
+import { writeCashOutFailedSync, writeCashOutSentSync } from "./providerLedger.js";
 import {
   buildBalancePaymentTransaction,
   smallestUnitToStellarAmount,
@@ -190,11 +191,12 @@ function toView(row: CashOutRow, extras: { stale?: boolean } = {}): CashOutView 
   };
 }
 
-async function requireProvider(db: Db, walletAddress: string): Promise<void> {
+async function requireProvider(db: Db, walletAddress: string) {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
     throw new NotAProviderError();
   }
+  return profile;
 }
 
 function mapAnchorStatus(row: CashOutRow, anchorStatus: string): CashOutState {
@@ -363,7 +365,7 @@ export async function submitCashOut(
   signedXdr: string,
   deps: CashOutDeps = {},
 ): Promise<CashOutView> {
-  await requireProvider(db, walletAddress);
+  const profile = await requireProvider(db, walletAddress);
   const row = await getCashOutForProvider(db, id, walletAddress);
   if (!row) {
     throw new CashOutNotFoundError();
@@ -384,11 +386,18 @@ export async function submitCashOut(
 
   const submitted = await submitBalancePaymentTransaction(signedXdr, deps.submitPayment ?? {});
   const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
-  await updateCashOut(db, id, {
-    status: "sent",
-    paymentTxHash: submitted.txHash,
-    sentAt: nowSeconds,
-    updatedAt: nowSeconds,
+  // Issue #355: the sent status and its ledger entry commit together.
+  db.transaction((tx) => {
+    tx.update(cashOuts)
+      .set({
+        status: "sent",
+        paymentTxHash: submitted.txHash,
+        sentAt: nowSeconds,
+        updatedAt: nowSeconds,
+      })
+      .where(eq(cashOuts.id, id))
+      .run();
+    writeCashOutSentSync(tx, { id, providerProfileId: profile.id, amount: row.amount }, submitted.txHash, nowSeconds);
   });
   const fresh = await getCashOutById(db, id);
   return toView(fresh ?? row);
@@ -402,7 +411,7 @@ export async function pollCashOut(
   id: string,
   deps: CashOutDeps = {},
 ): Promise<CashOutView> {
-  await requireProvider(db, walletAddress);
+  const profile = await requireProvider(db, walletAddress);
   const row = await getCashOutForProvider(db, id, walletAddress);
   if (!row) {
     throw new CashOutNotFoundError();
@@ -413,15 +422,29 @@ export async function pollCashOut(
 
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
   try {
-    const tx = await fetchSep6Transaction(row.anchorTransactionId, token, { fetchImpl: deps.fetchImpl });
-    const status = mapAnchorStatus(row, tx.status);
+    const anchorTx = await fetchSep6Transaction(row.anchorTransactionId, token, { fetchImpl: deps.fetchImpl });
+    const status = mapAnchorStatus(row, anchorTx.status);
+    const txStatus = anchorTx.status;
+    const txMessage = anchorTx.message;
+    const txMoreInfoUrl = anchorTx.moreInfoUrl;
     const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
-    await updateCashOut(db, id, {
-      anchorStatus: tx.status,
-      status,
-      reason: status === "failed" ? (tx.message ?? "The payout did not go through.") : null,
-      moreInfoUrl: tx.moreInfoUrl ?? row.moreInfoUrl,
-      updatedAt: nowSeconds,
+    // Issue #355: a failed/returned payout appends its reversal entry in the
+    // same transaction as the status change; a failure before any transfer
+    // left the wallet appends nothing (the helper checks for a sent entry).
+    db.transaction((dbtx) => {
+      dbtx.update(cashOuts)
+        .set({
+          anchorStatus: txStatus,
+          status,
+          reason: status === "failed" ? (txMessage ?? "The payout did not go through.") : null,
+          moreInfoUrl: txMoreInfoUrl ?? row.moreInfoUrl,
+          updatedAt: nowSeconds,
+        })
+        .where(eq(cashOuts.id, id))
+        .run();
+      if (status === "failed") {
+        writeCashOutFailedSync(dbtx, { id, providerProfileId: profile.id, amount: row.amount }, nowSeconds);
+      }
     });
     const fresh = await getCashOutById(db, id);
     return toView(fresh ?? row);

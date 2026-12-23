@@ -12,6 +12,7 @@
 import { getCursor, setCursor } from "../db/cursor.js";
 import { getBookingById, recordVerifiedSessionCountedSync, updateEscrowStateSync } from "../db/bookings.js";
 import { insertProcessedEventIfNewSync } from "../db/processedEvents.js";
+import { writeDepositLedgerForChainEventSync } from "../services/providerLedger.js";
 import type { Db, DbOrTx } from "../db/client.js";
 import type { EscrowState } from "../db/schema.js";
 import type { ChainEvent, EventName, FetchEvents } from "./events.js";
@@ -88,6 +89,10 @@ export async function processEvent(
       if (event.eventType === "released") {
         recordVerifiedSessionCountedSync(tx, event.bookingId, booking.providerProfileId, Math.floor(Date.now() / 1000));
       }
+      // Issue #355: the money movement's ledger entry commits in the same
+      // transaction as the escrow-state write and the dedupe insert, so a
+      // replay writes neither and a crash writes neither.
+      writeDepositLedgerForChainEventSync(tx, booking, event.eventType, Math.floor(Date.now() / 1000));
     }
     return inserted;
   });

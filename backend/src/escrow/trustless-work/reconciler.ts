@@ -74,6 +74,7 @@ import {
 import type { BookingRow } from "../../db/bookings.js";
 import type { Db, DbOrTx } from "../../db/client.js";
 import type { DisputeOutcome, EscrowState } from "../../db/schema.js";
+import { writeReconcilerLedgerEntrySync } from "../../services/providerLedger.js";
 
 /**
  * The six lifecycle actions this story's (amended, Story 3.6-extended) I/O
@@ -381,7 +382,7 @@ export async function processEscrowRow(
   // genuine crash) must still propagate as a rejection, not be swallowed
   // into a misleading "anomaly" outcome that looks like nothing happened.
   let outcome: ProcessEscrowRowOutcome;
-  let transition: { action: EscrowLifecycleAction; escrowState: EscrowState; amount: bigint } | undefined;
+  let transition: { action: EscrowLifecycleAction; escrowState: EscrowState; amount: bigint; outcome?: DisputeOutcome; txHash: string | null } | undefined;
   try {
     const mismatch = checkEscrowMatchesBooking(booking, providerAddress, platformAddress, row);
     if (mismatch) {
@@ -414,7 +415,19 @@ export async function processEscrowRow(
               `balance ("${row.balance}") -- applying the recorded decision anyway`,
           );
         }
-        transition = { action: derivation.action, escrowState, amount };
+        const ledgerTxHash =
+          derivation.action === "resolved"
+            ? (recordedDecision?.txHash ?? null)
+            : derivation.action === "released"
+              ? (booking.escrowReleaseTxHash ?? null)
+              : null;
+        transition = {
+          action: derivation.action,
+          escrowState,
+          amount,
+          outcome: derivation.outcome,
+          txHash: ledgerTxHash,
+        };
         outcome = "applied"; // provisional -- corrected below once the write itself runs
       }
     }
@@ -457,6 +470,19 @@ export async function processEscrowRow(
       // state write that declines (booking already terminal) never counts.
       if (wrote && toApply.escrowState === "released") {
         recordVerifiedSessionCountedSync(tx, booking.id, booking.providerProfileId, Math.floor(Date.now() / 1000));
+      }
+      // Issue #355: a release or a dispute decision appends one ledger entry
+      // in this same transaction, keyed by the source event so a replay of the
+      // same row (or a second reconciler) can never append a second one.
+      if (wrote) {
+        writeReconcilerLedgerEntrySync(
+          tx,
+          booking,
+          toApply.action,
+          toApply.outcome,
+          toApply.txHash,
+          Math.floor(Date.now() / 1000),
+        );
       }
       return { inserted, wrote };
     });
