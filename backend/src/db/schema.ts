@@ -1207,6 +1207,7 @@ export const waitlistEvents = sqliteTable("waitlist_events", {
 
 export type WaitlistEventRow = typeof waitlistEvents.$inferSelect;
 
+/**
  * Singleton row for the Trustless Work circuit breaker. Serverless
  * invocations share this row through the restored SQLite database so a
  * new process per request still sees the same open/half-open/closed state.
