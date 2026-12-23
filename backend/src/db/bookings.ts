@@ -16,6 +16,11 @@ import {
   type DisputeReason,
   type EscrowState,
 } from "./schema.js";
+import {
+  writeBalanceCashCorrectionSync,
+  writeBalancePaidCashSync,
+  writeBalancePaidPlatformSync,
+} from "../services/providerLedger.js";
 
 /** `escrow_state` values the reconciler must never move a booking past --
  * once here, a booking is excluded from every future reconciliation poll
@@ -831,12 +836,24 @@ export async function setBalancePaymentBuiltHash(db: Db, id: string, hash: strin
  * treats a `false` here as a real failure (the payment already landed on
  * chain but could not be recorded), never a silent success, since its own
  * re-check just before submitting already ruled out the ordinary case. */
-export async function markBalancePaidPlatform(db: Db, id: string, txHash: string): Promise<boolean> {
-  const result = await db
-    .update(bookings)
-    .set({ balanceState: "paid_platform", balancePaymentTxHash: txHash, balancePaymentBuiltHash: null })
-    .where(and(eq(bookings.id, id), eq(bookings.balanceState, "unpaid")));
-  return result.changes > 0;
+export async function markBalancePaidPlatform(
+  db: Db,
+  id: string,
+  txHash: string,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<boolean> {
+  // Issue #355: the state change and its ledger entry commit together.
+  return db.transaction((tx) => {
+    const booking = tx.select().from(bookings).where(eq(bookings.id, id)).get();
+    const result = tx
+      .update(bookings)
+      .set({ balanceState: "paid_platform", balancePaymentTxHash: txHash, balancePaymentBuiltHash: null })
+      .where(and(eq(bookings.id, id), eq(bookings.balanceState, "unpaid")))
+      .run();
+    if (result.changes === 0 || !booking) return false;
+    writeBalancePaidPlatformSync(tx, booking, txHash, now);
+    return true;
+  });
 }
 
 /**
@@ -851,12 +868,23 @@ export async function markBalancePaidPlatform(db: Db, id: string, txHash: string
  * moment earlier). Returns `false` (never throws) when the row was no
  * longer `"unpaid"` -- the caller re-reads and refuses with the row's
  * actual current state. */
-export async function markBalancePaidCashIfUnpaid(db: Db, id: string): Promise<boolean> {
-  const result = await db
-    .update(bookings)
-    .set({ balanceState: "paid_cash", balancePaymentBuiltHash: null })
-    .where(and(eq(bookings.id, id), eq(bookings.balanceState, "unpaid")));
-  return result.changes > 0;
+export async function markBalancePaidCashIfUnpaid(
+  db: Db,
+  id: string,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<boolean> {
+  // Issue #355: the state change and its ledger entry commit together.
+  return db.transaction((tx) => {
+    const booking = tx.select().from(bookings).where(eq(bookings.id, id)).get();
+    const result = tx
+      .update(bookings)
+      .set({ balanceState: "paid_cash", balancePaymentBuiltHash: null })
+      .where(and(eq(bookings.id, id), eq(bookings.balanceState, "unpaid")))
+      .run();
+    if (result.changes === 0 || !booking) return false;
+    writeBalancePaidCashSync(tx, booking, now, "balance");
+    return true;
+  });
 }
 
 /**
@@ -1282,12 +1310,30 @@ export async function updateIntakeAnswersWhileHold(db: Db, bookingId: string, in
  * overwrites an existing figure (returns `false` instead) -- a change to a
  * recorded figure goes through {@link correctInPersonBalanceOnce}, which
  * keeps the old one. */
-export async function recordInPersonBalance(db: Db, bookingId: string, amount: string): Promise<boolean> {
-  const result = await db
-    .update(bookings)
-    .set({ inPersonBalanceAmount: amount })
-    .where(and(eq(bookings.id, bookingId), isNull(bookings.inPersonBalanceAmount)));
-  return result.changes > 0;
+export async function recordInPersonBalance(
+  db: Db,
+  bookingId: string,
+  amount: string,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<boolean> {
+  // Issue #355: recording the first in-person figure and its ledger entry
+  // commit together. The entry carries the recorded figure as paid in cash.
+  return db.transaction((tx) => {
+    const booking = tx.select().from(bookings).where(eq(bookings.id, bookingId)).get();
+    const result = tx
+      .update(bookings)
+      .set({ inPersonBalanceAmount: amount })
+      .where(and(eq(bookings.id, bookingId), isNull(bookings.inPersonBalanceAmount)))
+      .run();
+    if (result.changes === 0 || !booking) return false;
+    writeBalancePaidCashSync(
+      tx,
+      { id: booking.id, providerProfileId: booking.providerProfileId, balanceAmount: amount },
+      now,
+      "in_person",
+    );
+    return true;
+  });
 }
 
 /** Issue #149: the shop's one correction. In a single conditioned write it
@@ -1297,20 +1343,28 @@ export async function recordInPersonBalance(db: Db, bookingId: string, amount: s
  * corrected. Returns whether it applied, so two concurrent corrections can
  * never both land. */
 export async function correctInPersonBalanceOnce(db: Db, bookingId: string, amount: string, now: number): Promise<boolean> {
-  const result = await db
-    .update(bookings)
-    .set({
-      inPersonBalancePreviousAmount: sql`${bookings.inPersonBalanceAmount}`,
-      inPersonBalanceAmount: amount,
-      inPersonBalanceCorrectedAt: now,
-    })
-    .where(
-      and(
-        eq(bookings.id, bookingId),
-        eq(bookings.escrowState, "refunded"),
-        isNotNull(bookings.inPersonBalanceAmount),
-        isNull(bookings.inPersonBalanceCorrectedAt),
-      ),
-    );
-  return result.changes > 0;
+  // Issue #355: the original figure stays on the ledger and the correction is
+  // a second entry carrying only the delta -- both in the same transaction.
+  return db.transaction((tx) => {
+    const before = tx.select().from(bookings).where(eq(bookings.id, bookingId)).get();
+    const result = tx
+      .update(bookings)
+      .set({
+        inPersonBalancePreviousAmount: sql`${bookings.inPersonBalanceAmount}`,
+        inPersonBalanceAmount: amount,
+        inPersonBalanceCorrectedAt: now,
+      })
+      .where(
+        and(
+          eq(bookings.id, bookingId),
+          eq(bookings.escrowState, "refunded"),
+          isNotNull(bookings.inPersonBalanceAmount),
+          isNull(bookings.inPersonBalanceCorrectedAt),
+        ),
+      )
+      .run();
+    if (result.changes === 0 || !before || before.inPersonBalanceAmount === null) return false;
+    writeBalanceCashCorrectionSync(tx, before, amount, before.inPersonBalanceAmount, now);
+    return true;
+  });
 }
