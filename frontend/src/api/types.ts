@@ -918,3 +918,49 @@ export interface ProviderReview {
   comment: string | null;
   createdAt: number;
 }
+
+// ---------------------------------------------------------------------------
+// Issue #364: verified notification email, preferences & bounce notices
+// ---------------------------------------------------------------------------
+
+export type NotificationLocale = "en" | "tr";
+export type EmailDisableReason = "bounce" | "complaint";
+
+export type NotificationKind =
+  | "booking_locked"
+  | "booking_rescheduled"
+  | "booking_cancelled"
+  | "approval_needed"
+  | "booking_released"
+  | "dispute_opened"
+  | "dispute_resolved"
+  | "appointment_reminder"
+  | "hold_expiring"
+  | "waitlist_slot_offered";
+
+export interface NotificationEmailStatus {
+  email: string | null;
+  locale: NotificationLocale | null;
+  verified: boolean;
+  verifiedAt: number | null;
+  disabled: boolean;
+  disabledReason: EmailDisableReason | null;
+  disabledAt: number | null;
+  notice: string | null;
+  preferences: Record<NotificationKind, boolean>;
+}
+
+export interface UpdateNotificationEmailInput {
+  email: string;
+  locale?: NotificationLocale | null;
+}
+
+export interface UpdateNotificationEmailResponse extends NotificationEmailStatus {
+  confirmationSent: boolean;
+  cancelledPreviousTokens?: number;
+}
+
+export interface UpdateNotificationPreferencesInput {
+  locale?: NotificationLocale;
+  preferences?: Partial<Record<NotificationKind, boolean>>;
+}

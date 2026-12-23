@@ -287,6 +287,48 @@ const STATEMENTS: readonly string[] = [
     type TEXT NOT NULL,
     created_at INTEGER NOT NULL
   )`,
+  // Issue #364: verified notification email addresses, confirmation tokens,
+  // per-kind preferences and durable outbound notification queue.
+  `CREATE TABLE IF NOT EXISTS notification_emails (
+    wallet_address TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    locale TEXT,
+    verified_at INTEGER,
+    disabled_at INTEGER,
+    disabled_reason TEXT,
+    disabled_detail TEXT,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS email_confirmation_tokens (
+    token_hash TEXT PRIMARY KEY,
+    wallet_address TEXT NOT NULL,
+    email TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    consumed_at INTEGER,
+    cancelled_at INTEGER,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS notification_preferences (
+    wallet_address TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (wallet_address, kind)
+  )`,
+  `CREATE TABLE IF NOT EXISTS outbound_notifications (
+    id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    recipient_wallet TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    booking_id TEXT,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending',
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
 ];
 
 /** `true` when `table` already has a column named `column` -- `PRAGMA
@@ -609,4 +651,11 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "client_reminder_silenced")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN client_reminder_silenced INTEGER NOT NULL DEFAULT 0`);
   }
+  // Issue #364: calendar event revision counter (RFC 5545 SEQUENCE).
+  if (!hasColumn(sqlite, "bookings", "calendar_revision")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN calendar_revision INTEGER NOT NULL DEFAULT 0`);
+  }
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_notification_emails_email ON notification_emails(LOWER(email))`);
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_email_confirmation_tokens_wallet ON email_confirmation_tokens(wallet_address)`);
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_outbound_notifications_due ON outbound_notifications(state, next_attempt_at)`);
 }

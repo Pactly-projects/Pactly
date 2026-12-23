@@ -29,6 +29,7 @@ import { DepositPill } from "../../components/DepositPill";
 import { EscrowConfirmation } from "../../components/EscrowConfirmation";
 import { EscrowLane } from "../../components/EscrowLane";
 import { LocalCurrencyPanel, localDepositErrorMessage } from "../../components/LocalCurrencyPanel";
+import { NotificationEmailPanel } from "../../components/NotificationEmailPanel";
 import { LockButton } from "../../components/LockButton";
 import { IntakeAnswersForm } from "../../components/IntakeAnswersForm";
 import { lockBlockedReason as describeLockBlock } from "../../lib/intakeAnswers";
@@ -1303,6 +1304,7 @@ export function BookingPage() {
                   onChange={(event) => setClientEmail(event.target.value)}
                 />
               </div>
+              <NotificationEmailPanel session={session} role="client" />
               <div className="field" style={{ marginTop: "var(--space-4)" }}>
                 <label htmlFor="booking-client-email">Client email (optional)</label>
                 <input

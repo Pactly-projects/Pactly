@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { ApiError } from "../../api/client";
 import { useOwnProviderProfile, useUpdateProviderProfile } from "../../api/hooks";
 import { PageMasthead } from "../../components/PageMasthead";
+import { NotificationEmailPanel } from "../../components/NotificationEmailPanel";
 import { SignInPanel } from "../../components/SignInPanel";
 import { TryAmount } from "../../components/TryAmount";
 import {
@@ -219,6 +220,8 @@ export function ProfileEditorPage() {
         </button>
         {dirty && <span style={{ marginLeft: "var(--space-3)", fontSize: "var(--text-14)" }}>Unsaved</span>}
       </form>
+
+      <NotificationEmailPanel session={session} role="provider" />
 
       {showPreview && (
         <div className="modal-overlay" onClick={() => setShowPreview(false)}>

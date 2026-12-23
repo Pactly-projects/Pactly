@@ -127,12 +127,6 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * shop as not taking bookings and `holdSlot` refuses a new hold; existing
    * bookings, locks, releases and disputes are untouched. */
   bookingsPaused: integer("bookings_paused", { mode: "boolean" }).notNull().default(false),
-  /** An admin suspension (not the shop's own pause). Non-null while the
-   * shop is suspended: it is hidden from discovery and search and cannot
-   * take new bookings. Clearing both puts the shop back into discovery
-   * with no re-approval. Existing bookings are never touched. */
-  suspendedAt: integer("suspended_at"),
-  suspensionReason: text("suspension_reason"),
   /** Issue #128: notice text shown on public profile and booking page
    * until `noticeEndDate`. Non-null means the notice is active. */
   noticeText: text("notice_text").notNull().default(''),
@@ -150,13 +144,6 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * A client cancelling, a refund, or a dispute with any other reason never
    * touches it. */
   providerCancellationCount: integer("provider_cancellation_count").notNull().default(0),
-  /**
-   * Admin suspension of a shop: `suspendedAt` hides it from discovery and
-   * booking until cleared; `suspensionReason` is the latest reason an admin
-   * gave. Once cleared, the shop returns without a second approval.
-   */
-  suspendedAt: integer("suspended_at"),
-  suspensionReason: text("suspension_reason"),
   createdAt: integer("created_at").notNull(),
 });
 
@@ -551,6 +538,9 @@ export const bookings = sqliteTable("bookings", {
 
   /** Story 3.8: private note left by the client on this booking (up to 500 chars). Visible on the booking detail page to the shop and the client, never on the public profile or discovery. */
   note: text("note"),
+  /** Monotonic calendar revision counter incremented on reschedule/cancellation
+   * and emitted as the RFC 5545 VEVENT SEQUENCE value. */
+  calendarRevision: integer("calendar_revision").notNull().default(0),
 
   createdAt: integer("created_at").notNull(),
 });
@@ -1025,4 +1015,104 @@ export const escrowEvents = sqliteTable("escrow_events", {
   type: text("type", { enum: ["lock", "release", "dispute", "resolve"] }).notNull(),
   /** UTC epoch seconds -- the event's own wall-clock when it was recorded. */
   createdAt: integer("created_at").notNull(),
+});
+
+export const NOTIFICATION_LOCALES = ["en", "tr"] as const;
+export type NotificationLocale = (typeof NOTIFICATION_LOCALES)[number];
+
+export const EMAIL_DISABLE_REASONS = ["bounce", "complaint"] as const;
+export type EmailDisableReason = (typeof EMAIL_DISABLE_REASONS)[number];
+
+export const NOTIFICATION_KINDS = [
+  "booking_locked",
+  "booking_rescheduled",
+  "booking_cancelled",
+  "approval_needed",
+  "booking_released",
+  "dispute_opened",
+  "dispute_resolved",
+  "appointment_reminder",
+  "hold_expiring",
+  "waitlist_slot_offered",
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+export const OUTBOUND_NOTIFICATION_STATES = [
+  "pending",
+  "delivered",
+  "failed",
+  "abandoned",
+  "skipped",
+] as const;
+export type OutboundNotificationState = (typeof OUTBOUND_NOTIFICATION_STATES)[number];
+
+/**
+ * Issue #364: verified notification email address for a client or shop wallet.
+ * Unconfirmed rows (`verifiedAt === null`) never receive booking notifications
+ * -- only the single-use confirmation message. Bounces or complaints reported
+ * by the provider's webhook set `disabledAt` and `disabledReason` so delivery
+ * stops immediately and the app shows a notice to the user.
+ */
+export const notificationEmails = sqliteTable("notification_emails", {
+  walletAddress: text("wallet_address").primaryKey(),
+  email: text("email").notNull(),
+  /** `"en"` | `"tr"`, or `null` when unknown (renders English with a switch link). */
+  locale: text("locale", { enum: NOTIFICATION_LOCALES }),
+  /** UTC epoch seconds when confirmed via single-use link, or `null`. */
+  verifiedAt: integer("verified_at"),
+  /** UTC epoch seconds when disabled by a bounce or complaint webhook, or `null`. */
+  disabledAt: integer("disabled_at"),
+  disabledReason: text("disabled_reason", { enum: EMAIL_DISABLE_REASONS }),
+  disabledDetail: text("disabled_detail"),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+/**
+ * Issue #364: single-use confirmation tokens for email verification. Only the
+ * SHA-256 hash of the token is persisted. Changing an address cancels all
+ * pending tokens for the previous address (`cancelledAt`).
+ */
+export const emailConfirmationTokens = sqliteTable("email_confirmation_tokens", {
+  tokenHash: text("token_hash").primaryKey(),
+  walletAddress: text("wallet_address").notNull(),
+  email: text("email").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  consumedAt: integer("consumed_at"),
+  cancelledAt: integer("cancelled_at"),
+  createdAt: integer("created_at").notNull(),
+});
+
+/**
+ * Issue #364: per-wallet, per-kind email notification preferences.
+ * Absence of a row means enabled by default.
+ */
+export const notificationPreferences = sqliteTable(
+  "notification_preferences",
+  {
+    walletAddress: text("wallet_address").notNull(),
+    kind: text("kind", { enum: NOTIFICATION_KINDS }).notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.walletAddress, table.kind] })],
+);
+
+/**
+ * Issue #364: durable outbound notification queue for email delivery with
+ * retry, backoff and idempotency. Payloads never include intake answers,
+ * private notes or full wallet addresses.
+ */
+export const outboundNotifications = sqliteTable("outbound_notifications", {
+  id: text("id").primaryKey(),
+  idempotencyKey: text("idempotency_key").notNull().unique(),
+  recipientWallet: text("recipient_wallet").notNull(),
+  kind: text("kind", { enum: NOTIFICATION_KINDS }).notNull(),
+  bookingId: text("booking_id"),
+  payload: text("payload").notNull(),
+  state: text("state", { enum: OUTBOUND_NOTIFICATION_STATES }).notNull().default("pending"),
+  attemptCount: integer("attempt_count").notNull().default(0),
+  nextAttemptAt: integer("next_attempt_at").notNull(),
+  lastError: text("last_error"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
 });

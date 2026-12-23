@@ -171,6 +171,13 @@ import {
 } from "./services/bookingsExport.js";
 import { config } from "./config.js";
 import { applyRateLimits, type RateLimitSettings } from "./http/rateLimit.js";
+import { buildBookingCalendarEntry } from "./services/calendar.js";
+import {
+  createEmailTransport,
+  EmailNotificationService,
+  registerNotificationRoutes,
+  type NotificationTransport,
+} from "./notifications/index.js";
 import { DISPUTE_OUTCOMES, type DisputeOutcome, type DisputeReason } from "./db/schema.js";
 import { listEscrowEventsForParties } from "./db/escrowEvents.js";
 
@@ -427,6 +434,11 @@ export interface CreateAppOptions {
    * `config` and share one process-wide store. A test passes its own
    * `store`/`now` so counts never leak between tests. */
   rateLimit?: Partial<RateLimitSettings>;
+  /** Issue #364: optional override for outbound email transport (defaults to
+   * `createEmailTransport(config)` which keeps the log-only transport in dev). */
+  emailTransport?: NotificationTransport;
+  /** Optional override for the email bounce/complaint webhook HMAC secret. */
+  emailWebhookSecret?: string;
 }
 
 export function createApp(db: Db, options: CreateAppOptions = {}): App {
@@ -1729,30 +1741,25 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-/** Issue #26: an ICS calendar file for a locked booking. Only the booking's
- * own client or provider may download it, and only once the booking is
- * locked (a hold that is not yet locked does not offer the file). The file
- * carries the start, the duration, the shop name and the booking URL -- and
- * nothing from the escrow (no deposit transaction, no wallet secret). */
-function escapeIcsText(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\n/g, "\\n");
-}
-
-function formatIcsTime(epochSeconds: number): string {
-  const d = new Date(epochSeconds * 1000);
-  const pad = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
-}
-
+/** Issue #26 / #352 / #364: an ICS calendar file for a booking, built by the
+ * shared calendar module (`services/calendar.ts`). Only the booking's own
+ * client or provider may download it. Locked and disputed bookings serve a
+ * CONFIRMED invite; refunded/cancelled bookings serve a CANCELLED entry with
+ * the same UID so calendar apps remove the appointment. */
 app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   const bookingId = c.req.param("id");
   if (!bookingId) {
     return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
   }
   try {
-    const { booking } = await getBookingForClientOrProvider(db, bookingId, c.get("walletAddress"));
-    if (booking.escrowState !== "locked") {
-      return c.json({ code: "BOOKING_STATE", message: "An ICS download is only offered for a locked booking." }, 409);
+    const wallet = c.get("walletAddress");
+    const { booking, role } = await getBookingForClientOrProvider(db, bookingId, wallet);
+    if (
+      booking.escrowState !== "locked" &&
+      booking.escrowState !== "disputed" &&
+      booking.escrowState !== "refunded"
+    ) {
+      return c.json({ code: "BOOKING_STATE", message: "An ICS download is only offered for a locked or cancelled booking." }, 409);
     }
     const profile = await getProviderProfileById(db, booking.providerProfileId);
     if (!profile) {
@@ -1763,28 +1770,30 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     if (startsAt === null) {
       return c.json({ code: "BOOKING_STATE", message: "This booking has no appointment time on record." }, 409);
     }
-    const endsAt = startsAt + profile.sessionLengthMinutes * 60;
-    const nowIcs = formatIcsTime(Math.floor(Date.now() / 1000));
-    const ics = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//Pactly//Booking//EN",
-      "CALSCALE:GREGORIAN",
-      "BEGIN:VEVENT",
-      `UID:${bookingId}@pactly`,
-      `DTSTAMP:${nowIcs}`,
-      `DTSTART:${formatIcsTime(startsAt)}`,
-      `DTEND:${formatIcsTime(endsAt)}`,
-      `SUMMARY:Pactly appointment — ${escapeIcsText(profile.displayName || profile.id)}`,
-      `DESCRIPTION:Pactly booking ${escapeIcsText(bookingId)}. Deposit held in escrow by Trustless Work.`,
-      `URL:https://${config.pactlyHomeDomain}/book/${booking.providerProfileId}?slot=${startsAt}`,
-      "END:VEVENT",
-      "END:VCALENDAR",
-    ].join("\r\n");
-    return new Response(ics, {
+    const appBaseUrl = config.emailAppBaseUrl || `https://${config.pactlyHomeDomain}`;
+    const reminderMinutesBefore = profile.reminderTiming === "same-morning" ? 120 : 24 * 60;
+    const entry = buildBookingCalendarEntry({
+      bookingId,
+      providerProfileId: booking.providerProfileId,
+      shopName: profile.displayName || profile.id,
+      startsAt,
+      durationMinutes: profile.sessionLengthMinutes,
+      sequence: booking.calendarRevision ?? 0,
+      status: booking.escrowState === "refunded" ? "cancelled" : "confirmed",
+      updatedAt: Math.floor(Date.now() / 1000),
+      sessionFormat: profile.sessionFormat,
+      location: profile.location,
+      shopTimezone: profile.timezone || profile.timeZone,
+      escrowPath: booking.escrowContractId ? "trustless-work" : "pactly-contract",
+      appBaseUrl,
+      audience: role,
+      clientWalletAddress: role === "provider" ? booking.clientWalletAddress : undefined,
+      reminderMinutesBefore,
+    });
+    return new Response(entry.content, {
       headers: {
-        "content-type": "text/calendar; charset=utf-8",
-        "content-disposition": `attachment; filename="pactly-${bookingId}.ics"`,
+        "content-type": entry.contentType,
+        "content-disposition": `attachment; filename="${entry.filename}"`,
       },
     });
   } catch (error) {
@@ -3094,6 +3103,23 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       }
       throw error;
     }
+  });
+
+  const emailService = new EmailNotificationService({
+    transport: options.emailTransport ?? createEmailTransport(config),
+    from: config.emailFrom,
+    appBaseUrl: config.emailAppBaseUrl || `https://${config.pactlyHomeDomain}`,
+    signingSecret: config.pactlyAuthSigningSecret,
+    confirmRateLimitMax: config.emailConfirmRateLimitMax,
+    confirmRateLimitWindowSeconds: config.emailConfirmRateLimitWindowSeconds,
+  });
+
+  registerNotificationRoutes(app, {
+    db,
+    service: emailService,
+    requireAuth: requirePactlyAuth,
+    webhookSecret: options.emailWebhookSecret ?? config.emailWebhookSecret,
+    trustProxy: config.trustProxy,
   });
 
   return app;

@@ -15,10 +15,12 @@ import { config } from "./config.js";
 import type { Db } from "./db/client.js";
 import { expireHolds } from "./services/booking.js";
 import { realListEscrows, runReconcilerOnce } from "./escrow/trustless-work/reconciler.js";
+import { createEmailTransport, EmailNotificationService, type NotificationTransport } from "./notifications/index.js";
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
 
 const RECONCILER_INTERVAL_MS = 15_000;
 const HOLD_EXPIRY_INTERVAL_MS = 30_000;
+const NOTIFICATION_INTERVAL_MS = 15_000;
 
 function defaultLog(message: string): void {
   console.error(message);
@@ -50,6 +52,9 @@ export interface StartRunnerOptions {
   log?: (message: string) => void;
   reconcilerIntervalMs?: number;
   holdExpiryIntervalMs?: number;
+  notificationIntervalMs?: number;
+  /** Optional override for the outbound notification email transport. */
+  emailTransport?: NotificationTransport;
   /** Overrides the reconciler's own `listEscrows` read seam -- defaults to
    * the real Trustless Work call. A test injects a fake here to exercise a
    * real reconciler tick (moving a booking to `locked`, or throwing) without
@@ -83,12 +88,22 @@ export function startRunner(db: Db, options: StartRunnerOptions = {}): RunnerHan
   const log = options.log ?? defaultLog;
   const reconcilerIntervalMs = options.reconcilerIntervalMs ?? RECONCILER_INTERVAL_MS;
   const holdExpiryIntervalMs = options.holdExpiryIntervalMs ?? HOLD_EXPIRY_INTERVAL_MS;
+  const notificationIntervalMs = options.notificationIntervalMs ?? NOTIFICATION_INTERVAL_MS;
   const trustlessWorkConfigComplete = options.reconcilerConfigComplete ?? defaultTrustlessWorkConfigComplete;
   const listEscrows = options.listEscrows ?? realListEscrows();
+  const emailService = new EmailNotificationService({
+    transport: options.emailTransport ?? createEmailTransport(config, log),
+    from: config.emailFrom,
+    appBaseUrl: config.emailAppBaseUrl || `https://${config.pactlyHomeDomain}`,
+    signingSecret: config.pactlyAuthSigningSecret,
+    confirmRateLimitMax: config.emailConfirmRateLimitMax,
+    confirmRateLimitWindowSeconds: config.emailConfirmRateLimitWindowSeconds,
+  });
 
   let stopped = false;
   let reconcilerTimer: NodeJS.Timeout | undefined;
   let holdExpiryTimer: NodeJS.Timeout | undefined;
+  let notificationTimer: NodeJS.Timeout | undefined;
   let warnedConfigIncomplete = false;
 
   function scheduleReconciler(): void {
@@ -140,14 +155,37 @@ export function startRunner(db: Db, options: StartRunnerOptions = {}): RunnerHan
     holdExpiryTimer.unref?.();
   }
 
+  function scheduleNotifications(): void {
+    if (stopped) return;
+    notificationTimer = setTimeout(async () => {
+      await runTickIsolated(
+        "notifications",
+        async () => {
+          const result = await emailService.deliverDueNotifications(db);
+          if (result.delivered > 0 || result.failed > 0 || result.abandoned > 0) {
+            log(
+              `[runner] notifications tick: delivered=${result.delivered} retried=${result.retried} ` +
+                `failed=${result.failed} abandoned=${result.abandoned} skipped=${result.skipped}`,
+            );
+          }
+        },
+        log,
+      );
+      scheduleNotifications();
+    }, notificationIntervalMs);
+    notificationTimer.unref?.();
+  }
+
   scheduleReconciler();
   scheduleHoldExpiry();
+  scheduleNotifications();
 
   return {
     stop: () => {
       stopped = true;
       if (reconcilerTimer) clearTimeout(reconcilerTimer);
       if (holdExpiryTimer) clearTimeout(holdExpiryTimer);
+      if (notificationTimer) clearTimeout(notificationTimer);
     },
   };
 }
@@ -166,6 +204,21 @@ export async function runRunnerTicksOnce(db: Db, options: StartRunnerOptions = {
     "hold-expiry",
     async () => {
       expireHolds(db, Math.floor(Date.now() / 1000), log);
+    },
+    log,
+  );
+  await runTickIsolated(
+    "notifications",
+    async () => {
+      const emailService = new EmailNotificationService({
+        transport: options.emailTransport ?? createEmailTransport(config, log),
+        from: config.emailFrom,
+        appBaseUrl: config.emailAppBaseUrl || `https://${config.pactlyHomeDomain}`,
+        signingSecret: config.pactlyAuthSigningSecret,
+        confirmRateLimitMax: config.emailConfirmRateLimitMax,
+        confirmRateLimitWindowSeconds: config.emailConfirmRateLimitWindowSeconds,
+      });
+      await emailService.deliverDueNotifications(db);
     },
     log,
   );

@@ -58,6 +58,10 @@ import type {
   CashOutView,
   DepositWeekTotals,
   VerifiedSessionsResponse,
+  NotificationEmailStatus,
+  UpdateNotificationEmailInput,
+  UpdateNotificationEmailResponse,
+  UpdateNotificationPreferencesInput,
 } from "./types";
 import type { Session } from "../wallet";
 
@@ -1025,6 +1029,59 @@ export function useUpdateProviderProfile(session: Session | undefined) {
     onSuccess: (profile) => {
       queryClient.setQueryData(OWN_PROVIDER_KEY(session?.walletAddress), profile);
       void queryClient.invalidateQueries({ queryKey: PROVIDER_INSIGHTS_KEY(session?.walletAddress) });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Issue #364: verified booking email notifications, preferences & notices
+// ---------------------------------------------------------------------------
+
+const NOTIFICATION_EMAIL_KEY = (walletAddress: string | undefined) =>
+  ["me", "notifications", "email", walletAddress] as const;
+
+export function useNotificationEmailStatus(session: Session | undefined) {
+  return useQuery({
+    queryKey: NOTIFICATION_EMAIL_KEY(session?.walletAddress),
+    queryFn: () => apiGet<NotificationEmailStatus>("/me/notifications/email", session?.token),
+    enabled: Boolean(session),
+    retry: false,
+  });
+}
+
+export function useUpdateNotificationEmail(session: Session | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateNotificationEmailInput) =>
+      apiPut<UpdateNotificationEmailResponse>("/me/notifications/email", input, session?.token),
+    onSuccess: (data) => {
+      queryClient.setQueryData(NOTIFICATION_EMAIL_KEY(session?.walletAddress), data);
+    },
+  });
+}
+
+export function useResendNotificationEmailConfirmation(session: Session | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiPost<UpdateNotificationEmailResponse>("/me/notifications/email/resend", {}, session?.token),
+    onSuccess: (data) => {
+      queryClient.setQueryData(NOTIFICATION_EMAIL_KEY(session?.walletAddress), data);
+    },
+  });
+}
+
+export function useUpdateNotificationPreferences(session: Session | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateNotificationPreferencesInput) =>
+      apiPut<Pick<NotificationEmailStatus, "locale" | "preferences">>(
+        "/me/notifications/preferences",
+        input,
+        session?.token,
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: NOTIFICATION_EMAIL_KEY(session?.walletAddress) });
     },
   });
 }

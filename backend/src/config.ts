@@ -190,6 +190,35 @@ export interface Config {
    * (which overwrites that header) and off elsewhere, where a client could
    * set it to anything. */
   trustProxy: boolean;
+  /** Outbound booking email transport (`"log"` for local dev, `"smtp"` or
+   * `"http"` for real delivery). Defaults to `"log"` so existing setups
+   * never send external mail by accident. */
+  emailTransport: "log" | "smtp" | "http";
+  /** RFC 5322 From header for outbound booking emails. */
+  emailFrom: string;
+  /** SMTP host/port/auth when `emailTransport === "smtp"` (e.g. a local
+   * mail catcher on 127.0.0.1:1025). */
+  emailSmtpHost: string;
+  emailSmtpPort: number;
+  emailSmtpUser: string;
+  emailSmtpPass: string;
+  emailSmtpSecure: boolean;
+  /** HTTP provider endpoint and API key when `emailTransport === "http"`. */
+  emailApiUrl: string;
+  emailApiKey: string;
+  /** Shared HMAC-SHA256 secret used to verify bounce/complaint webhooks. */
+  emailWebhookSecret: string;
+  /** Public base URL used for links in emails (confirm, unsubscribe, booking). */
+  emailAppBaseUrl: string;
+  /** Rate limit on email confirmation requests per wallet/IP. */
+  emailConfirmRateLimitMax: number;
+  emailConfirmRateLimitWindowSeconds: number;
+}
+
+function optionalEmailTransport(name: string, fallback: "log" | "smtp" | "http"): "log" | "smtp" | "http" {
+  const raw = optional(name, fallback).toLowerCase();
+  if (raw === "log" || raw === "smtp" || raw === "http") return raw;
+  throw new ConfigError(`Environment variable ${name} must be log, smtp or http, got "${raw}"`);
 }
 
 function loadConfig(): Config {
@@ -217,6 +246,19 @@ function loadConfig(): Config {
     rateLimitDiscoveryMax: optionalPositiveInt("PACTLY_RATE_LIMIT_DISCOVERY_MAX", 120),
     rateLimitBookingMax: optionalPositiveInt("PACTLY_RATE_LIMIT_BOOKING_MAX", 300),
     trustProxy: optionalBoolean("PACTLY_TRUST_PROXY", process.env.VERCEL === "1"),
+    emailTransport: optionalEmailTransport("PACTLY_EMAIL_TRANSPORT", "log"),
+    emailFrom: optional("PACTLY_EMAIL_FROM", "Pactly <no-reply@pactly.example>"),
+    emailSmtpHost: optional("PACTLY_EMAIL_SMTP_HOST", ""),
+    emailSmtpPort: optionalPositiveInt("PACTLY_EMAIL_SMTP_PORT", 1025),
+    emailSmtpUser: optional("PACTLY_EMAIL_SMTP_USER", ""),
+    emailSmtpPass: optional("PACTLY_EMAIL_SMTP_PASS", ""),
+    emailSmtpSecure: optionalBoolean("PACTLY_EMAIL_SMTP_SECURE", false),
+    emailApiUrl: optional("PACTLY_EMAIL_API_URL", ""),
+    emailApiKey: optional("PACTLY_EMAIL_API_KEY", ""),
+    emailWebhookSecret: optional("PACTLY_EMAIL_WEBHOOK_SECRET", ""),
+    emailAppBaseUrl: optional("PACTLY_APP_BASE_URL", ""),
+    emailConfirmRateLimitMax: optionalPositiveInt("PACTLY_EMAIL_CONFIRM_RATE_LIMIT_MAX", 5),
+    emailConfirmRateLimitWindowSeconds: optionalPositiveInt("PACTLY_EMAIL_CONFIRM_RATE_LIMIT_WINDOW_SECONDS", 3600),
   };
 }
 
