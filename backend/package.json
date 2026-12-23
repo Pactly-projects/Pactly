@@ -13,13 +13,16 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "seed:demo": "tsx src/seed/demo.ts",
-    "demo:reset": "tsx src/seed/reset.ts"
+    "demo:reset": "tsx src/seed/reset.ts",
+    "openapi": "tsx scripts/generateOpenApi.ts",
+    "openapi:check": "tsx scripts/generateOpenApi.ts --check"
   },
   "dependencies": {
     "@hono/node-server": "2.1.1",
     "@simplewebauthn/server": "^14.0.2",
     "@stellar/stellar-sdk": "17.1.0",
     "@trustless-work/escrow-js": "1.0.0-beta.1",
+    "ajv": "^8.20.0",
     "better-sqlite3": "13.0.3",
     "drizzle-orm": "0.45.2",
     "hono": "4.13.8",
@@ -30,6 +33,7 @@
   "devDependencies": {
     "@types/better-sqlite3": "7.6.13",
     "@types/node": "22.20.3",
+    "openapi-typescript": "^7.13.0",
     "tsx": "4.23.13",
     "typescript": "5.9.3"
   }

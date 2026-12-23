@@ -1,3 +1,4 @@
+import type { BookingView } from "../api/types";
 import { useEffect, useRef, useState } from "react";
 
 import { ApiError } from "../api/client";
@@ -11,7 +12,6 @@ import {
   releaseDeposit,
   submitBalancePayment,
   submitSignedTransaction,
-  withdrawDispute,
 } from "../api/hooks";
 import { isDisputeWindowOpen } from "../lib/serverDispute";
 import { isFreeCancelOpen } from "../lib/serverCancel";
@@ -34,7 +34,7 @@ import type {
 export interface BookingActionsProps {
   viewer: "client" | "provider";
   id: string;
-  escrowState: "locked" | "released" | "refunded" | null;
+  escrowState: BookingView["escrowState"];
   lifecycle: BookingLifecycle;
   /** Story 3.6 (review round): while set, every action hides itself in
    * favor of a plain "waiting" notice -- a signed transaction for this
@@ -69,9 +69,7 @@ export interface BookingActionsProps {
    * Resynced on each refetch. */
   serverTime?: number;
   session?: Session;
-  /** Issue #44: the wallet address that opened the dispute (when one is
-   * open and unresolved). Used to show "Withdraw dispute" to the opener
-   * only. */
+  /** Wallet which opened the current dispute. */
   disputeOpenedByWallet?: string | null;
   /** Issue #158: the address stored for this booking's shop, shown (and
    * copyable) on the booking for the client and the shop alike. Never a
@@ -126,7 +124,7 @@ function policyStatement(suggestedOutcome: "refund-client" | "pay-provider" | un
   return "Your booking policy has no automatic outcome for a plain disagreement.";
 }
 
-type ActionKind = "complete" | "approve" | "release" | "withdraw-dispute";
+type ActionKind = "complete" | "approve" | "release";
 
 type DisputeStep =
   | { kind: "idle" }
@@ -181,7 +179,6 @@ export function BookingActions({
   cancelDeadline,
   serverTime,
   session,
-  disputeOpenedByWallet,
   receivingAddress,
   onActionSubmitted,
   onUnauthorized,
@@ -220,7 +217,6 @@ export function BookingActions({
    * the dispute before confirming it. */
   const [disputeNote, setDisputeNote] = useState("");
   const [disputeEvidenceHash, setDisputeEvidenceHash] = useState("");
-  const [withdrawConfirm, setWithdrawConfirm] = useState(false);
   const formatTryAmount = useFormatTry();
 
   function describeFailure(error: unknown): string {
@@ -504,30 +500,6 @@ export function BookingActions({
     }
   }
 
-  async function handleWithdrawDispute(): Promise<void> {
-    if (!session || busyAction) return;
-    setBusyAction("withdraw-dispute");
-    setNotice(undefined);
-    setWithdrawConfirm(false);
-    try {
-      const result = await withdrawDispute(id, session);
-      if (result.escrowState === "locked") {
-        setNotice({ text: "Dispute withdrawn. The booking is back to locked." });
-      } else {
-        setNotice({ text: "Dispute could not be withdrawn -- it may have already been resolved." });
-      }
-      onActionSubmitted?.();
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        onUnauthorized?.();
-        return;
-      }
-      setNotice({ text: describeFailure(error), alert: true });
-    } finally {
-      setBusyAction(undefined);
-    }
-  }
-
   const action = lifecycle.action;
   const isPending = Boolean(pendingAction);
   const canAct = Boolean(session) && escrowState === "locked" && !isPending;
@@ -550,13 +522,6 @@ export function BookingActions({
   const canPayBalance = canAct && viewer === "client" && balanceState === "unpaid" && hasBalanceToPay && appointmentNotStarted && !verifyingBalance;
   const canMarkCash = canAct && viewer === "provider" && balanceState === "unpaid" && hasBalanceToPay;
   const canMarkArrived = canAct && viewer === "provider" && arrivedAt === null && !appointmentNotStarted;
-  // Issue #44: can withdraw dispute if the viewer is the opener and the dispute is unresolved
-  const canWithdrawDispute = session != null &&
-    escrowState !== "refunded" &&
-    escrowState !== "released" &&
-    lifecycle.action === "disputed" &&
-    disputeOpenedByWallet === session.walletAddress &&
-    !isPending;
   const isBusy = busyAction !== undefined;
 
   if (isPending) {
@@ -829,25 +794,7 @@ export function BookingActions({
         </p>
       )}
 
-      {canWithdrawDispute && disputeStep.kind === "idle" && (
-        <div className="booking-card__dispute-panel">
-          <p>You opened this dispute. You can withdraw it to restore the booking to locked -- the deposit stays where it was, and the dispute note remains on record.</p>
-          {withdrawConfirm ? (
-            <div className="booking-card__actions">
-              <button type="button" className="button-primary" disabled={isBusy} onClick={() => void handleWithdrawDispute()}>
-                {busyAction === "withdraw-dispute" ? "Withdrawing…" : "Confirm withdrawal"}
-              </button>
-              <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setWithdrawConfirm(false)}>
-                Never mind
-              </button>
-            </div>
-          ) : (
-            <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setWithdrawConfirm(true)}>
-              Withdraw dispute
-            </button>
-          )}
-        </div>
-      )}
+
     </div>
   );
 }

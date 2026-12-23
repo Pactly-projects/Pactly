@@ -74,14 +74,14 @@ export function ProofPage() {
           </div>
           <div className="booking-card__amount-row">
             <dt>Contract</dt>
-            <dd className="tabular-nums" title={data.contractId}>
-              {shortenStellarId(data.contractId)}
+            <dd className="tabular-nums" title={data.contractId ?? undefined}>
+              {data.contractId ? shortenStellarId(data.contractId) : "—"}
             </dd>
           </div>
         </dl>
 
         <EscrowProof
-          contractId={data.contractId}
+          contractId={data.contractId ?? undefined}
           released={data.status === "released"}
           releaseTxHash={data.releaseTxHash}
         />

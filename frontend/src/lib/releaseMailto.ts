@@ -1,10 +1,11 @@
+import type { BookingView } from "../api/types";
 import { formatSlotDay, formatSlotTime } from "./time";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export interface ReleaseMailtoInput {
   /** Escrow state from the booking payload. Mailto only when `"released"`. */
-  escrowState: "locked" | "released" | "refunded" | null;
+  escrowState: BookingView["escrowState"];
   /** Optional client email on the booking. Absent/empty → no mailto. */
   clientEmail: string | null | undefined;
   /** Issue #150: Optional one-off recipient typed by the shop on release. */
