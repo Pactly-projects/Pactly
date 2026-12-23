@@ -848,6 +848,15 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "waitlist_entries", "last_offered_slot_id")) {
     sqlite.exec(`ALTER TABLE waitlist_entries ADD COLUMN last_offered_slot_id TEXT`);
   }
+  if (!hasColumn(sqlite, "bookings", "escrow_live_until")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_live_until INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "escrow_extend_tx_hash")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_extend_tx_hash TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "escrow_entry_archived")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_entry_archived INTEGER NOT NULL DEFAULT 0`);
+  }
   if (!hasColumn(sqlite, "bookings", "anchor_deposit_needs_reauth")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_deposit_needs_reauth INTEGER NOT NULL DEFAULT 0`);
   }
