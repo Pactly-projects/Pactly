@@ -1,0 +1,39 @@
+name: Contract quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contract-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Installs what rust-toolchain.toml pins.
+      - run: rustup toolchain install
+      - run: cargo fetch --locked --manifest-path contracts/escrow/Cargo.toml
+      - run: npm run contracts:fmt
+      - run: npm run contracts:lint
+      - run: npm run contracts:wasm
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: contract-wasm-report
+          path: contracts/escrow/target/wasm-report.json
+          if-no-files-found: ignore

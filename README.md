@@ -354,6 +354,7 @@ npm test                       # contract tests, then any workspace tests
 npm run -w backend typecheck   # backend type-check only
 npm run contracts:test         # cargo test in contracts/escrow (the pre-pivot contract)
 npm run contracts:build        # release wasm build of the pre-pivot contract
+npm run contracts:quality      # contract formatting, clippy, wasm size and digest -- see contracts/escrow/README.md
 npm run --silent setup:testnet # fund demo accounts/trustlines -- see scripts/README.md
 ```
 

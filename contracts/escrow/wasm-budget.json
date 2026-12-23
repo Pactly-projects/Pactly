@@ -1,0 +1,5 @@
+{
+  "budgetBytes": 34573,
+  "toleranceBytes": 512,
+  "reason": "Size of the release build when the budget was introduced."
+}

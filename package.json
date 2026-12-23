@@ -22,6 +22,10 @@
     "test": "npm run contracts:test && npm run test --workspaces --if-present",
     "contracts:build": "cargo build --manifest-path contracts/escrow/Cargo.toml --target wasm32v1-none --release",
     "contracts:test": "cargo test --manifest-path contracts/escrow/Cargo.toml",
+    "contracts:fmt": "cargo fmt --check --manifest-path contracts/escrow/Cargo.toml",
+    "contracts:lint": "cargo clippy --locked --all-targets --manifest-path contracts/escrow/Cargo.toml -- -D warnings",
+    "contracts:wasm": "npm run --silent contracts:wasm -w scripts",
+    "contracts:quality": "npm run contracts:fmt && npm run contracts:lint && npm run contracts:wasm",
     "setup:testnet": "npm run --silent setup:testnet -w scripts",
     "demo:reset": "npm run demo:reset -w backend"
   },
