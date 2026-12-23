@@ -18,6 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runRunnerTicksOnce, startRunner } from "../src/runner.js";
+import { configureTrustlessWorkCircuit, resetTrustlessWorkCircuit } from "../src/escrow/trustless-work/circuit.js";
+import { saveCircuitRecord } from "../src/db/trustlessWorkCircuit.js";
 import { openDatabase, type Db } from "../src/db/client.js";
 import { getJob, listJobStatus, tryAcquireJobLease } from "../src/db/jobs.js";
 import { JOB_NAMES, type JobContext, type JobDefinition } from "../src/jobs/registry.js";
@@ -358,9 +360,12 @@ test("failures back off instead of retrying at the base interval", async () => {
     // it the delays go 20, 40, 80, 160 ms.
     assert.ok(starts.length >= 3 && starts.length <= 7, `got ${starts.length} runs`);
     const gaps = starts.slice(1).map((at, index) => at - starts[index]!);
-    for (let index = 1; index < gaps.length; index += 1) {
-      assert.ok(gaps[index]! >= gaps[index - 1]! * 1.5, `gaps must grow: ${gaps.join(", ")}`);
-    }
+    // Timers fire late on a busy machine, never early: each gap is at least
+    // its nominal delay, and the delays double.
+    gaps.forEach((gap, index) => {
+      assert.ok(gap >= 20 * 2 ** index - 2, `gap ${index} is below its backoff: ${gaps.join(", ")}`);
+    });
+    assert.ok(gaps.at(-1)! >= gaps[0]! * 2, `gaps must grow: ${gaps.join(", ")}`);
     const row = getJob(result.db, "flaky");
     assert.equal(row?.consecutiveFailures, starts.length);
     assert.match(row?.lastError ?? "", /upstream down/);
@@ -503,6 +508,40 @@ test("GET /admin/jobs lists the job table to an admin and 404s for anyone else",
       config.adminWallets.splice(config.adminWallets.indexOf(admin), 1);
     }
   } finally {
+    closeDatabase(result);
+  }
+});
+
+test("runRunnerTicksOnce skips the reconciler when the circuit is open", async () => {
+  resetTrustlessWorkCircuit();
+  const result = openTestDatabase();
+  try {
+    const providerProfileId = await seedProviderProfile(result);
+    const bookingId = await seedBooking(result, { providerProfileId });
+    await updateEscrowContractId(result.db, bookingId, fakeContractId());
+    configureTrustlessWorkCircuit({ db: result.db, failureThreshold: 1, openMs: 60_000 });
+    await saveCircuitRecord(result.db, {
+      state: "open",
+      consecutiveFailures: 5,
+      openedAtMs: Date.now(),
+      probeInFlight: false,
+      lastReconcileAtMs: null,
+    });
+
+    let listed = false;
+    const logs: string[] = [];
+    await runRunnerTicksOnce(result.db, {
+      log: (message) => logs.push(message),
+      reconcilerConfigComplete: () => true,
+      listEscrows: async () => {
+        listed = true;
+        return { data: [], hasMore: false, nextCursor: null };
+      },
+    });
+    assert.equal(listed, false, "an open breaker must skip the Trustless Work list call");
+    assert.ok(logs.some((message) => message.includes("circuit is open")));
+  } finally {
+    resetTrustlessWorkCircuit();
     closeDatabase(result);
   }
 });

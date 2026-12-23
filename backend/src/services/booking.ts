@@ -46,6 +46,7 @@ import { and, eq, gte, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { config } from "../config.js";
 import { isWithinBookingWindow } from "./bookingWindow.js";
 import { defaultEscrowAdapter } from "../escrow/trustless-work/client.js";
+import { isTrustlessWorkUnavailable } from "../escrow/trustless-work/circuit.js";
 import {
   getEscrowLifecycle,
   getEscrowLifecycleForBookings,
@@ -2546,6 +2547,9 @@ export interface BookingView {
   /** UTC epoch seconds of the booking's last successful chain reconcile,
    * or `null` when no successful chain read has completed yet. */
   lastReconciledAt: number | null;
+  /** True when Trustless Work is unavailable and this view is the last
+   * database snapshot rather than a fresh chain read. */
+  stale: boolean;
   provider: BookingProviderSummary;
   /** Story 3.7: the on-chain transaction hash once the balance was paid
    * through Pactly (`null` otherwise -- unpaid, or paid in cash, which has
@@ -2737,6 +2741,7 @@ export async function getBookingView(
     cancelDeadline: booking.cancelDeadline,
     serverTime: now,
     lastReconciledAt: booking.escrowReconciledAt,
+    stale: await isTrustlessWorkUnavailable(),
     provider: profile
       ? { id: profile.id, displayName: profile.displayName, title: profile.title }
       : { id: booking.providerProfileId, displayName: "", title: "" },
@@ -3082,6 +3087,9 @@ export interface BookingListItemBase {
   /** Issue #158: the address stored for this booking's shop, which is what
    * the escrow releases to. `null` only when the shop's profile is gone. */
   receivingAddress: string | null;
+  /** True when Trustless Work is unavailable and this list item is served
+   * from the last database snapshot. */
+  stale: boolean;
 }
 
 export interface ClientBookingListItem extends BookingListItemBase {
@@ -3155,6 +3163,7 @@ function toBookingListItemBase(
   lifecycle: EscrowLifecycle | undefined,
   now: number,
   reminderShown: boolean = false,
+  stale: boolean = false,
 ): BookingListItemBase {
   return {
     id: booking.id,
@@ -3180,6 +3189,7 @@ function toBookingListItemBase(
     noFurtherReminder: isBookingCancelled(booking, lifecycle),
     clientReminderSilenced: Boolean(booking.clientReminderSilenced),
     receivingAddress: null,
+    stale,
   };
 }
 
@@ -3236,10 +3246,11 @@ export async function listBookingsForClient(
     }
   }
 
+  const stale = await isTrustlessWorkUnavailable();
   const items: ClientBookingListItem[] = rows.map(({ booking, slotStartsAt }) => {
     const profile = profileById.get(booking.providerProfileId);
     return {
-      ...toBookingListItemBase(booking, slotStartsAt, lifecycleByBooking.get(booking.id), now, remindersShown.has(booking.id)),
+      ...toBookingListItemBase(booking, slotStartsAt, lifecycleByBooking.get(booking.id), now, remindersShown.has(booking.id), stale),
       provider: profile
         ? { id: profile.id, displayName: profile.displayName, title: profile.title }
         : { id: booking.providerProfileId, displayName: "", title: "" },
@@ -3303,8 +3314,9 @@ export async function listBookingsForProvider(
     }
   }
 
+  const stale = await isTrustlessWorkUnavailable();
   const items: ProviderBookingListItem[] = rows.map(({ booking, slotStartsAt }) => ({
-    ...toBookingListItemBase(booking, slotStartsAt, lifecycleByBooking.get(booking.id), now, remindersShown.has(booking.id)),
+    ...toBookingListItemBase(booking, slotStartsAt, lifecycleByBooking.get(booking.id), now, remindersShown.has(booking.id), stale),
     clientWalletAddress: booking.clientWalletAddress,
     clientEmail: booking.clientEmail ?? null,
     intakeAnswers: parseIntakeAnswers(booking.intakeAnswers),

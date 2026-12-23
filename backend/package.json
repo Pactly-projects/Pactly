@@ -19,6 +19,9 @@
     "demo:reset": "tsx src/seed/reset.ts",
     "field-crypto": "tsx src/db/fieldCryptoCli.ts",
     "purge": "tsx src/jobs/purgeCli.ts",
+    "db:backup": "tsx src/db/maintenanceCli.ts backup",
+    "db:check": "tsx src/db/maintenanceCli.ts check",
+    "db:restore": "tsx src/db/maintenanceCli.ts restore",
     "bench:queries": "tsx scripts/bench-queries.ts"
   },
   "dependencies": {
