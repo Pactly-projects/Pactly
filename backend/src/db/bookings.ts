@@ -190,6 +190,19 @@ export function deleteUnlockedHoldSync(
   clientWalletAddress: string,
   now: number,
 ): boolean {
+  const completed = db.run(sql`
+    UPDATE bookings
+    SET declined_at = ${now},
+        hold_expires_at = ${now - 1},
+        hold_transfer_completed = CASE WHEN anchor_deposit_status = 'completed' THEN 1 ELSE hold_transfer_completed END
+    WHERE id = ${bookingId}
+      AND client_wallet_address = ${clientWalletAddress}
+      AND escrow_state IS NULL
+      AND deploy_submitted_at IS NULL
+      AND (hold_expires_at IS NULL OR hold_expires_at >= ${now})
+      AND anchor_deposit_status = 'completed'
+  `);
+  if (completed.changes > 0) return true;
   const result = db.run(sql`
     DELETE FROM bookings
     WHERE id = ${bookingId}
@@ -330,6 +343,14 @@ export async function releaseUnpaidHoldsForProviderDate(
           ),
         )
         .run();
+      for (const releasedBooking of released) {
+        tx.run(sql`
+          UPDATE bookings
+          SET hold_transfer_completed = 1
+          WHERE id = ${releasedBooking.bookingId}
+            AND anchor_deposit_status = 'completed'
+        `);
+      }
     }
 
     return { released, needsResolution };
@@ -1278,6 +1299,14 @@ export function declineBookingHoldSync(db: DbOrTx, bookingId: string, now: numbe
         isNull(bookings.declinedAt),
       ),
     )
+  if (result.changes > 0) {
+    db.run(sql`
+      UPDATE bookings
+      SET hold_transfer_completed = 1
+      WHERE id = ${bookingId}
+        AND anchor_deposit_status = 'completed'
+    `);
+  }
     .run();
   return result.changes > 0;
 }

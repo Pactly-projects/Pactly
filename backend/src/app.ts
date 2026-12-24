@@ -222,6 +222,7 @@ import {
 import { fetchIndicativePrice, type Sep38FetchLike } from "./anchor/sep38.js";
 import type { AnchorFetchLike } from "./anchor/http.js";
 import type { UsdcTrustlineDeps } from "./anchor/trustline.js";
+import { getUnallocatedFunds } from "./services/unallocatedFunds.js";
 import {
   CashOutNotFoundError,
   InsufficientBalanceError,
@@ -854,12 +855,53 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     if (!user.funded || !user.usdcTrustline) {
       ensureAccountReadyInBackground(db, walletAddress, accountReadyDeps);
     }
+    const unallocated = await getUnallocatedFunds(db, walletAddress, {
+      fetchImpl: cashOutDeps.fetchImpl,
+      readBalance: cashOutDeps.readBalance,
+    });
     return c.json({
       walletAddress: user.walletAddress,
       displayName: user.displayName,
       funded: user.funded,
       usdcTrustline: user.usdcTrustline,
+      unallocatedBalance: unallocated.unallocated,
+      unallocated: unallocated,
     });
+  });
+
+  app.post("/me/account/return", requirePactlyAuth, idempotency, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    const amount = typeof body?.amount === "string" ? body.amount.trim() : "";
+    if (!amount) return c.json({ code: "invalid_request", message: "amount is required." }, 400);
+    const assertion = await verifyMoneyAssertionToken(c.req.header(ASSERTION_HEADER) ?? "").catch(() => null);
+    if (assertion?.walletAddress !== c.get("walletAddress")) {
+      return c.json({ code: "ASSERTION_REQUIRED", message: "Confirm this return with your passkey." }, 403);
+    }
+    try {
+      return c.json(await startCashOut(db, c.get("walletAddress"), amount, cashOutDeps));
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
+  app.post("/me/account/return/:id/submit", requirePactlyAuth, idempotency, async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => undefined);
+    const signedXdr = typeof body?.signedXdr === "string" ? body.signedXdr : "";
+    if (!id || !signedXdr) return c.json({ code: "invalid_request", message: "id and signedXdr are required." }, 400);
+    const assertion = await verifyMoneyAssertionToken(c.req.header(ASSERTION_HEADER) ?? "").catch(() => null);
+    if (assertion?.walletAddress !== c.get("walletAddress")) {
+      return c.json({ code: "ASSERTION_REQUIRED", message: "Confirm this return with your passkey." }, 403);
+    }
+    try {
+      return c.json(await submitCashOut(db, c.get("walletAddress"), id, signedXdr, cashOutDeps));
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
   });
 
   /** Signs an unsigned envelope with the caller's own custodial key -- the
@@ -2462,6 +2504,10 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     if (!amount) {
       return c.json({ code: "invalid_request", message: "amount is required." }, 400);
     }
+    const assertion = await verifyMoneyAssertionToken(c.req.header(ASSERTION_HEADER) ?? "").catch(() => null);
+    if (assertion?.walletAddress !== c.get("walletAddress")) {
+      return c.json({ code: "ASSERTION_REQUIRED", message: "Confirm this return with your passkey." }, 403);
+    }
     try {
       return c.json(await startCashOut(db, c.get("walletAddress"), amount, cashOutDeps));
     } catch (error) {
@@ -2480,6 +2526,10 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
     if (!signedXdr) {
       return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
+    }
+    const assertion = await verifyMoneyAssertionToken(c.req.header(ASSERTION_HEADER) ?? "").catch(() => null);
+    if (assertion?.walletAddress !== c.get("walletAddress")) {
+      return c.json({ code: "ASSERTION_REQUIRED", message: "Confirm this return with your passkey." }, 403);
     }
     try {
       return c.json(await submitCashOut(db, c.get("walletAddress"), id, signedXdr, cashOutDeps));

@@ -49,6 +49,8 @@ import {
 } from "./auth.js";
 import { XdrMismatchError } from "./booking.js";
 import { NotAProviderError } from "./profile.js";
+import { insertFundLedgerSync } from "../db/fundLedger.js";
+import { getUnallocatedFunds } from "./unallocatedFunds.js";
 
 export class CashOutNotFoundError extends Error {
   constructor(message = "That cash-out could not be found.") {
@@ -167,6 +169,12 @@ function fiatToMinor(decimal: string): bigint | undefined {
   return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0").slice(0, 2));
 }
 
+function stellarDecimalToUnits(decimal: string): bigint | undefined {
+  if (!/^\d+(\.\d+)?$/.test(decimal.trim())) return undefined;
+  const [whole = "0", fraction = ""] = decimal.trim().split(".");
+  return BigInt(whole) * 10_000_000n + BigInt(fraction.padEnd(7, "0").slice(0, 7));
+}
+
 function authDeps(deps: CashOutDeps): GetOrRefreshAnchorJwtDeps {
   return {
     now: deps.now,
@@ -240,12 +248,19 @@ export async function getCashOutBalance(
   walletAddress: string,
   deps: CashOutDeps = {},
 ): Promise<CashOutBalanceView> {
-  await requireProvider(db, walletAddress);
   const usdc = await resolveUsdcAsset({ fetchImpl: deps.fetchImpl });
   const readBalance = deps.readBalance ?? defaultReadBalance;
   const { balance, hasTrustline } = await readBalance(walletAddress, usdc.code, usdc.issuer);
+  const provider = await getProviderProfileByWallet(db, walletAddress);
+  const available = provider
+    ? balance
+    : (await getUnallocatedFunds(db, walletAddress, {
+        fetchImpl: deps.fetchImpl,
+        readBalance,
+        withdrawalMinimum: undefined,
+      })).unallocated;
   return {
-    balance,
+    balance: available,
     asset: usdc.code,
     hasTrustline,
     limits: await limitsView(deps.fetchImpl),
@@ -256,7 +271,6 @@ export async function getCashOutBalance(
  * the booking deposit uses -- provider-only, and never mixed with Pactly's
  * own JWT cache. */
 export async function beginCashOutAnchorAuth(db: Db, walletAddress: string, deps: CashOutDeps = {}) {
-  await requireProvider(db, walletAddress);
   return beginAnchorSep10(db, walletAddress, authDeps(deps));
 }
 
@@ -266,7 +280,6 @@ export async function completeCashOutAnchorAuth(
   signedXdr: string,
   deps: CashOutDeps = {},
 ): Promise<void> {
-  await requireProvider(db, walletAddress);
   await completeAnchorSep10(db, walletAddress, signedXdr, authDeps(deps));
 }
 
@@ -281,7 +294,6 @@ export async function startCashOut(
   amount: string,
   deps: CashOutDeps = {},
 ): Promise<StartCashOutResult> {
-  await requireProvider(db, walletAddress);
   if (!/^\d+$/.test(amount)) {
     throw new InvalidCashOutAmountError("Enter the amount as a whole number of USDC.");
   }
@@ -296,6 +308,12 @@ export async function startCashOut(
 
   const quote = await fetchIndicativePrice({ amount }, { fetchImpl: deps.fetchImpl });
   const limits = await fetchSep6WithdrawLimits({ fetchImpl: deps.fetchImpl });
+  if (limits.minAmount) {
+    const minimumUnits = stellarDecimalToUnits(limits.minAmount);
+    if (minimumUnits !== undefined && amountUnits < minimumUnits) {
+      throw new AmountOutOfRangeError(limits.minAmount, limits.maxAmount ?? "—", quote.fiat.currency);
+    }
+  }
   const fiatMinor = fiatToMinor(quote.fiat.amount);
   const minMinor = limits.minAmount ? fiatToMinor(limits.minAmount) : undefined;
   const maxMinor = limits.maxAmount ? fiatToMinor(limits.maxAmount) : undefined;
@@ -311,6 +329,18 @@ export async function startCashOut(
   const wallet = await readBalance(walletAddress, usdc.code, usdc.issuer);
   if (!wallet.hasTrustline || BigInt(wallet.balance) < amountUnits) {
     throw new InsufficientBalanceError();
+  }
+  const provider = await getProviderProfileByWallet(db, walletAddress);
+  if (!provider) {
+    const unallocated = await getUnallocatedFunds(db, walletAddress, {
+      fetchImpl: deps.fetchImpl,
+      readBalance,
+      withdrawalMinimum: limits.minAmount,
+      now: nowSeconds,
+    });
+    if (BigInt(unallocated.unallocated) < amountUnits) {
+      throw new InsufficientBalanceError("That's more than the USDC available from ended holds.");
+    }
   }
 
   await ensureSep12Approved({ token, account: walletAddress }, { fetchImpl: deps.fetchImpl });
@@ -355,6 +385,16 @@ export async function startCashOut(
       createdAt: nowSeconds,
       updatedAt: nowSeconds,
     });
+    if (!provider) {
+      insertFundLedgerSync(tx, {
+        walletAddress,
+        kind: "withdrawal-reservation",
+        amount,
+        bookingId: null,
+        withdrawalId: id,
+        createdAt: nowSeconds,
+      });
+    }
     appendAuditEntrySync(tx, {
       actorWallet: walletAddress,
       role: "provider",
@@ -376,7 +416,6 @@ export async function submitCashOut(
   signedXdr: string,
   deps: CashOutDeps = {},
 ): Promise<CashOutView> {
-  await requireProvider(db, walletAddress);
   const row = await getCashOutForProvider(db, id, walletAddress);
   if (!row) {
     throw new CashOutNotFoundError();
@@ -404,6 +443,14 @@ export async function submitCashOut(
       sentAt: nowSeconds,
       updatedAt: nowSeconds,
     });
+    insertFundLedgerSync(tx, {
+      walletAddress,
+      kind: "withdrawal-completed",
+      amount: row.amount,
+      bookingId: null,
+      withdrawalId: id,
+      createdAt: nowSeconds,
+    });
     appendAuditEntrySync(tx, {
       actorWallet: walletAddress,
       role: "provider",
@@ -425,7 +472,6 @@ export async function pollCashOut(
   id: string,
   deps: CashOutDeps = {},
 ): Promise<CashOutView> {
-  await requireProvider(db, walletAddress);
   const row = await getCashOutForProvider(db, id, walletAddress);
   if (!row) {
     throw new CashOutNotFoundError();
@@ -474,7 +520,6 @@ export async function getCashOut(
   id: string,
   deps: CashOutDeps = {},
 ): Promise<CashOutView> {
-  await requireProvider(db, walletAddress);
   const row = await getCashOutForProvider(db, id, walletAddress);
   if (!row) {
     throw new CashOutNotFoundError();
@@ -483,7 +528,6 @@ export async function getCashOut(
 }
 
 export async function listCashOuts(db: Db, walletAddress: string): Promise<CashOutView[]> {
-  await requireProvider(db, walletAddress);
   const rows = await listCashOutsForProvider(db, walletAddress);
   return rows.map((row) => toView(row));
 }

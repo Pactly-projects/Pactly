@@ -83,7 +83,11 @@ export async function releaseHoldWithReason(
 ): Promise<boolean> {
   const result = await db
     .update(bookings)
-    .set({ holdExpiresAt: now - 1, holdReleasedAt: now, holdReleaseReason: reason })
+    .set({
+      holdExpiresAt: now - 1,
+      holdReleasedAt: now,
+      holdReleaseReason: reason,
+    })
     .where(
       and(
         eq(bookings.id, bookingId),

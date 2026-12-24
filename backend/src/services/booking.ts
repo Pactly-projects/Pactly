@@ -118,7 +118,7 @@ import {
   recordEscrowDisputeResolutionSync,
 } from "../db/escrowDisputeResolutions.js";
 import { insertAdminDecisionAuditSync } from "../db/adminDecisionAudit.js";
-import { recordEscrowEventForBothParties } from "../db/escrowEvents.js";
+import { recordEscrowEvent, recordEscrowEventForBothParties } from "../db/escrowEvents.js";
 import { listContractDeployments, recordContractDeployment } from "../db/escrowContractDeployments.js";
 import { type AuditRole, escrowDisputeOpenings, bookings } from "../db/schema.js";
 import { getEscrowDisputeOpening, getEscrowDisputeOpeningsForBookings, recordEscrowDisputeOpeningSync } from "../db/escrowDisputeOpenings.js";
@@ -137,6 +137,7 @@ import {
 } from "../payments/stellar.js";
 import { PaymentUnavailableError } from "../payments/errors.js";
 import { appendAuditEntrySync, auditedTransaction, type AuditAction, type AuditDetail } from "../db/auditLog.js";
+import { getBookingAllocation, insertFundLedgerSync } from "../db/fundLedger.js";
 import type { Db, DbOrTx } from "../db/client.js";
 import { BALANCE_STATES, type BalanceState, type DisputeOpenerRole, type DisputeOutcome, type DisputeReason } from "../db/schema.js";
 
@@ -850,6 +851,16 @@ export async function declineHold(
       `Booking "${bookingId}" must be an unlocked hold to decline it (escrowState is "${booking.escrowState}")`,
     );
   }
+  if (booking.anchorDepositStatus === "completed") {
+    await recordEscrowEventForBothParties(
+      db,
+      bookingId,
+      booking.clientWalletAddress,
+      providerWalletAddress,
+      "funds-available",
+      now,
+    );
+  }
 }
 
 export interface LockDepositDeps {
@@ -1137,8 +1148,19 @@ export async function lockDeposit(
     throw error;
   }
   try {
+    const existingAllocation = await getBookingAllocation(db, booking.clientWalletAddress, bookingId);
     auditedTransaction(db, (tx) => {
       updateEscrowContractIdSync(tx, bookingId, deployResult.contractId, deployResult.unsignedXdr, deployResult.txHash, deps.anchorQuoteId);
+      if (!existingAllocation) {
+        insertFundLedgerSync(tx, {
+          walletAddress: booking.clientWalletAddress,
+          kind: "booking-allocation",
+          amount: booking.depositAmount,
+          bookingId,
+          withdrawalId: null,
+          createdAt: now,
+        });
+      }
       auditBookingStep(tx, bookingId, { wallet: booking.clientWalletAddress, role: "client" }, "build.deploy", {
         txHash: deployResult.txHash,
         detail: { contractId: deployResult.contractId, amount: booking.depositAmount, asset: DEPOSIT_ASSET_SYMBOL },
@@ -2370,6 +2392,9 @@ export async function cancelHold(
     // The booking changed between the read above and the delete.
     throw new BookingEscrowStateError("This booking changed while cancelling. Reload and try again.");
   }
+  if (booking.anchorDepositStatus === "completed") {
+    await recordEscrowEvent(db, { bookingId, walletAddress: walletAddress, type: "funds-available", createdAt: now });
+  }
 }
 
 /**
@@ -2668,6 +2693,8 @@ export async function getBookingView(
     lifecycle: { contractId: lifecycle.contractId, action: lifecycle.action, outcome: lifecycle.outcome },
     pendingAction: derivePendingAction(booking, lifecycle.action),
     holdExpiresAt: booking.holdExpiresAt,
+    holdTransferCompleted: booking.holdTransferCompleted,
+    unallocatedFundsAvailable: booking.holdTransferCompleted,
     holdReleasedReason: booking.holdReleaseReason,
     declinedAt: booking.declinedAt,
     contractId: booking.escrowContractId,
@@ -2981,6 +3008,10 @@ export interface BookingListItemBase {
   serverTime: number;
   contractId: string | null;
   holdExpiresAt: number | null;
+  /** A completed anchor transfer survived this hold ending, so its USDC is
+   * available to reuse or return instead of remaining unexplained. */
+  holdTransferCompleted: boolean;
+  unallocatedFundsAvailable: boolean;
   /** Set when a shop's close-date action released this unpaid hold early;
    * the client's card says so instead of showing a bare expiry. */
   holdReleasedReason: BookingRow["holdReleaseReason"];
@@ -3100,6 +3131,8 @@ function toBookingListItemBase(
     serverTime: now,
     contractId: booking.escrowContractId,
     holdExpiresAt: booking.holdExpiresAt,
+    holdTransferCompleted: booking.holdTransferCompleted,
+    unallocatedFundsAvailable: booking.holdTransferCompleted,
     holdReleasedReason: booking.holdReleaseReason,
     isExpiredHold: isExpiredHoldRow(booking, now),
     arrivedAt: booking.arrivedAt,

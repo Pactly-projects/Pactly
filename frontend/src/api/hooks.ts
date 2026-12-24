@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiDelete, apiGet, apiPost, apiPut, ApiError } from "./client";
 import type {
   ActionResponse,
+  AccountResponse,
   InPersonBalance,
   IntakeAnswer,
   AdminDisputesResponse,
@@ -494,6 +495,15 @@ export function useMyBookings(session: Session | undefined) {
   return useQuery({
     queryKey: ["me", "bookings", session?.walletAddress],
     queryFn: () => apiGet<MyBookingsResponse>("/me/bookings", session?.token),
+    enabled: Boolean(session),
+    retry: false,
+  });
+}
+
+export function useMyAccount(session: Session | undefined) {
+  return useQuery({
+    queryKey: ["me", "account", session?.walletAddress],
+    queryFn: () => apiGet<AccountResponse>("/me/account", session?.token),
     enabled: Boolean(session),
     retry: false,
   });

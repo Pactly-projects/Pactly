@@ -244,6 +244,14 @@ export const HOLD_RELEASE_REASONS = [
 ] as const;
 export type HoldReleaseReason = (typeof HOLD_RELEASE_REASONS)[number];
 
+export const FUND_LEDGER_KINDS = [
+  "booking-allocation",
+  "withdrawal-reservation",
+  "withdrawal-completed",
+  "withdrawal-failed",
+] as const;
+export type FundLedgerKind = (typeof FUND_LEDGER_KINDS)[number];
+
 /**
  * A booking, matched to the on-chain `booking_id` (AD-13's ULID, stored
  * here as 32 lowercase hex characters -- the same 16 bytes the contract's
@@ -378,6 +386,9 @@ export const bookings = sqliteTable("bookings", {
    */
   holdReleasedAt: integer("hold_released_at"),
   holdReleaseReason: text("hold_release_reason", { enum: HOLD_RELEASE_REASONS }),
+  /** Set once this booking's own completed anchor transfer is no longer
+   * committed to an open hold, so the client can reuse or return the USDC. */
+  holdTransferCompleted: integer("hold_transfer_completed", { mode: "boolean" }).notNull().default(false),
   /**
    * Story 3.4: the unsigned deploy XDR `lockDeposit` built for the
    * currently-persisted `escrowContractId`, stored so a retried `lock` call
@@ -650,6 +661,22 @@ export const cashOuts = sqliteTable("cash_outs", {
   /** 1 when the stored anchor token expired and the provider must sign in again. */
   needsReauth: integer("needs_reauth").notNull().default(0),
 });
+
+/** Double-entry-facing ledger for Pactly-accounted USDC. Booking allocations
+ * prevent an open hold from using funds already committed elsewhere; withdrawal
+ * reservations prevent a return and a new booking from sharing the same USDC.
+ */
+export const fundLedger = sqliteTable("fund_ledger", {
+  id: text("id").primaryKey(),
+  walletAddress: text("wallet_address").notNull(),
+  kind: text("kind", { enum: FUND_LEDGER_KINDS }).notNull(),
+  amount: text("amount").notNull(),
+  bookingId: text("booking_id"),
+  withdrawalId: text("withdrawal_id"),
+  createdAt: integer("created_at").notNull(),
+}, (table) => [
+  index("idx_fund_ledger_wallet").on(table.walletAddress, table.createdAt),
+]);
 
 /** One row per observed anchor status change, written once, with the
  * status it replaced so a live view can replay the sequence. */
@@ -1146,7 +1173,7 @@ export const escrowEvents = sqliteTable("escrow_events", {
    * provider's wallet on this booking. */
   walletAddress: text("wallet_address").notNull(),
   /** `lock` | `release` | `dispute` | `resolve`. */
-  type: text("type", { enum: ["lock", "release", "dispute", "resolve", "deposit-received"] }).notNull(),
+  type: text("type", { enum: ["lock", "release", "dispute", "resolve", "deposit-received", "funds-available"] }).notNull(),
   /** UTC epoch seconds -- the event's own wall-clock when it was recorded. */
   createdAt: integer("created_at").notNull(),
 }, (table) => [

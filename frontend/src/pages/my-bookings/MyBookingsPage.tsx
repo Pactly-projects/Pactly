@@ -2,12 +2,13 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { CalendarCheckIcon } from "@phosphor-icons/react";
 
-import { silenceBookingReminder, useMyBookings } from "../../api/hooks";
+import { silenceBookingReminder, useMyAccount, useMyBookings } from "../../api/hooks";
 import type { ClientBookingListItem, ProviderReview } from "../../api/types";
 import { BookingCard } from "../../components/BookingCard";
 import { PageMasthead } from "../../components/PageMasthead";
 import { SignInPanel } from "../../components/SignInPanel";
 import { getSession, signOut, type Session } from "../../wallet";
+import { formatMoney } from "../../lib/money";
 
 /** `GET /me/bookings` also carries these fields for settled bookings; the
  * shared list type predates them, so widen only this page's local view. */
@@ -27,6 +28,7 @@ export function MyBookingsPage() {
   const [session, setSession] = useState<Session | undefined>(() => getSession());
 
   const bookingsQuery = useMyBookings(session);
+  const accountQuery = useMyAccount(session);
 
   function handleSignOut(): void {
     signOut();
@@ -51,6 +53,13 @@ export function MyBookingsPage() {
           title="My bookings"
           lede="Sign in to see the sessions you've locked a deposit for."
         />
+
+        {accountQuery.data && BigInt(accountQuery.data.unallocatedBalance) > 0n && (
+          <div className="banner" role="status">
+            <strong>{formatMoney(accountQuery.data.unallocatedBalance, accountQuery.data.unallocated.asset)} available</strong>
+            <p>Use these funds for another booking or return them to your bank.</p>
+          </div>
+        )}
         <SignInPanel onSignedIn={setSession} />
       </div>
     );

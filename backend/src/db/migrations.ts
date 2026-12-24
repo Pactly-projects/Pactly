@@ -162,6 +162,15 @@ const STATEMENTS: readonly string[] = [
     updated_at INTEGER NOT NULL,
     sent_at INTEGER
   )`,
+  `CREATE TABLE IF NOT EXISTS fund_ledger (
+    id TEXT PRIMARY KEY,
+    wallet_address TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    booking_id TEXT REFERENCES bookings(id),
+    withdrawal_id TEXT REFERENCES cash_outs(id),
+    created_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS used_challenge_nonces (
     nonce TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL,
@@ -382,6 +391,7 @@ const STATEMENTS: readonly string[] = [
  * wallet. A second copy would only add write cost.
  */
 export const INDEXES: ReadonlyArray<{ name: string; sql: string }> = [
+  { name: "idx_fund_ledger_wallet", sql: "ON fund_ledger(wallet_address, created_at)" },
   // Hold path: the slot-taken check in `insertBookingHoldIfSlotFree`.
   { name: "idx_bookings_slot_id", sql: "ON bookings(slot_id)" },
   // `/me/bookings` and the per-wallet pending-hold cap.
@@ -542,6 +552,9 @@ export function runMigrations(sqlite: Database): void {
   }
   if (!hasColumn(sqlite, "bookings", "hold_release_reason")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN hold_release_reason TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "hold_transfer_completed")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN hold_transfer_completed INTEGER NOT NULL DEFAULT 0`);
   }
   if (!hasColumn(sqlite, "bookings", "escrow_deploy_xdr")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_deploy_xdr TEXT`);
