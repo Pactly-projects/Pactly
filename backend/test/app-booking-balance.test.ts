@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Account, Keypair, rpc } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { updateEscrowContractId, updateEscrowState } from "../src/db/bookings.js";
@@ -57,7 +57,7 @@ test("POST /bookings/:id/balance/pay returns 200 with an unsigned XDR for the bo
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
+    const app = createTestApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
     const response = await app.request(`/bookings/${bookingId}/balance/pay`, { method: "POST", headers: await authHeader(clientWalletAddress) });
     assert.equal(response.status, 200);
     const body = (await response.json()) as { unsignedXdr: string };
@@ -71,7 +71,7 @@ test("POST /bookings/:id/balance/pay gives 404 for a wallet that is not this boo
   const result = openTestDatabase();
   try {
     const { bookingId } = await seedLockedBooking(result);
-    const app = createApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
+    const app = createTestApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
     const response = await app.request(`/bookings/${bookingId}/balance/pay`, {
       method: "POST",
       headers: await authHeader(Keypair.random().publicKey()),
@@ -89,7 +89,7 @@ test("POST /bookings/:id/balance/pay gives 409 NOTHING_TO_PAY for a zero balance
   try {
     // A 100% deposit rate leaves a "0" balance (price - deposit).
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result, { depositRateBps: 10000 });
-    const app = createApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
+    const app = createTestApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
     const response = await app.request(`/bookings/${bookingId}/balance/pay`, { method: "POST", headers: await authHeader(clientWalletAddress) });
     assert.equal(response.status, 409);
     const body = (await response.json()) as { code: string };
@@ -108,7 +108,7 @@ test("POST /bookings/:id/balance/pay gives 409 BOOKING_STATE when the booking is
     await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt]);
     const hold = await holdSlot(result.db, { providerProfileId, clientWalletAddress, slotStartsAt }, FAKE_USDC_DEPS);
     // Never locked -- escrowState stays null.
-    const app = createApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
+    const app = createTestApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
     const response = await app.request(`/bookings/${hold.bookingId}/balance/pay`, { method: "POST", headers: await authHeader(clientWalletAddress) });
     assert.equal(response.status, 409);
     const body = (await response.json()) as { code: string };
@@ -122,7 +122,7 @@ test("POST /bookings/:id/balance/submit gives 409 XDR_MISMATCH for a signed enve
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
+    const app = createTestApp(result.db, { buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub } });
     const headers = await authHeader(clientWalletAddress);
     // A built hash must exist for `submit` to reach its own hash-match
     // check at all (otherwise it refuses `BOOKING_STATE` first, per the
@@ -145,7 +145,7 @@ test("POST /bookings/:id/balance/submit confirms paid_platform, and both GET /bo
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub },
       submitBalancePaymentDeps: {
         sendTransaction: async () => ({ status: "PENDING", hash: "cafef00d" }) as rpc.Api.SendTransactionResponse,
@@ -184,7 +184,7 @@ test("POST /bookings/:id/balance/submit's confirmed payment also shows up on GET
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress, providerWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub },
       submitBalancePaymentDeps: {
         sendTransaction: async () => ({ status: "PENDING", hash: "providerbeef" }) as rpc.Api.SendTransactionResponse,
@@ -216,7 +216,7 @@ test("POST /bookings/:id/balance/pay gives 503 PAYMENT_UNAVAILABLE when resolvin
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       buildBalancePaymentDeps: {
         resolveUsdcAsset: async () => {
           throw new Error("anchor unreachable");
@@ -237,7 +237,7 @@ test("POST /bookings/:id/balance/pay gives 503 PAYMENT_UNAVAILABLE when loading 
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       buildBalancePaymentDeps: {
         resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset,
         getAccount: async () => {
@@ -258,7 +258,7 @@ test("POST /bookings/:id/balance/submit gives 400 when signedXdr is missing", as
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/bookings/${bookingId}/balance/submit`, {
       method: "POST",
       headers: await authHeader(clientWalletAddress),
@@ -275,7 +275,7 @@ test("POST /bookings/:id/balance/submit gives 400 when signedXdr is missing", as
 test("POST /bookings/:id/balance/submit gives 404 for an unknown booking id", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/bookings/${"0".repeat(32)}/balance/submit`, {
       method: "POST",
       headers: await authHeader(Keypair.random().publicKey()),
@@ -292,7 +292,7 @@ test("POST /bookings/:id/balance/submit gives 404 for an unknown booking id", as
 test("POST /bookings/:id/balance/mark-cash gives 404 for an unknown booking id", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/bookings/${"0".repeat(32)}/balance/mark-cash`, {
       method: "POST",
       headers: await authHeader(Keypair.random().publicKey()),
@@ -309,7 +309,7 @@ test("POST /bookings/:id/balance/submit gives 502 PAYMENT_FAILED once the ledger
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub },
       submitBalancePaymentDeps: {
         sendTransaction: async () => ({ status: "PENDING", hash: "deadbeef" }) as rpc.Api.SendTransactionResponse,
@@ -337,7 +337,7 @@ test("POST /bookings/:id/balance/submit gives 503 PAYMENT_UNAVAILABLE when the R
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       buildBalancePaymentDeps: { resolveUsdcAsset: FAKE_USDC_DEPS.resolveUsdcAsset, getAccount: getAccountStub },
       submitBalancePaymentDeps: {
         sendTransaction: async () => {
@@ -366,7 +366,7 @@ test("POST /bookings/:id/balance/mark-cash writes paid_cash for the booking's ow
   const result = openTestDatabase();
   try {
     const { bookingId, providerWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/bookings/${bookingId}/balance/mark-cash`, {
       method: "POST",
       headers: await authHeader(providerWalletAddress),
@@ -386,7 +386,7 @@ test("POST /bookings/:id/balance/mark-cash gives 404 when the client calls it", 
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/bookings/${bookingId}/balance/mark-cash`, {
       method: "POST",
       headers: await authHeader(clientWalletAddress),
@@ -403,7 +403,7 @@ test("POST /bookings/:id/balance/mark-cash gives 409 once the balance is already
   const result = openTestDatabase();
   try {
     const { bookingId, providerWalletAddress } = await seedLockedBooking(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = await authHeader(providerWalletAddress);
     await app.request(`/bookings/${bookingId}/balance/mark-cash`, { method: "POST", headers });
     const response = await app.request(`/bookings/${bookingId}/balance/mark-cash`, { method: "POST", headers });

@@ -9,7 +9,7 @@ import "./testConfigEnvAdmin.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { DISPUTE_RESOLVER_ADMIN_WALLET, NON_RESOLVER_ADMIN_WALLET } from "./testConfigEnvAdmin.js";
 import { closeDatabase, openTestDatabase, seedCategory, USDC_READY_WALLET_DEPS } from "./helpers.js";
@@ -36,7 +36,7 @@ async function bearer(walletAddress: string): Promise<{ authorization: string; "
   return { authorization: `Bearer ${await issuePactlyJwt(walletAddress)}`, "content-type": "application/json" };
 }
 
-async function applyAndGetId(app: ReturnType<typeof createApp>, categoryId: string): Promise<{ id: string; profileId: string }> {
+async function applyAndGetId(app: ReturnType<typeof createTestApp>, categoryId: string): Promise<{ id: string; profileId: string }> {
   const created = await app.request("/me/provider/application", {
     method: "POST",
     headers: await bearer(APPLICANT),
@@ -51,7 +51,7 @@ test("an admin's note is readable by other admins and absent from the applicant'
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-admin-note");
-    const app = createApp(result.db, { usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
+    const app = createTestApp(result.db, { usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
     const { id, profileId } = await applyAndGetId(app, categoryId);
 
     const saved = await app.request(`/admin/applications/${id}/note`, {
@@ -100,7 +100,7 @@ test("a non-admin gets the existing NOT_ADMIN response with no note in the body,
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-admin-note-nonadmin");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const { id } = await applyAndGetId(app, categoryId);
 
     await app.request(`/admin/applications/${id}/note`, {
@@ -144,7 +144,7 @@ test("the note is capped at 1000 characters and an empty note clears it", async 
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-admin-note-cap");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const { id } = await applyAndGetId(app, categoryId);
     const headers = await bearer(NON_RESOLVER_ADMIN_WALLET);
     const put = (note: unknown) => app.request(`/admin/applications/${id}/note`, { method: "PUT", headers, body: JSON.stringify({ note }) });
@@ -174,7 +174,7 @@ test("a note cannot be written on a decided or unknown application", async () =>
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-admin-note-decided");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const { id } = await applyAndGetId(app, categoryId);
     const headers = await bearer(NON_RESOLVER_ADMIN_WALLET);
 

@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import {
   MONEY_ASSERTION_TTL_SECONDS,
   issueMoneyAssertionToken,
@@ -71,7 +71,7 @@ async function seedApprovedBooking(result: Awaited<ReturnType<typeof openTestDat
 }
 
 async function release(
-  app: ReturnType<typeof createApp>,
+  app: ReturnType<typeof createTestApp>,
   bookingId: string,
   walletAddress: string,
   assertionToken?: string,
@@ -91,7 +91,7 @@ test("release refuses a missing, stale, future-skewed, or other-wallet assertion
   const result = openTestDatabase();
   try {
     const seed = await seedApprovedBooking(result);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({ release: async () => ({ unsignedXdr: "x", txHash: "release-tx-hash" }) }),
     });
 
@@ -156,7 +156,7 @@ test("a real WebAuthn assertion minted through /auth/assertion/options + /verify
       createdAt: Date.now(),
     });
 
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({ release: async () => ({ unsignedXdr: "x", txHash: "release-tx-hash" }) }),
     });
     const sessionToken = await issuePactlyJwt(seed.providerWalletAddress);
@@ -207,7 +207,7 @@ test("a real WebAuthn assertion minted through /auth/assertion/options + /verify
 test("/auth/assertion/options is 404 PASSKEY_NOT_REGISTERED for a wallet with no passkey on file", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const walletAddress = Keypair.random().publicKey();
     const token = await issuePactlyJwt(walletAddress);
     const response = await app.request("/auth/assertion/options", {

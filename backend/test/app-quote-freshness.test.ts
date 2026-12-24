@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, WebAuth } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import {
   DEFAULT_QUOTE_MAX_AGE_SECONDS,
@@ -113,14 +113,14 @@ test("GET /quote?refresh=1 bypasses the cache so the client can confirm a new pr
   const result = openTestDatabase();
   try {
     let price = "111.00";
-    const app = createApp(result.db, { quoteFetchImpl: quoteFetch({ buy_amount: "111.00" }) as Sep38FetchLike });
+    const app = createTestApp(result.db, { quoteFetchImpl: quoteFetch({ buy_amount: "111.00" }) as Sep38FetchLike });
     const fetchWithMutablePrice: Sep38FetchLike = async (url, init) => {
       if (url.includes("/sep38/price")) {
         return { ok: true, status: 200, json: async () => ({ buy_amount: price }), text: async () => "" };
       }
       return quoteFetch({ buy_amount: "111.00" })(url, init);
     };
-    const liveApp = createApp(result.db, { quoteFetchImpl: fetchWithMutablePrice });
+    const liveApp = createTestApp(result.db, { quoteFetchImpl: fetchWithMutablePrice });
 
     const first = (await (await app.request("/quote?amount=10000000")).json()) as { fiat: { amount: string } };
     const cached = (await (await liveApp.request("/quote?amount=10000000")).json()) as { fiat: { amount: string } };
@@ -220,7 +220,7 @@ test("a refreshed quote is the price submitted to the anchor; a stale one blocks
     });
     const state: RouterState = { depositCalls: 0, price: "21843.51" };
     const router = anchorRouter(Keypair.random(), state);
-    const app = createApp(first.db, {
+    const app = createTestApp(first.db, {
       quoteFetchImpl: router,
       localDepositDeps: { fetchImpl: router, hasTrustline: async () => true },
     });
@@ -258,7 +258,7 @@ test("a refreshed quote is the price submitted to the anchor; a stale one blocks
     });
     const state: RouterState = { depositCalls: 0, price: "21843.51" };
     const router = anchorRouter(Keypair.random(), state);
-    const app = createApp(second.db, {
+    const app = createTestApp(second.db, {
       quoteFetchImpl: router,
       localDepositDeps: { fetchImpl: router, hasTrustline: async () => true },
     });
@@ -293,7 +293,7 @@ test("a confirmed quote with an invented fiat amount is refused, even when it lo
     });
     const state: RouterState = { depositCalls: 0, price: "21843.51" };
     const router = anchorRouter(Keypair.random(), state);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       quoteFetchImpl: router,
       localDepositDeps: { fetchImpl: router, hasTrustline: async () => true },
     });
@@ -329,7 +329,7 @@ test("a confirmed quote is blocked when the backend cannot refresh the anchor's 
     });
     const state: RouterState = { depositCalls: 0, price: "21843.51", priceFail: true };
     const router = anchorRouter(Keypair.random(), state);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       quoteFetchImpl: router,
       localDepositDeps: { fetchImpl: router, hasTrustline: async () => true },
     });

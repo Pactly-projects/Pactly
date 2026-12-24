@@ -161,8 +161,7 @@ import {
   rescheduleLockedBooking,
 } from "./services/availability.js";
 import { EscrowApiError, EscrowConfigError, EscrowRequestError } from "./escrow/trustless-work/errors.js";
-import { defaultEscrowAdapter } from "./escrow/trustless-work/client.js";
-import { realListEscrows, runReconcilerOnce, type ReconcilerDeps } from "./escrow/trustless-work/reconciler.js";
+import { runReconcilerOnce, type ReconcilerDeps } from "./escrow/trustless-work/reconciler.js";
 import { TransactionStatusUnavailableError } from "./escrow/transaction-status.js";
 import type { EscrowAdapter } from "./escrow/interface.js";
 import { PaymentFailedError, PaymentUnavailableError } from "./payments/errors.js";
@@ -174,7 +173,7 @@ import {
   parseExportRange,
 } from "./services/bookingsExport.js";
 import { config } from "./config.js";
-import { applyRateLimits, clientIp, defaultRateLimitStore, type RateLimitSettings } from "./http/rateLimit.js";
+import { applyRateLimits, clientIp, type RateLimitSettings, type RateLimitStore } from "./http/rateLimit.js";
 import { DISPUTE_OUTCOMES, type DisputeOutcome, type DisputeReason } from "./db/schema.js";
 import { listEscrowEventsForParties } from "./db/escrowEvents.js";
 
@@ -377,82 +376,67 @@ function parseDiscoverFilters(c: Context<{ Variables: Variables }>): DiscoverFil
   return filters;
 }
 
-export interface CreateAppOptions {
-  /** Overrides the escrow adapter every booking route uses -- defaults to
-   * the real Trustless-Work-backed one. A test can inject a fake adapter
-   * to exercise `502 ESCROW_REJECTED`/accepted-deploy paths without a real
-   * Trustless Work API key. */
-  escrowAdapter?: EscrowAdapter;
-  /** Overrides the manual booking reconcile read for route-level tests. */
-  reconcilerListEscrows?: ReconcilerDeps["listEscrows"];
-  /** Overrides the platform-role check for manual reconcile tests. */
-  reconcilerPlatformAddress?: string;
-  /** Story 3.7: overrides `POST /bookings/:id/balance/pay`'s own network
-   * seams (how the client's account is loaded, how the USDC asset is
-   * resolved) -- same "inject the network access" discipline as
-   * `escrowAdapter` above, so a test never needs a real Soroban RPC
-   * endpoint or a real anchor `stellar.toml` to exercise this route. */
-  buildBalancePaymentDeps?: BuildBalancePaymentDeps;
-  /** Story 3.7: overrides `POST /bookings/:id/balance/submit`'s own
-   * send/poll seam -- lets a test exercise `502 PAYMENT_FAILED`/
-   * `503 PAYMENT_UNAVAILABLE` without a real RPC endpoint. */
-  submitBalancePaymentDeps?: SubmitPaymentDeps;
-  /** Story 2.2: overrides `GET /quote`'s own anchor `fetch` seam (toml
-   * discovery, USDC resolution, and the SEP-38 calls) -- lets a test
-   * exercise the quote route's success/unavailable/unsupported paths
-   * without a real anchor. */
-  quoteFetchImpl?: Sep38FetchLike;
-  /** Story 2.4: overrides every network call the local-currency deposit
-   * path makes (toml, SEP-10/12/6, SEP-38 limits, Horizon trustline check,
-   * change-trust build/submit) -- a test never reaches the live anchor. */
-  localDepositDeps?: LocalDepositDeps;
-  /** Issue #1: overrides every network call the cash-out path makes (anchor
-   * SEP-6/12/38, Horizon balance, payment build/submit) -- a test never
-   * reaches the live anchor or RPC. */
-  cashOutDeps?: CashOutDeps;
-  /** Passkey pivot: overrides the ceremony clock (`now`) so a test can
-   * expire a challenge without waiting. */
-  passkeyDeps?: PasskeyDeps;
-  /** Passkey pivot: overrides every network seam `ensureAccountReady`
-   * touches (friendbot, anchor toml, RPC build/submit). Defaults to the
-   * real network. A test that leaves this unset but never registers a
-   * user never triggers it either. */
-  accountReadyDeps?: EnsureAccountReadyDeps;
-  /** Passkey pivot: overrides `GET /rate`'s anchor `fetch` seam --
-   * defaults to `quoteFetchImpl`, since it is the same SEP-38 call. */
-  rateFetchImpl?: Sep38FetchLike;
-  /** Issue #4: overrides the network seams behind "can this wallet hold
-   * USDC at all?" (Horizon account load, USDC discovery, trustline read)
-   * -- the same inject-the-network discipline as `localDepositDeps` above,
-   * so a test exercising the lock and provider-approval routes never
-   * reaches a real Horizon endpoint. */
-  usdcTrustlineDeps?: UsdcTrustlineDeps;
-  /** Overrides any part of the per-IP rate limits -- defaults come from
-   * `config` and share one process-wide store. A test passes its own
-   * `store`/`now` so counts never leak between tests. */
-  rateLimit?: Partial<RateLimitSettings>;
-  walletLoginDeps?: WalletLoginDeps;
-  walletLoginAvailable?: boolean;
+/** Rate limits always carry one explicit store and clock. The production
+ * composition (`composition.ts`) supplies the process-wide defaults; a test
+ * supplies its own so counts never leak between tests. */
+export type AppRateLimitSettings = RateLimitSettings & {
+  store: RateLimitStore;
+  now: () => number;
+};
+
+/** Every dependency `createApp` needs, all required. Production code builds
+ * this once in `composition.ts` from `config`. Tests build it through
+ * `test/appHelper.ts`, which starts from the production object and replaces
+ * only the seams that test needs. No optional override on this interface
+ * silently chooses a default inside `createApp`. */
+export interface AppDependencies {
+  db: Db;
+  escrowAdapter: EscrowAdapter;
+  /** Platform address the reconcile cross-checks every row against. */
+  reconcilerPlatformAddress: string;
+  /** The Trustless Work escrow read the manual reconcile uses. */
+  reconcilerListEscrows: ReconcilerDeps["listEscrows"];
+  buildBalancePaymentDeps: BuildBalancePaymentDeps;
+  submitBalancePaymentDeps: SubmitPaymentDeps;
+  quoteFetchImpl: Sep38FetchLike | undefined;
+  localDepositDeps: LocalDepositDeps;
+  cashOutDeps: CashOutDeps;
+  passkeyDeps: PasskeyDeps;
+  accountReadyDeps: EnsureAccountReadyDeps;
+  rateFetchImpl: Sep38FetchLike | undefined;
+  usdcTrustlineDeps: UsdcTrustlineDeps;
+  rateLimit: AppRateLimitSettings;
+  walletLoginDeps: WalletLoginDeps;
+  walletLoginAvailable: boolean;
 }
 
-export function createApp(db: Db, options: CreateAppOptions = {}): App {
+export function createApp(dependencies: AppDependencies): App {
+  const {
+    db,
+    escrowAdapter,
+    reconcilerPlatformAddress,
+    reconcilerListEscrows,
+    buildBalancePaymentDeps,
+    submitBalancePaymentDeps,
+    quoteFetchImpl,
+    passkeyDeps,
+    accountReadyDeps,
+    rateFetchImpl,
+    usdcTrustlineDeps,
+    rateLimit,
+    walletLoginDeps,
+    walletLoginAvailable,
+  } = dependencies;
   const app: App = new Hono<{ Variables: Variables }>();
-  const escrowAdapter = options.escrowAdapter ?? defaultEscrowAdapter;
-  const buildBalancePaymentDeps = options.buildBalancePaymentDeps ?? {};
-  const submitBalancePaymentDeps = options.submitBalancePaymentDeps ?? {};
-  const quoteFetchImpl = options.quoteFetchImpl;
-  const passkeyDeps = options.passkeyDeps ?? {};
-  const accountReadyDeps = options.accountReadyDeps ?? {};
-  const rateFetchImpl = options.rateFetchImpl ?? quoteFetchImpl;
-  const localDepositDeps: LocalDepositDeps = {
-    ...options.localDepositDeps,
-    fetchImpl: options.localDepositDeps?.fetchImpl ?? (quoteFetchImpl as AnchorFetchLike | undefined),
+  const resolvedLocalDepositDeps: LocalDepositDeps = {
+    ...dependencies.localDepositDeps,
+    fetchImpl: dependencies.localDepositDeps.fetchImpl ?? (quoteFetchImpl as AnchorFetchLike | undefined),
   };
-  const cashOutDeps: CashOutDeps = {
-    ...options.cashOutDeps,
-    fetchImpl: options.cashOutDeps?.fetchImpl ?? localDepositDeps.fetchImpl,
+  const resolvedCashOutDeps: CashOutDeps = {
+    ...dependencies.cashOutDeps,
+    fetchImpl: dependencies.cashOutDeps.fetchImpl ?? resolvedLocalDepositDeps.fetchImpl,
   };
-  const usdcTrustlineDeps = options.usdcTrustlineDeps ?? {};
+  const resolvedRateFetchImpl = rateFetchImpl ?? quoteFetchImpl;
 
   // Security headers middleware -- sets three API headers (AC1) and ensures
   // no wildcard CORS origin (AC3). Runs before every route.
@@ -491,12 +475,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   // Per-IP limits on discovery reads and booking routes (429 + Retry-After,
   // same `{code, message}` envelope). Registered before every route so it
   // runs ahead of `requirePactlyAuth`. `/health` is not covered.
-  applyRateLimits(app, {
-    discovery: { max: config.rateLimitDiscoveryMax, windowSeconds: config.rateLimitWindowSeconds },
-    booking: { max: config.rateLimitBookingMax, windowSeconds: config.rateLimitWindowSeconds },
-    trustProxy: config.trustProxy,
-    ...options.rateLimit,
-  });
+  applyRateLimits(app, rateLimit);
 
   app.get("/health", (c) => c.json({ status: "ok" }));
 
@@ -632,14 +611,14 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   app.on("POST", ["/auth/passkey-kit/session/options", "/auth/passkey-kit/session/verify"], bodyLimit({
     maxSize: 16_384, onError: c => c.json({ code: "invalid_request", message: "Assertion is too large." }, 413),
   }), async (c) => {
-    if (options.walletLoginAvailable === false) {
+    if (!walletLoginAvailable) {
       return c.json({ code: "WALLET_LOGIN_UNAVAILABLE", message: "Wallet login needs persistent storage." }, 503);
     }
     const body = await c.req.json().catch(() => null);
     const contractId = typeof body?.contractId === "string" ? body.contractId : "";
-    const ip = clientIp(c, options.rateLimit?.trustProxy ?? config.trustProxy);
-    const store = options.rateLimit?.store ?? defaultRateLimitStore;
-    const now = (options.rateLimit?.now ?? Date.now)();
+    const ip = clientIp(c, rateLimit.trustProxy);
+    const store = rateLimit.store;
+    const now = rateLimit.now();
     const window = store.hit(`wallet-login-request:${ip}`, 60_000, now);
     if (window.count > 30) {
       c.header("Retry-After", String(Math.max(1, Math.ceil((window.resetAtMs - now) / 1000))));
@@ -648,7 +627,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     try {
       if (c.req.path.endsWith("/options")) {
         return c.json(await beginWalletLogin(db, contractId,
-          typeof body?.credentialId === "string" ? body.credentialId : "", ip, options.walletLoginDeps ?? {}));
+          typeof body?.credentialId === "string" ? body.credentialId : "", ip, walletLoginDeps));
       }
       const loginId = typeof body?.loginId === "string" ? body.loginId : "";
       const response: unknown = body?.response;
@@ -656,7 +635,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         return c.json({ code: "invalid_request", message: "A sign-in challenge and assertion are required." }, 400);
       }
       const session = await finishWalletLogin(db, contractId, loginId, response as AuthenticationResponseJSON,
-        ip, options.walletLoginDeps ?? {});
+        ip, walletLoginDeps);
       return c.json(session, 201);
     } catch (error) {
       if (error instanceof PasskeyKitAccountError) {
@@ -772,7 +751,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * -- only a cold cache plus a down anchor is a `503`. */
   app.get("/rate", async (c) => {
     try {
-      const rate = await getTryRate({ fetchImpl: rateFetchImpl });
+      const rate = await getTryRate({ fetchImpl: resolvedRateFetchImpl });
       return c.json(rate);
     } catch (error) {
       if (error instanceof RateUnavailableError) {
@@ -1731,10 +1710,8 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         db,
         bookingId,
         now,
-        listEscrows: options.reconcilerListEscrows ?? realListEscrows(),
-        ...(options.reconcilerPlatformAddress !== undefined
-          ? { platformAddress: options.reconcilerPlatformAddress }
-          : {}),
+        listEscrows: reconcilerListEscrows,
+        platformAddress: reconcilerPlatformAddress,
       });
       return c.json(await getBookingView(db, bookingId, c.get("walletAddress"), now));
     } catch (error) {
@@ -1949,7 +1926,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
     try {
       await ensureCustodialReady(c.get("walletAddress"));
-      const result = await beginBookingAnchorAuth(db, bookingId, c.get("walletAddress"), localDepositDeps);
+      const result = await beginBookingAnchorAuth(db, bookingId, c.get("walletAddress"), resolvedLocalDepositDeps);
       return c.json(result);
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -1969,7 +1946,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
     }
     try {
-      await completeBookingAnchorAuth(db, bookingId, c.get("walletAddress"), signedXdr, localDepositDeps);
+      await completeBookingAnchorAuth(db, bookingId, c.get("walletAddress"), signedXdr, resolvedLocalDepositDeps);
       return c.json({ ok: true });
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -1988,7 +1965,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     try {
       await ensureCustodialReady(c.get("walletAddress"));
       const result = await openLocalDeposit(db, bookingId, c.get("walletAddress"), {
-        ...localDepositDeps,
+        ...resolvedLocalDepositDeps,
         confirmedQuote,
       });
       return c.json(result);
@@ -2008,7 +1985,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     try {
       await ensureCustodialReady(c.get("walletAddress"));
       const booking = await getBookingForClient(db, bookingId, c.get("walletAddress"));
-      const result = await retryFailedDeposit(db, booking, c.get("walletAddress"), localDepositDeps);
+      const result = await retryFailedDeposit(db, booking, c.get("walletAddress"), resolvedLocalDepositDeps);
       return c.json(result);
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -2030,7 +2007,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     const confirmedQuote = parseConfirmedQuote(body);
     try {
       const result = await submitLocalDepositTrustline(db, bookingId, c.get("walletAddress"), signedXdr, {
-        ...localDepositDeps,
+        ...resolvedLocalDepositDeps,
         confirmedQuote,
       });
       return c.json(result);
@@ -2047,7 +2024,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     try {
-      const result = await pollLocalDeposit(db, bookingId, c.get("walletAddress"), localDepositDeps);
+      const result = await pollLocalDeposit(db, bookingId, c.get("walletAddress"), resolvedLocalDepositDeps);
       return c.json(result);
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -2062,7 +2039,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     try {
-      const result = await simulateLocalDeposit(db, bookingId, c.get("walletAddress"), localDepositDeps);
+      const result = await simulateLocalDeposit(db, bookingId, c.get("walletAddress"), resolvedLocalDepositDeps);
       return c.json(result);
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -2215,7 +2192,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   app.post("/me/provider/anchor/challenge", requirePactlyAuth, async (c) => {
     try {
-      return c.json(await beginCashOutAnchorAuth(db, c.get("walletAddress"), cashOutDeps));
+      return c.json(await beginCashOutAnchorAuth(db, c.get("walletAddress"), resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -2230,7 +2207,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
     }
     try {
-      await completeCashOutAnchorAuth(db, c.get("walletAddress"), signedXdr, cashOutDeps);
+      await completeCashOutAnchorAuth(db, c.get("walletAddress"), signedXdr, resolvedCashOutDeps);
       return c.json({ ok: true });
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
@@ -2241,7 +2218,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   app.get("/me/provider/cash-out/balance", requirePactlyAuth, async (c) => {
     try {
-      return c.json(await getCashOutBalance(db, c.get("walletAddress"), cashOutDeps));
+      return c.json(await getCashOutBalance(db, c.get("walletAddress"), resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -2266,7 +2243,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "amount is required." }, 400);
     }
     try {
-      return c.json(await startCashOut(db, c.get("walletAddress"), amount, cashOutDeps));
+      return c.json(await startCashOut(db, c.get("walletAddress"), amount, resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -2285,7 +2262,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
     }
     try {
-      return c.json(await submitCashOut(db, c.get("walletAddress"), id, signedXdr, cashOutDeps));
+      return c.json(await submitCashOut(db, c.get("walletAddress"), id, signedXdr, resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -2299,7 +2276,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "cash-out id is required." }, 400);
     }
     try {
-      return c.json(await getCashOut(db, c.get("walletAddress"), id, cashOutDeps));
+      return c.json(await getCashOut(db, c.get("walletAddress"), id, resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;

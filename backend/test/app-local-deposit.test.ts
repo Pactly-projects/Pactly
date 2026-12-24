@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Account, Keypair, TransactionBuilder, WebAuth } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { resetSep38CacheForTests } from "../src/anchor/sep38.js";
 import { resetUsdcAssetCacheForTests } from "../src/anchor/usdc.js";
@@ -181,7 +181,7 @@ test("POST /bookings/:id/anchor/challenge reuses a still-valid stored JWT", asyn
     const hold = await seedHeldBooking(result, client);
     await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 60_000, updatedAt: Date.now() });
     let fetchCalls = 0;
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       localDepositDeps: {
         fetchImpl: async () => {
           fetchCalls += 1;
@@ -210,7 +210,7 @@ test("POST /bookings/:id/anchor/challenge returns an unsigned XDR when no JWT is
     const hold = await seedHeldBooking(result, client);
     const anchorServer = Keypair.random();
     const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_user_transfer_start" };
-    const app = createApp(result.db, { localDepositDeps: { fetchImpl: makeRouter(anchorServer, state) } });
+    const app = createTestApp(result.db, { localDepositDeps: { fetchImpl: makeRouter(anchorServer, state) } });
     const response = await app.request(`/bookings/${hold.bookingId}/anchor/challenge`, {
       method: "POST",
       headers: await authHeader(client),
@@ -233,7 +233,7 @@ test("POST /bookings/:id/anchor/verify stores the JWT so a later challenge is re
     const anchorServer = Keypair.random();
     const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_user_transfer_start" };
     const fetchImpl = makeRouter(anchorServer, state);
-    const app = createApp(result.db, { localDepositDeps: { fetchImpl } });
+    const app = createTestApp(result.db, { localDepositDeps: { fetchImpl } });
     const challenge = await app.request(`/bookings/${hold.bookingId}/anchor/challenge`, {
       method: "POST",
       headers: await authHeader(wallet.publicKey()),
@@ -263,7 +263,7 @@ test("a stranger gets 404 BOOKING_NOT_FOUND on every local-deposit route", async
   const result = openTestDatabase();
   try {
     const hold = await seedHeldBooking(result, Keypair.random().publicKey());
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/bookings/${hold.bookingId}/deposit/local`, {
       method: "POST",
       headers: await authHeader(Keypair.random().publicKey()),
@@ -285,7 +285,7 @@ test("POST /bookings/:id/deposit/local returns bank details for an authenticated
     await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 60_000, updatedAt: Date.now() });
     const anchorServer = Keypair.random();
     const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_user_transfer_start" };
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       localDepositDeps: { fetchImpl: makeRouter(anchorServer, state), hasTrustline: async () => true },
     });
     const response = await app.request(`/bookings/${hold.bookingId}/deposit/local`, {
@@ -333,7 +333,7 @@ test("POST /bookings/:id/deposit/local refuses an amount outside advertised limi
       minAmount: "500.00",
       maxAmount: "3000.00",
     };
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       localDepositDeps: { fetchImpl: makeRouter(anchorServer, state), hasTrustline: async () => true },
     });
     const response = await app.request(`/bookings/${hold.bookingId}/deposit/local`, {
@@ -361,7 +361,7 @@ test("POST /bookings/:id/deposit/local returns needsTrustline when the wallet ha
     await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 60_000, updatedAt: Date.now() });
     const anchorServer = Keypair.random();
     const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_user_transfer_start" };
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       localDepositDeps: {
         fetchImpl: makeRouter(anchorServer, state),
         hasTrustline: async () => false,
@@ -392,7 +392,7 @@ test("GET /bookings/:id/deposit/local maps completed to Money received and exten
     const anchorServer = Keypair.random();
     const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_user_transfer_start" };
     let nowMs = Date.now();
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       localDepositDeps: { fetchImpl: makeRouter(anchorServer, state), hasTrustline: async () => true, now: () => nowMs },
     });
     await app.request(`/bookings/${hold.bookingId}/deposit/local`, { method: "POST", headers: await authHeader(client) });
@@ -429,7 +429,7 @@ test("GET /bookings/:id/deposit/local returns stale: true when the anchor is unr
     await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 60_000, updatedAt: Date.now() });
     const anchorServer = Keypair.random();
     const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_user_transfer_start" };
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       localDepositDeps: { fetchImpl: makeRouter(anchorServer, state), hasTrustline: async () => true },
     });
     await app.request(`/bookings/${hold.bookingId}/deposit/local`, { method: "POST", headers: await authHeader(client) });
@@ -453,7 +453,7 @@ test("POST /bookings/:id/deposit/local/simulate completes the sandbox transfer",
     await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 60_000, updatedAt: Date.now() });
     const anchorServer = Keypair.random();
     const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_anchor" };
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       localDepositDeps: { fetchImpl: makeRouter(anchorServer, state), hasTrustline: async () => true },
     });
     await app.request(`/bookings/${hold.bookingId}/deposit/local`, { method: "POST", headers: await authHeader(client) });
@@ -480,7 +480,7 @@ test("POST /bookings/:id/deposit/local/simulate treats an already-applied sandbo
     await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: Date.now() + 60_000, updatedAt: Date.now() });
     const anchorServer = Keypair.random();
     const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_anchor" };
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       localDepositDeps: { fetchImpl: makeRouter(anchorServer, state), hasTrustline: async () => true },
     });
     await app.request(`/bookings/${hold.bookingId}/deposit/local`, { method: "POST", headers: await authHeader(client) });
@@ -509,7 +509,7 @@ test("POST /bookings/:id/deposit/local returns 401 ANCHOR_AUTH_REQUIRED without 
   try {
     const client = Keypair.random().publicKey();
     const hold = await seedHeldBooking(result, client);
-    const app = createApp(result.db, { localDepositDeps: { hasTrustline: async () => true } });
+    const app = createTestApp(result.db, { localDepositDeps: { hasTrustline: async () => true } });
     const response = await app.request(`/bookings/${hold.bookingId}/deposit/local`, {
       method: "POST",
       headers: await authHeader(client),

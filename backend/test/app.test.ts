@@ -19,7 +19,8 @@ import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { Keypair, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 
-import { createApp, requirePactlyAuth, type Variables } from "../src/app.js";
+import { requirePactlyAuth, type Variables } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { config } from "../src/config.js";
 import { closeDatabase, openTestDatabase } from "./helpers.js";
 
@@ -32,7 +33,7 @@ function signChallenge(challengeXdr: string, wallet: Keypair): string {
 /** A throwaway app with one route behind `requirePactlyAuth` -- this
  * story's own middleware, exercised through Hono's real request pipeline.
  * No production route needs authorization yet (Epic 3/4's job), so there
- * is nothing to protect in `createApp()` itself; this is the same pattern
+ * is nothing to protect in `createTestApp()` itself; this is the same pattern
  * a later story's route will follow. */
 function createProtectedTestApp() {
   const app = new Hono<{ Variables: Variables }>();
@@ -43,7 +44,7 @@ function createProtectedTestApp() {
 test("POST /auth/challenge returns a challenge transaction for a valid public key", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
     const response = await app.request("/auth/challenge", {
       method: "POST",
@@ -63,7 +64,7 @@ test("POST /auth/challenge returns a challenge transaction for a valid public ke
 test("POST /auth/challenge rejects a missing publicKey with 400", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/auth/challenge", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -78,7 +79,7 @@ test("POST /auth/challenge rejects a missing publicKey with 400", async () => {
 test("POST /auth/challenge rejects a malformed publicKey with 400, not a stack trace", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/auth/challenge", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -95,7 +96,7 @@ test("POST /auth/challenge rejects a malformed publicKey with 400, not a stack t
 test("chain of custody over HTTP: challenge -> signed -> verified -> Pactly JWT usable against requirePactlyAuth", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
 
     const challengeResponse = await app.request("/auth/challenge", {
@@ -134,7 +135,7 @@ test("chain of custody over HTTP: challenge -> signed -> verified -> Pactly JWT 
 test("POST /auth/verify rejects a challenge signed by the wrong wallet with 401", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const named = Keypair.random();
     const impostor = Keypair.random();
 
@@ -163,7 +164,7 @@ test("POST /auth/verify rejects an expired challenge with 401 challenge_expired,
   const result = openTestDatabase();
   try {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
 
     const challengeResponse = await app.request("/auth/challenge", {
@@ -194,7 +195,7 @@ test("POST /auth/verify rejects an expired challenge with 401 challenge_expired,
 test("POST /auth/verify rejects a replayed signed challenge with 401 challenge_replayed", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
 
     const challengeResponse = await app.request("/auth/challenge", {
@@ -233,7 +234,7 @@ test("POST /auth/verify rejects a replayed signed challenge with 401 challenge_r
 test("POST /auth/verify rejects a missing transaction with 400", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/auth/verify", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -278,7 +279,7 @@ test("requirePactlyAuth accepts a lowercase 'bearer' scheme (RFC 7235 is case-in
 test("API responses include security headers and never send wildcard CORS", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/health");
     assert.equal(response.status, 200);
     
@@ -302,7 +303,7 @@ test("API responses include security headers and never send wildcard CORS", asyn
 test("Security headers are present on all routes including auth endpoints", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
     
     // Test on auth challenge endpoint

@@ -14,6 +14,7 @@ import { get, put } from "@vercel/blob";
 import { Hono } from "hono";
 
 import { createApp } from "../backend/src/app.js";
+import { productionAppDependencies, productionRunnerDependencies } from "../backend/src/composition.js";
 import { closeDatabase, openDatabase } from "../backend/src/db/client.js";
 import { listCategories } from "../backend/src/db/categories.js";
 import { runRunnerTicksOnce } from "../backend/src/runner.js";
@@ -65,11 +66,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         await seedDemoData(database.db, "[vercel]");
       }
       const root = new Hono();
-      root.route("/api", createApp(database.db, { walletLoginAvailable: false }));
+      root.route("/api", createApp({
+        ...productionAppDependencies(database.db),
+        walletLoginAvailable: false,
+      }));
+      const runnerDependencies = productionRunnerDependencies(database.db);
       const listen = getRequestListener(async (request) => {
         const url = new URL(request.url);
         if (url.pathname.includes("/bookings") || url.pathname === "/api/health") {
-          await runRunnerTicksOnce(database.db);
+          await runRunnerTicksOnce(runnerDependencies);
         }
         return root.fetch(request);
       });

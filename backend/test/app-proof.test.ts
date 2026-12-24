@@ -2,7 +2,7 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { setEscrowActionTxHash, updateEscrowContractId, updateEscrowState } from "../src/db/bookings.js";
 import { holdSlot } from "../src/services/booking.js";
@@ -39,7 +39,7 @@ test("GET /proof/:id exposes the release transaction only after release", async 
     );
     await updateEscrowState(result.db, hold.bookingId, "locked");
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const before = (await (await app.request(`/proof/${hold.bookingId}`)).json()) as {
       status: string;
@@ -79,7 +79,7 @@ test("GET /proof/:id returns proof for a locked booking and 404 for a pending bo
       FAKE_USDC_DEPS,
     );
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const pending = await app.request(`/proof/${hold.bookingId}`);
     assert.equal(pending.status, 404);

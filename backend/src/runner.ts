@@ -15,55 +15,48 @@
  */
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
 
-import { config } from "./config.js";
 import type { Db } from "./db/client.js";
 import { releaseJobLease } from "./db/jobs.js";
-import { realListEscrows } from "./escrow/trustless-work/reconciler.js";
 import { buildJobRegistry, type JobDefinition } from "./jobs/registry.js";
 import { delayUntilNextAttempt, newOwnerId, nextRunDelay, runJobUnderLease, type SchedulerOptions } from "./jobs/scheduler.js";
 
 export { HOLD_EXPIRY_INTERVAL_MS, RECONCILER_INTERVAL_MS } from "./jobs/registry.js";
 
-function defaultLog(message: string): void {
-  console.error(message);
+/** The Trustless Work seams the reconciler job depends on. Production code
+ * builds them in `composition.ts` from `config`. */
+export interface ReconcilerDependencies {
+  /** `true` only when every Trustless Work variable the reconciler needs is
+   * non-empty. While false the reconciler tick is skipped and logged once. */
+  configComplete: () => boolean;
+  /** Platform address every reconciler row is cross-checked against. */
+  platformAddress: string;
+  /** The escrow read. Tests inject a fake to exercise a real reconciler run
+   * without a live API key. */
+  listEscrows: (params: ListEscrowsParams) => Promise<ListEscrowsResponse>;
 }
 
-/** `true` only once every Trustless Work variable the adapter/reconciler
- * need is non-empty -- the reconciler job is skipped (logged once, not
- * every 15s) until then, the same "refuse before any network access when
- * config is incomplete" discipline `escrow/trustless-work/client.ts` and
- * `reconciler.ts` already enforce at the call level. */
-function defaultTrustlessWorkConfigComplete(): boolean {
-  return Boolean(config.trustlessWorkApiUrl && config.trustlessWorkApiKey && config.trustlessWorkPlatformAddress);
-}
-
-export interface StartRunnerOptions {
-  log?: (message: string) => void;
+/** Every dependency a runner needs, all required. Production code builds
+ * this once in `composition.ts`; tests use `test/appHelper.ts`. */
+export interface RunnerDependencies {
+  db: Db;
+  log: (message: string) => void;
+  reconciler: ReconcilerDependencies;
+  /** Registry interval override. Omitted means the registry default. */
   reconcilerIntervalMs?: number;
+  /** Registry interval override. Omitted means the registry default. */
   holdExpiryIntervalMs?: number;
-  /** Overrides the reconciler's own `listEscrows` read seam -- defaults to
-   * the real Trustless Work call. A test injects a fake here to exercise a
-   * real reconciler run without a live API key. */
-  listEscrows?: (params: ListEscrowsParams) => Promise<ListEscrowsResponse>;
-  /** Overrides the "is Trustless Work configured" check that decides
-   * whether the reconciler job does anything -- defaults to the real
-   * `config`-based check. */
-  reconcilerConfigComplete?: () => boolean;
-  /** Overrides the platform address `runReconcilerOnce` cross-checks every
-   * row against -- defaults to `config.trustlessWorkPlatformAddress`. */
-  reconcilerPlatformAddress?: string;
   /** Replaces the registry's jobs (tests only: the registry is the one
    * place real jobs are declared). */
-  jobs?: JobDefinition[];
-  /** This instance's lease owner id (default: host, pid, random suffix). */
-  owner?: string;
-  /** Lease length per job (default: its timeout plus 10 s). */
+  jobs: JobDefinition[] | undefined;
+  /** This instance's lease owner id. */
+  owner: string;
+  /** Lease length per job. Omitted means its timeout plus 10 s. */
   leaseMs?: number;
   /** How long past expiry another instance waits before taking a lease
-   * over (default 5 s), absorbing clock differences between instances. */
+   * over. Omitted means 5 s. */
   skewToleranceMs?: number;
-  now?: () => number;
-  random?: () => number;
+  now: () => number;
+  random: () => number;
 }
 
 export interface RunnerHandle {
@@ -72,29 +65,29 @@ export interface RunnerHandle {
   stop: () => Promise<void>;
 }
 
-function resolveJobs(db: Db, options: StartRunnerOptions, log: (message: string) => void): JobDefinition[] {
+function resolveJobs(dependencies: RunnerDependencies): JobDefinition[] {
   return (
-    options.jobs ??
+    dependencies.jobs ??
     buildJobRegistry({
-      db,
-      log,
-      listEscrows: options.listEscrows ?? realListEscrows(),
-      reconcilerConfigComplete: options.reconcilerConfigComplete ?? defaultTrustlessWorkConfigComplete,
-      ...(options.reconcilerPlatformAddress !== undefined ? { reconcilerPlatformAddress: options.reconcilerPlatformAddress } : {}),
-      ...(options.reconcilerIntervalMs !== undefined ? { reconcilerIntervalMs: options.reconcilerIntervalMs } : {}),
-      ...(options.holdExpiryIntervalMs !== undefined ? { holdExpiryIntervalMs: options.holdExpiryIntervalMs } : {}),
+      db: dependencies.db,
+      log: dependencies.log,
+      listEscrows: dependencies.reconciler.listEscrows,
+      reconcilerConfigComplete: dependencies.reconciler.configComplete,
+      reconcilerPlatformAddress: dependencies.reconciler.platformAddress,
+      ...(dependencies.reconcilerIntervalMs !== undefined ? { reconcilerIntervalMs: dependencies.reconcilerIntervalMs } : {}),
+      ...(dependencies.holdExpiryIntervalMs !== undefined ? { holdExpiryIntervalMs: dependencies.holdExpiryIntervalMs } : {}),
     })
   );
 }
 
-function schedulerOptions(options: StartRunnerOptions, log: (message: string) => void): SchedulerOptions {
+function schedulerOptions(dependencies: RunnerDependencies): SchedulerOptions {
   return {
-    owner: options.owner ?? newOwnerId(),
-    log,
-    ...(options.now ? { now: options.now } : {}),
-    ...(options.random ? { random: options.random } : {}),
-    ...(options.leaseMs !== undefined ? { leaseMs: () => options.leaseMs! } : {}),
-    ...(options.skewToleranceMs !== undefined ? { skewToleranceMs: options.skewToleranceMs } : {}),
+    owner: dependencies.owner,
+    log: dependencies.log,
+    now: dependencies.now,
+    random: dependencies.random,
+    ...(dependencies.leaseMs !== undefined ? { leaseMs: () => dependencies.leaseMs! } : {}),
+    ...(dependencies.skewToleranceMs !== undefined ? { skewToleranceMs: dependencies.skewToleranceMs } : {}),
   };
 }
 
@@ -105,10 +98,10 @@ function schedulerOptions(options: StartRunnerOptions, log: (message: string) =>
  * instances made. If the database itself fails (so not even the lease can
  * be taken), the failure is logged and this instance backs off on its own.
  */
-export function startRunner(db: Db, options: StartRunnerOptions = {}): RunnerHandle {
-  const log = options.log ?? defaultLog;
-  const jobs = resolveJobs(db, options, log);
-  const scheduler = schedulerOptions(options, log);
+export function startRunner(dependencies: RunnerDependencies): RunnerHandle {
+  const { db, log } = dependencies;
+  const jobs = resolveJobs(dependencies);
+  const scheduler = schedulerOptions(dependencies);
   const timers = new Map<string, NodeJS.Timeout>();
   const running = new Set<Promise<void>>();
   let stopped = false;
@@ -160,7 +153,7 @@ export function startRunner(db: Db, options: StartRunnerOptions = {}): RunnerHan
   };
 }
 
-export interface RunJobsOnceOptions extends StartRunnerOptions {
+export interface RunJobsOnceOptions extends RunnerDependencies {
   /** Total time this call may spend on jobs (default 10 s). A job only
    * starts if some budget is left, and its timeout is cut to what is. */
   budgetMs?: number;
@@ -179,11 +172,11 @@ export interface RunJobsOnceResult {
  * lease, within `budgetMs`. Overlapping requests therefore never run the
  * same job twice, and a request whose budget is already spent runs none.
  */
-export async function runRunnerTicksOnce(db: Db, options: RunJobsOnceOptions = {}): Promise<RunJobsOnceResult> {
-  const log = options.log ?? defaultLog;
-  const jobs = resolveJobs(db, options, log);
-  const scheduler = schedulerOptions(options, log);
-  const clock = options.now ?? Date.now;
+export async function runRunnerTicksOnce(options: RunJobsOnceOptions): Promise<RunJobsOnceResult> {
+  const { db, log } = options;
+  const jobs = resolveJobs(options);
+  const scheduler = schedulerOptions(options);
+  const clock = options.now;
   const deadline = clock() + (options.budgetMs ?? 10_000);
   const result: RunJobsOnceResult = { ran: [], skipped: [] };
   for (const job of jobs) {

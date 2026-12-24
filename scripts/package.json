@@ -9,7 +9,11 @@
   "scripts": {
     "setup:testnet": "tsx src/setup-testnet.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test test/*.test.ts"
+    "test": "node --import tsx --test test/*.test.ts",
+    "check:env": "tsx src/check-env-parity.ts",
+    "check:deps": "tsx src/check-dependency-guard.ts",
+    "check:audit": "tsx src/check-npm-audit.ts",
+    "check:cargo-audit": "tsx src/check-cargo-audit.ts"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "17.1.0",

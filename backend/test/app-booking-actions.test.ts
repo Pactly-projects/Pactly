@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { Account, Keypair, Networks, Operation, StrKey, TransactionBuilder } from "@stellar/stellar-sdk";
 import { randomBytes } from "node:crypto";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issueMoneyAssertionToken } from "../src/auth/assertion.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { getBookingById, setPendingDispute, updateEscrowContractId, updateEscrowStateSync } from "../src/db/bookings.js";
@@ -119,7 +119,7 @@ test("POST /bookings/:id/complete: 200 for the provider, 404 for the client", as
   try {
     const seed = await seedLockedBooking(result);
     const adapter = fakeEscrowAdapter({ complete: async () => ({ unsignedXdr: "x", txHash: "complete-tx-hash" }) });
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createTestApp(result.db, { escrowAdapter: adapter });
 
     const providerResponse = await app.request(`/bookings/${seed.bookingId}/complete`, {
       method: "POST",
@@ -143,7 +143,7 @@ test("POST /bookings/:id/complete: 409 BOOKING_STATE once already completed", as
   const result = openTestDatabase();
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "completed" });
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/bookings/${seed.bookingId}/complete`, {
       method: "POST",
       headers: await authHeader(seed.providerWalletAddress),
@@ -164,7 +164,7 @@ test("POST /bookings/:id/approve: 200 for the client, 404 for the provider", asy
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "completed" });
     const adapter = fakeEscrowAdapter({ approve: async () => ({ unsignedXdr: "x", txHash: "approve-tx-hash" }) });
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createTestApp(result.db, { escrowAdapter: adapter });
 
     const clientResponse = await app.request(`/bookings/${seed.bookingId}/approve`, {
       method: "POST",
@@ -190,7 +190,7 @@ test("POST /bookings/:id/release: 200 for the provider once approved; 409 before
   const result = openTestDatabase();
   try {
     const funded = await seedLockedBooking(result, { lifecycleAction: "funded" });
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const tooEarly = await app.request(`/bookings/${funded.bookingId}/release`, {
       method: "POST",
       headers: await authHeader(funded.providerWalletAddress),
@@ -199,7 +199,7 @@ test("POST /bookings/:id/release: 200 for the provider once approved; 409 before
 
     const approved = await seedLockedBooking(result, { lifecycleAction: "approved" });
     const adapter = fakeEscrowAdapter({ release: async () => ({ unsignedXdr: "x", txHash: "release-tx-hash" }) });
-    const app2 = createApp(result.db, { escrowAdapter: adapter });
+    const app2 = createTestApp(result.db, { escrowAdapter: adapter });
     const ok = await app2.request(`/bookings/${approved.bookingId}/release`, {
       method: "POST",
       headers: await authHeader(approved.providerWalletAddress),
@@ -219,7 +219,7 @@ test("POST /bookings/:id/release: a signed-unapplied release can be retried, and
     const envelopes = [first, second];
     let releaseCalls = 0;
     const headers = await authHeader(seed.providerWalletAddress);
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({
         release: async () => {
           const envelope = envelopes[releaseCalls];
@@ -259,7 +259,7 @@ test("POST /bookings/:id/release: a signed-unapplied release can be retried, and
       processedAt: Date.now(),
     });
     let afterSuccessReleaseCalls = 0;
-    const appliedApp = createApp(result.db, {
+    const appliedApp = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({
         release: async () => {
           afterSuccessReleaseCalls += 1;
@@ -284,7 +284,7 @@ test("POST /bookings/:id/dispute: 400 for an unknown reason, before ever reachin
   const result = openTestDatabase();
   try {
     const seed = await seedLockedBooking(result);
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/bookings/${seed.bookingId}/dispute`, {
       method: "POST",
       headers: await authHeader(seed.clientWalletAddress),
@@ -301,7 +301,7 @@ test("POST /bookings/:id/dispute: 200 for the client with a known reason, carryi
   try {
     const seed = await seedLockedBooking(result, { cancelDeadline: Math.floor(Date.now() / 1000) - 3600 });
     const adapter = fakeEscrowAdapter({ startDispute: async () => ({ unsignedXdr: "x", txHash: "dispute-tx-hash" }) });
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createTestApp(result.db, { escrowAdapter: adapter });
     const response = await app.request(`/bookings/${seed.bookingId}/dispute`, {
       method: "POST",
       headers: await authHeader(seed.clientWalletAddress),
@@ -321,7 +321,7 @@ test("POST /bookings/:id/dispute: 404 for a wallet that owns neither role on thi
   const result = openTestDatabase();
   try {
     const seed = await seedLockedBooking(result);
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/bookings/${seed.bookingId}/dispute`, {
       method: "POST",
       headers: await authHeader(Keypair.random().publicKey()),
@@ -338,7 +338,7 @@ test("POST /bookings/:id/dispute: 409 DEPOSIT_RELEASED for stale locked row with
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "released" });
     let adapterCalls = 0;
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({
         startDispute: async () => {
           adapterCalls++;
@@ -365,7 +365,7 @@ test("POST /bookings/:id/dispute: 409 once a dispute is already open", async () 
   const result = openTestDatabase();
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "disputed" });
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/bookings/${seed.bookingId}/dispute`, {
       method: "POST",
       headers: await authHeader(seed.clientWalletAddress),
@@ -386,7 +386,7 @@ test("POST /bookings/:id/dispute: 200 stores and returns the note and evidence h
   try {
     const seed = await seedLockedBooking(result, { cancelDeadline: Math.floor(Date.now() / 1000) - 3600 });
     const adapter = fakeEscrowAdapter({ startDispute: async () => ({ unsignedXdr: "x", txHash: "dispute-tx-hash" }) });
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createTestApp(result.db, { escrowAdapter: adapter });
     const response = await app.request(`/bookings/${seed.bookingId}/dispute`, {
       method: "POST",
       headers: await authHeader(seed.clientWalletAddress),
@@ -410,7 +410,7 @@ test("POST /bookings/:id/dispute: 400 for an evidence hash that is not 64 hex ch
   const result = openTestDatabase();
   try {
     const seed = await seedLockedBooking(result);
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/bookings/${seed.bookingId}/dispute`, {
       method: "POST",
       headers: await authHeader(seed.clientWalletAddress),
@@ -431,7 +431,7 @@ test("POST /admin/bookings/:id/resolve: 404 for a wallet that is not an admin at
   const result = openTestDatabase();
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "disputed" });
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/admin/bookings/${seed.bookingId}/resolve`, {
       method: "POST",
       headers: await authHeader(Keypair.random().publicKey()),
@@ -448,7 +448,7 @@ test("POST /admin/bookings/:id/resolve: 403 NOT_DISPUTE_RESOLVER for an admin wa
   const result = openTestDatabase();
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "disputed" });
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/admin/bookings/${seed.bookingId}/resolve`, {
       method: "POST",
       headers: await authHeader(NON_RESOLVER_ADMIN_WALLET),
@@ -465,7 +465,7 @@ test("POST /admin/bookings/:id/resolve: 400 for an invalid outcome, before the s
   const result = openTestDatabase();
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "disputed" });
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/admin/bookings/${seed.bookingId}/resolve`, {
       method: "POST",
       headers: await authHeader(DISPUTE_RESOLVER_ADMIN_WALLET),
@@ -480,7 +480,7 @@ test("POST /admin/bookings/:id/resolve: 400 for an invalid outcome, before the s
 test("POST /admin/bookings/:id/resolve: 404 BOOKING_NOT_FOUND for an unknown booking id", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/admin/bookings/${randomBytes(16).toString("hex")}/resolve`, {
       method: "POST",
       headers: await authHeader(DISPUTE_RESOLVER_ADMIN_WALLET),
@@ -498,7 +498,7 @@ test("POST /admin/bookings/:id/resolve: 200 for the dispute-resolver admin walle
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "disputed" });
     const adapter = fakeEscrowAdapter({ resolveDispute: async () => ({ unsignedXdr: "x", txHash: "resolve-tx-hash" }) });
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createTestApp(result.db, { escrowAdapter: adapter });
     const response = await app.request(`/admin/bookings/${seed.bookingId}/resolve`, {
       method: "POST",
       headers: await authHeader(DISPUTE_RESOLVER_ADMIN_WALLET),
@@ -528,7 +528,7 @@ test("GET /admin/disputes: 404 for a non-admin wallet; 200 with the open dispute
       startDispute: async () => ({ unsignedXdr: "x", txHash: disputeTx.hash }),
       submit: async () => ({ txHash: "relayed" }),
     });
-    const disputeApp = createApp(result.db, { escrowAdapter: disputeAdapter });
+    const disputeApp = createTestApp(result.db, { escrowAdapter: disputeAdapter });
     const openResponse = await disputeApp.request(`/bookings/${seed.bookingId}/dispute`, {
       method: "POST",
       headers: await authHeader(seed.clientWalletAddress),
@@ -555,7 +555,7 @@ test("GET /admin/disputes: 404 for a non-admin wallet; 200 with the open dispute
       processedAt: Date.now(),
     });
 
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const nonAdmin = await app.request("/admin/disputes", { method: "GET", headers: await authHeader(Keypair.random().publicKey()) });
     assert.equal(nonAdmin.status, 404);
 
@@ -587,7 +587,7 @@ test("POST /bookings/:id/submit: the provider submits its own complete and relea
   try {
     const funded = await seedLockedBooking(result, { lifecycleAction: "funded" });
     const completeTx = buildFakeTransactionXdr();
-    const completeApp = createApp(result.db, {
+    const completeApp = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({
         complete: async () => ({ unsignedXdr: "x", txHash: completeTx.hash }),
         submit: async () => ({ txHash: "relayed-complete" }),
@@ -607,7 +607,7 @@ test("POST /bookings/:id/submit: the provider submits its own complete and relea
 
     const approved = await seedLockedBooking(result, { lifecycleAction: "approved" });
     const releaseTx = buildFakeTransactionXdr();
-    const releaseApp = createApp(result.db, {
+    const releaseApp = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({
         release: async () => ({ unsignedXdr: "x", txHash: releaseTx.hash }),
         submit: async () => ({ txHash: "relayed-release" }),
@@ -634,7 +634,7 @@ test("POST /bookings/:id/submit: Pactly's own resolver wallet submits a resolve 
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "disputed" });
     const resolveTx = buildFakeTransactionXdr();
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({
         resolveDispute: async () => ({ unsignedXdr: "x", txHash: resolveTx.hash }),
         submit: async () => ({ txHash: "relayed-resolve" }),
@@ -662,7 +662,7 @@ test("POST /bookings/:id/submit: the provider cannot relay a hash that belongs t
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "funded" });
     const approveTx = buildFakeTransactionXdr();
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({ approve: async () => ({ unsignedXdr: "x", txHash: approveTx.hash }) }),
     });
     const build = await app.request(`/bookings/${seed.bookingId}/approve`, {
@@ -689,7 +689,7 @@ test("POST /bookings/:id/submit: the client cannot relay the resolver's own reso
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "disputed" });
     const resolveTx = buildFakeTransactionXdr();
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({ resolveDispute: async () => ({ unsignedXdr: "x", txHash: resolveTx.hash }) }),
     });
     const build = await app.request(`/admin/bookings/${seed.bookingId}/resolve`, {
@@ -718,7 +718,7 @@ test("POST /admin/bookings/:id/resolve: 409 BOOKING_STATE when the booking is lo
   const result = openTestDatabase();
   try {
     const seed = await seedLockedBooking(result, { lifecycleAction: "funded" });
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/admin/bookings/${seed.bookingId}/resolve`, {
       method: "POST",
       headers: await authHeader(DISPUTE_RESOLVER_ADMIN_WALLET),
@@ -735,7 +735,7 @@ test("POST /bookings/:id/dispute: 200 from 'completed' and from 'approved', not 
   const result = openTestDatabase();
   try {
     const completed = await seedLockedBooking(result, { lifecycleAction: "completed" });
-    const app1 = createApp(result.db, { escrowAdapter: fakeEscrowAdapter({ startDispute: async () => ({ unsignedXdr: "x", txHash: "h1" }) }) });
+    const app1 = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter({ startDispute: async () => ({ unsignedXdr: "x", txHash: "h1" }) }) });
     const fromCompleted = await app1.request(`/bookings/${completed.bookingId}/dispute`, {
       method: "POST",
       headers: await authHeader(completed.clientWalletAddress),
@@ -744,7 +744,7 @@ test("POST /bookings/:id/dispute: 200 from 'completed' and from 'approved', not 
     assert.equal(fromCompleted.status, 200);
 
     const approved = await seedLockedBooking(result, { lifecycleAction: "approved" });
-    const app2 = createApp(result.db, { escrowAdapter: fakeEscrowAdapter({ startDispute: async () => ({ unsignedXdr: "x", txHash: "h2" }) }) });
+    const app2 = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter({ startDispute: async () => ({ unsignedXdr: "x", txHash: "h2" }) }) });
     const fromApproved = await app2.request(`/bookings/${approved.bookingId}/dispute`, {
       method: "POST",
       headers: await authHeader(approved.providerWalletAddress),
@@ -762,7 +762,7 @@ test("POST /bookings/:id/dispute: 409 after the appointment dispute window has c
     const now = Math.floor(Date.now() / 1000);
     const booking = await seedLockedBooking(result, { slotStartsAt: now - 8 * 24 * 3600 });
     let startDisputeCalled = false;
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({
         startDispute: async () => {
           startDisputeCalled = true;
@@ -789,7 +789,7 @@ test("GET /bookings/:id: includes a server-computed dispute deadline", async () 
     const now = Math.floor(Date.now() / 1000);
     const slotStartsAt = now - 6 * 24 * 3600;
     const booking = await seedLockedBooking(result, { slotStartsAt });
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const response = await app.request(`/bookings/${booking.bookingId}`, {
       headers: await authHeader(booking.clientWalletAddress),
     });
@@ -806,7 +806,7 @@ test("POST /bookings/:id/dispute: 409 before the appointment and when no slot ti
   const result = openTestDatabase();
   try {
     const now = Math.floor(Date.now() / 1000);
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
     const beforeAppointment = await seedLockedBooking(result, { slotStartsAt: now + 60 });
     const early = await app.request(`/bookings/${beforeAppointment.bookingId}/dispute`, {
       method: "POST",
@@ -857,7 +857,7 @@ test("POST /bookings/:id/submit: refuses a late dispute before relaying it", asy
       openerRole: "client",
     });
     let submitCalled = false;
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: fakeEscrowAdapter({
         submit: async () => {
           submitCalled = true;
@@ -888,7 +888,7 @@ test("POST /bookings/:id/decline: 200 for the shop, 404 for another shop, 409 on
     const providerWalletAddress = Keypair.random().publicKey();
     const providerProfileId = await seedProviderProfile(result, { walletAddress: providerWalletAddress });
     const holdId = await seedBooking(result, { providerProfileId });
-    const app = createApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: fakeEscrowAdapter() });
 
     const otherShop = await app.request(`/bookings/${holdId}/decline`, {
       method: "POST",

@@ -2,7 +2,7 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { StrKey, rpc, xdr } from "@stellar/stellar-sdk";
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { config } from "../src/config.js";
 import { readWalletSigner } from "../src/auth/walletSigner.js";
 import { verifyPactlyJwt } from "../src/auth/challenge.js";
@@ -16,7 +16,7 @@ const wallet = StrKey.encodeContract(Buffer.alloc(32, 7));
 const otherWallet = StrKey.encodeContract(Buffer.alloc(32, 9));
 const base = "/auth/passkey-kit/session";
 
-function postJson(app: ReturnType<typeof createApp>, path: string, body: unknown, ip = "192.0.2.1") {
+function postJson(app: ReturnType<typeof createTestApp>, path: string, body: unknown, ip = "192.0.2.1") {
   return app.request(path, {
     method: "POST",
     headers: { "content-type": "application/json", "x-forwarded-for": ip },
@@ -29,7 +29,7 @@ function fixture() {
   const authenticator = new FakeAuthenticator();
   const signers = new Map<string, Uint8Array>([[authenticator.credentialIdBase64Url, authenticator.sec1PublicKey]]);
   const settings = { interrupted: false, now: Date.now() };
-  const app = createApp(database.db, {
+  const app = createTestApp(database.db, {
     rateLimit: { trustProxy: true, store: new RateLimitStore(), now: () => settings.now },
     walletLoginDeps: {
       now: () => settings.now,

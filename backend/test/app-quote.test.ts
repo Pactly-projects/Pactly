@@ -10,7 +10,7 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { resetSep38CacheForTests, type Sep38FetchLike } from "../src/anchor/sep38.js";
 import { resetUsdcAssetCacheForTests } from "../src/anchor/usdc.js";
 import { openTestDatabase, closeDatabase } from "./helpers.js";
@@ -55,7 +55,7 @@ test("GET /quote?amount=... returns the USDC amount, its fiat equivalent, and th
   resetCaches();
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       quoteFetchImpl: makeFetch(200, { buy_amount: "21843.51" }),
     });
     const response = await app.request("/quote?amount=4500000000");
@@ -82,7 +82,7 @@ test("GET /quote refuses a non-positive-integer amount before any anchor call", 
   const result = openTestDatabase();
   try {
     let called = false;
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       quoteFetchImpl: async () => {
         called = true;
         throw new Error("must not be called");
@@ -105,7 +105,7 @@ test("GET /quote maps an unreachable anchor to 503 QUOTE_UNAVAILABLE, never a ra
   resetCaches();
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       quoteFetchImpl: async () => {
         throw new Error("getaddrinfo ENOTFOUND tr-mock-anchor.fly.dev");
       },
@@ -124,7 +124,7 @@ test("GET /quote maps an unsupported pair to 409 QUOTE_UNSUPPORTED", async () =>
   resetCaches();
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       quoteFetchImpl: async (url) => {
         if (url.endsWith("/.well-known/stellar.toml")) {
           return { ok: true, status: 200, text: async () => REALISTIC_TOML, json: async () => ({}) };
@@ -147,7 +147,7 @@ test("GET /quote served from cache on a second call within the window (no db/aut
   const result = openTestDatabase();
   try {
     let priceCalls = 0;
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       quoteFetchImpl: async (url) => {
         if (url.endsWith("/.well-known/stellar.toml")) {
           return { ok: true, status: 200, text: async () => REALISTIC_TOML, json: async () => ({}) };

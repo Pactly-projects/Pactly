@@ -152,56 +152,6 @@ export function generateBookingId(): string {
   return randomBytes(16).toString("hex");
 }
 
-export interface CreateBookingHoldInput {
-  providerProfileId: string;
-  clientWalletAddress: string;
-  tokenAddress: string;
-  /** Integer string, smallest unit (AD-7). */
-  depositAmount: string;
-  /** Integer string, smallest unit (AD-7); defaults to `"0"`. */
-  balanceAmount?: string;
-  /** UTC epoch seconds. */
-  cancelDeadline: number;
-  /** Supply only for tests that need a deterministic id; a real caller
-   * lets this generate one (AD-13: the backend, not the client, mints
-   * `booking_id`). */
-  bookingId?: string;
-  /** Story 3.4: the slot this hold occupies, and the hold's own expiry.
-   * Optional so every pre-3.4 caller (existing tests, `seed/demo.ts`) still
-   * compiles unchanged; a real client-facing hold always goes through
-   * {@link holdSlot} below instead, which always sets both. */
-  slotId?: string;
-  holdExpiresAt?: number;
-}
-
-/**
- * Writes a booking's hold row (AD-13): before any chain call, so the
- * event worker has a row to mirror state onto once `locked` arrives.
- * Returns the booking id the caller (eventually, Epic 3's payment route)
- * passes to `lockDeposit`.
- *
- * This is the plain, unconditional insert -- it never checks whether a
- * slot is already held. `holdSlot` below is the real entry point a
- * `POST /bookings/hold` route uses; this function stays for tests and
- * seed data that just need a booking row to exist.
- */
-export async function createBookingHold(db: Db, input: CreateBookingHoldInput): Promise<string> {
-  const bookingId = input.bookingId ?? generateBookingId();
-  await insertBooking(db, {
-    id: bookingId,
-    providerProfileId: input.providerProfileId,
-    clientWalletAddress: input.clientWalletAddress,
-    tokenAddress: input.tokenAddress,
-    depositAmount: input.depositAmount,
-    balanceAmount: input.balanceAmount,
-    cancelDeadline: input.cancelDeadline,
-    slotId: input.slotId,
-    holdExpiresAt: input.holdExpiresAt,
-    createdAt: Date.now(),
-  });
-  return bookingId;
-}
-
 export function getBooking(db: Db, bookingId: string): Promise<BookingRow | undefined> {
   return getBookingById(db, bookingId);
 }
@@ -779,7 +729,7 @@ async function requireProviderAddress(db: Db, booking: BookingRow): Promise<stri
 /** Refuses {@link BookingHoldExpiredError} once `holdExpiresAt` has passed
  * (`< now` strictly past; exactly at `holdExpiresAt` is still active) with
  * `escrowState` still `null`. A `null` `holdExpiresAt` (a booking inserted
- * before Story 3.4, or through the plain `createBookingHold` helper) never
+ * before Story 3.4, or through the plain hold helper in `testing/bookingHold.ts`) never
  * expires -- there is nothing to compare against. Once `escrowState` is set
  * (meaning the deposit has been reconciled by the reconciler) the hold is
  * moot, so this never fires for a booking past that point either. A

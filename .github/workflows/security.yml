@@ -1,0 +1,86 @@
+name: Security
+
+# Runs on every pull request, on the default branch and on a schedule.
+# `pull_request`, never `pull_request_target`: fork pull requests run with a
+# read-only token and no secrets, so the scans work without any.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  npm-audit:
+    name: npm advisory audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: package.json
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Run npm audit and apply the documented threshold
+        # `|| true` lets the policy script read the full report and decide:
+        # runtime fails at high, dev-only fails at critical and is reported
+        # separately. Findings in security/audit-allowlist.json are allowed
+        # until their expiry date.
+        run: |
+          npm audit --json > npm-audit.json || true
+          npm run -w scripts check:audit
+
+  cargo-audit:
+    name: cargo advisory and licence check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install the toolchain named in rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-audit, cargo-deny
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: package.json
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Run cargo audit and apply the allowlist
+        run: |
+          cargo audit --file contracts/escrow/Cargo.lock --json > cargo-audit.json || true
+          npm run -w scripts check:cargo-audit
+      - name: Check crate licences
+        working-directory: contracts/escrow
+        run: cargo deny check licenses
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install gitleaks
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v8.29.1/gitleaks_8.29.1_linux_x64.tar.gz" -o gitleaks.tar.gz
+          tar -xzf gitleaks.tar.gz gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+      - name: Scan for secrets
+        run: gitleaks detect --no-git --source . --config .gitleaks.toml --redact --verbose

@@ -16,6 +16,8 @@ import { Transaction } from "@stellar/stellar-sdk";
 import { ApiError, apiPost } from "../api/client";
 
 const SESSION_STORAGE_KEY = "pactly.session";
+/** Dispatched after sign-in or sign-out so navigation can update itself. */
+export const SESSION_CHANGED_EVENT = "pactly:session-changed";
 const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
 const RPC_URL = "https://soroban-testnet.stellar.org";
 /** Canonical smart-wallet WASM (passkey-kit docs/deployments-2026-09-01.md). */
@@ -122,12 +124,19 @@ export function getSession(): Session | undefined {
   }
 }
 
+function notifySessionChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SESSION_CHANGED_EVENT));
+  }
+}
+
 function saveSession(session: Session): void {
   try {
     sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
   } catch {
     // Best-effort.
   }
+  notifySessionChanged();
 }
 
 export function signOut(): void {
@@ -137,6 +146,7 @@ export function signOut(): void {
     // ignore
   }
   getKit().disconnect();
+  notifySessionChanged();
 }
 
 function isCancelled(error: unknown): boolean {

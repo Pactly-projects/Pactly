@@ -8,7 +8,7 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { insertBooking } from "../src/db/bookings.js";
 import { getSlotByProviderAndStart, replaceFutureSlots } from "../src/db/availabilitySlots.js";
@@ -88,7 +88,7 @@ test("GET /me/provider/bookings/export is CSV, and an inverted range is a 400", 
     const walletAddress = "GEXPORTROUTEWALLET";
     const providerProfileId = await seedProviderProfile(result, { walletAddress, isApproved: true });
     await seedBookingAtSlot(result, providerProfileId, 1200, "d".repeat(32), "GEXPORTCLIENT4");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await issuePactlyJwt(walletAddress);
     const headers = { authorization: `Bearer ${token}` };
 

@@ -8,7 +8,7 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { resetSep38CacheForTests, type Sep38FetchLike } from "../src/anchor/sep38.js";
 import { resetUsdcAssetCacheForTests } from "../src/anchor/usdc.js";
 import { RateUnavailableError, getTryRate, resetRateCacheForTests } from "../src/services/rate.js";
@@ -57,7 +57,7 @@ test("GET /rate returns TRY per 1 USDC from a 1-USDC SEP-38 price, cached across
   const result = openTestDatabase();
   try {
     const state = { priceCalls: 0, priceUrls: [] as string[], fail: false, buyAmount: "41.20" };
-    const app = createApp(result.db, { rateFetchImpl: makeFetch(state) });
+    const app = createTestApp(result.db, { rateFetchImpl: makeFetch(state) });
     const first = await app.request("/rate");
     assert.equal(first.status, 200);
     const body = (await first.json()) as { rate: string; currency: string; decimals: number; quotedAt: number };
@@ -81,7 +81,7 @@ test("GET /rate falls back to quoteFetchImpl when no rate-specific fetch is give
   const result = openTestDatabase();
   try {
     const state = { priceCalls: 0, priceUrls: [] as string[], fail: false, buyAmount: "40.00" };
-    const app = createApp(result.db, { quoteFetchImpl: makeFetch(state) });
+    const app = createTestApp(result.db, { quoteFetchImpl: makeFetch(state) });
     const response = await app.request("/rate");
     assert.equal(response.status, 200);
     assert.equal(((await response.json()) as { rate: string }).rate, "40.00");
@@ -95,7 +95,7 @@ test("GET /rate with a cold cache and an unreachable anchor is 503 RATE_UNAVAILA
   const result = openTestDatabase();
   try {
     const state = { priceCalls: 0, priceUrls: [] as string[], fail: true, buyAmount: "41.20" };
-    const app = createApp(result.db, { rateFetchImpl: makeFetch(state) });
+    const app = createTestApp(result.db, { rateFetchImpl: makeFetch(state) });
     const response = await app.request("/rate");
     assert.equal(response.status, 503);
     const body = (await response.json()) as { code: string; message: string };

@@ -6,6 +6,7 @@
  */
 import { createApp, type App } from "./app.js";
 import { config } from "./config.js";
+import { productionAppDependencies, productionRunnerDependencies } from "./composition.js";
 import { openDatabase, type Db } from "./db/client.js";
 import { listCategories } from "./db/categories.js";
 import { seedDemoData } from "./seed/demoData.js";
@@ -31,8 +32,8 @@ export function boot(): Promise<BootedServer> {
     booting = (async () => {
       const { db } = openDatabase(config.databasePath);
       await seedIfEmpty(db);
-      startRunner(db);
-      return { db, app: createApp(db) };
+      startRunner(productionRunnerDependencies(db));
+      return { db, app: createApp(productionAppDependencies(db)) };
     })();
   }
   return booting as Promise<BootedServer>;

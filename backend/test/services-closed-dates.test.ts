@@ -8,7 +8,7 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { updateEscrowContractId, updateEscrowStateSync } from "../src/db/bookings.js";
@@ -131,7 +131,7 @@ test("the closure routes scope to the caller's own shop and name a conflicting b
     await replaceFutureSlots(result.db, profileId, [TUESDAY, NEXT_TUESDAY], NOW);
     await replaceFutureSlots(result.db, otherId, [TUESDAY], NOW);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = async (wallet: string) => ({ authorization: `Bearer ${await issuePactlyJwt(wallet)}` });
 
     const closed = await app.request(`/me/provider/closed-dates/${TUESDAY_DATE}`, {

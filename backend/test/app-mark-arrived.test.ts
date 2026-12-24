@@ -7,11 +7,11 @@ import assert from "node:assert/strict";
 
 import { eq } from "drizzle-orm";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { availabilitySlots, bookings } from "../src/db/schema.js";
 import { closeDatabase, openTestDatabase, seedProviderProfile } from "./helpers.js";
-import { createBookingHold } from "../src/services/booking.js";
+import { createBookingHold } from "../src/testing/bookingHold.js";
 
 /** Every route here is behind `requirePactlyAuth`, which wants a Pactly
  * token -- never the bare wallet address. */
@@ -68,7 +68,7 @@ test("POST /bookings/:id/arrived refuses before appointment start", async () => 
     // Force escrowState to locked (normally set by reconciler)
     await lockBooking(result, bookingId);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/bookings/${bookingId}/arrived`, {
       method: "POST",
       headers: await authHeaders(providerWallet),
@@ -106,7 +106,7 @@ test("POST /bookings/:id/arrived accepts at or after appointment start", async (
     // Force escrowState to locked
     await lockBooking(result, bookingId);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/bookings/${bookingId}/arrived`, {
       method: "POST",
       headers: await authHeaders(providerWallet),
@@ -146,7 +146,7 @@ test("POST /bookings/:id/arrived keeps first timestamp on second call", async ()
     });
 
     await lockBooking(result, bookingId);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = await authHeaders(providerWallet);
 
     // First call
@@ -194,7 +194,7 @@ test("POST /bookings/:id/arrived refuses for client", async () => {
     });
 
     await lockBooking(result, bookingId);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     // Client tries to mark arrived
     const response = await app.request(`/bookings/${bookingId}/arrived`, {

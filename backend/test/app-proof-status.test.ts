@@ -2,7 +2,7 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { updateEscrowContractId, updateEscrowState } from "../src/db/bookings.js";
 import { holdSlot } from "../src/services/booking.js";
@@ -39,7 +39,7 @@ async function seedDeployedBooking(result: ReturnType<typeof openTestDatabase>) 
 test("GET /proof/:id marks released bookings released and refunded bookings cancelled while keeping contract link", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const releasedId = await seedDeployedBooking(result);
     await updateEscrowState(result.db, releasedId, "released");

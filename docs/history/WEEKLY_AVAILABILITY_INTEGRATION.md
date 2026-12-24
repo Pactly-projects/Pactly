@@ -207,7 +207,7 @@ CREATE TABLE weekly_availability_ranges (
 
 - `backend/src/services/availability.ts` - Core validation logic
 - `backend/test/services-availability.test.ts` - Comprehensive test suite
-- `WEEKLY_AVAILABILITY_INTEGRATION.md` - This integration guide
+- `docs/history/WEEKLY_AVAILABILITY_INTEGRATION.md` - This integration guide
 
 ## Example Usage
 
