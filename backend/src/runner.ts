@@ -1,8 +1,8 @@
 /**
  * The background jobs a running backend needs (never in tests unless a
  * test starts them, never inside `createApp`): the Trustless Work
- * reconciler and the hold-expiry double-sale sweep, declared in
- * `jobs/registry.ts`.
+ * reconciler, the hold-expiry double-sale sweep, the anchor poll and the
+ * native chain jobs, declared in `jobs/registry.ts`.
  *
  * Issue #264: every run happens under a lease in the `jobs` table
  * (`jobs/scheduler.ts`), so however many instances or overlapping
@@ -12,21 +12,29 @@
  * stop the timer or crash the process (the spec's own "Runner resilience"
  * I/O-matrix row). A job never overlaps itself: its next timer is armed
  * only once the current run has finished.
+ *
+ * Issue #334: `startRunner` and `runRunnerTicksOnce` take one required
+ * dependency object built in `composition.ts` (or by the test helper).
+ * This module never reads `config` and never chooses a production default.
  */
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
+import type BetterSqlite3 from "better-sqlite3";
 
+import type { AnchorFetchLike } from "./anchor/http.js";
 import type { Db } from "./db/client.js";
 import { releaseJobLease } from "./db/jobs.js";
 import { buildJobRegistry, type JobDefinition } from "./jobs/registry.js";
-import { delayUntilNextAttempt, newOwnerId, nextRunDelay, runJobUnderLease, type SchedulerOptions } from "./jobs/scheduler.js";
+import { checkIntegrity, IntegrityCheckError, writeRotatingBackup } from "./db/maintenance.js";
+import { delayUntilNextAttempt, nextRunDelay, runJobUnderLease, type SchedulerOptions } from "./jobs/scheduler.js";
 
-export { HOLD_EXPIRY_INTERVAL_MS, RECONCILER_INTERVAL_MS } from "./jobs/registry.js";
+export { ANCHOR_POLL_INTERVAL_MS, HOLD_EXPIRY_INTERVAL_MS, RECONCILER_INTERVAL_MS, TTL_KEEPER_INTERVAL_MS } from "./jobs/registry.js";
 
 /** The Trustless Work seams the reconciler job depends on. Production code
  * builds them in `composition.ts` from `config`. */
 export interface ReconcilerDependencies {
-  /** `true` only when every Trustless Work variable the reconciler needs is
-   * non-empty. While false the reconciler tick is skipped and logged once. */
+  /** `true` only while every Trustless Work variable the reconciler needs
+   * is non-empty. While false the reconciler tick is skipped and logged
+   * once. */
   configComplete: () => boolean;
   /** Platform address every reconciler row is cross-checked against. */
   platformAddress: string;
@@ -35,8 +43,24 @@ export interface ReconcilerDependencies {
   listEscrows: (params: ListEscrowsParams) => Promise<ListEscrowsResponse>;
 }
 
-/** Every dependency a runner needs, all required. Production code builds
- * this once in `composition.ts`; tests use `test/appHelper.ts`. */
+/** Issue #263: the database upkeep jobs. */
+export interface RunnerMaintenanceOptions {
+  /** The raw handle of the database `db` wraps -- backups read through it. */
+  sqlite: BetterSqlite3.Database;
+  /** Where rotating backups go; empty or absent turns the backup job off. */
+  backupDir?: string;
+  backupIntervalMs?: number;
+  backupKeep?: number;
+  integrityIntervalMs?: number;
+  /** Called when a scheduled integrity check fails. Defaults to logging a
+   * clear message and exiting the process: serving from a damaged file
+   * would only spread the damage into new writes and backups. */
+  onIntegrityFailure?: (error: IntegrityCheckError) => void;
+}
+
+/** Every dependency a runner needs. Production code builds this once in
+ * `composition.ts`; tests use `test/appHelper.ts`. Fields that were
+ * optional overrides choosing a production default are now required. */
 export interface RunnerDependencies {
   db: Db;
   log: (message: string) => void;
@@ -45,6 +69,24 @@ export interface RunnerDependencies {
   reconcilerIntervalMs?: number;
   /** Registry interval override. Omitted means the registry default. */
   holdExpiryIntervalMs?: number;
+  anchorPollIntervalMs?: number;
+  anchorFetch: AnchorFetchLike | undefined;
+  ttlKeeperIntervalMs?: number;
+  /** Whether the booking TTL keeper has what it needs. */
+  ttlKeeperEnabled: () => boolean;
+  /** One keeper pass (`chain/ttl-keeper.ts`). */
+  runTtlKeeper: () => Promise<void>;
+  /** When set, reconcile only this booking instead of every open booking. */
+  bookingId?: string;
+  /** Skip the Trustless Work reconcile (breaker open, or min interval). */
+  skipReconcile?: boolean;
+  eventWorkerIntervalMs?: number;
+  nativeReconcilerIntervalMs?: number;
+  /** The native escrow contract; empty leaves both chain jobs idle. */
+  nativeContractId: string;
+  /** The native chain passes. Tests replace them. */
+  runEventWorker: () => Promise<void>;
+  runNativeReconciler: () => Promise<void>;
   /** Replaces the registry's jobs (tests only: the registry is the one
    * place real jobs are declared). */
   jobs: JobDefinition[] | undefined;
@@ -57,25 +99,106 @@ export interface RunnerDependencies {
   skewToleranceMs?: number;
   now: () => number;
   random: () => number;
+  /** Issue #263: database upkeep (backups, integrity checks). Only the
+   * long-lived process passes this; the serverless path never does. */
+  maintenance: RunnerMaintenanceOptions | undefined;
+}
+
+const BACKUP_INTERVAL_MS = 60 * 60_000;
+const BACKUP_KEEP = 24;
+const INTEGRITY_INTERVAL_MS = 6 * 60 * 60_000;
+
+function defaultIntegrityFailure(log: (message: string) => void): (error: IntegrityCheckError) => void {
+  return (error) => {
+    log(
+      `[runner] ${error.message}. Stopping the server: restore the newest good backup with ` +
+        "`npm run -w backend db:restore -- <backup file>` before starting it again.",
+    );
+    process.exit(1);
+  };
+}
+
+function maintenanceJob(name: string, intervalMs: number, run: JobDefinition["run"]): JobDefinition {
+  return {
+    name,
+    intervalMs,
+    timeoutMs: 10 * 60_000,
+    jitterMs: Math.round(intervalMs / 10),
+    maxBackoffMs: Math.max(intervalMs, 10 * 60_000),
+    run,
+  };
+}
+
+/** Backups and integrity checks run under the same leases as every other
+ * job, so instances sharing one database file write one backup per
+ * interval between them. */
+function maintenanceJobs(maintenance: RunnerMaintenanceOptions | undefined, log: (message: string) => void): JobDefinition[] {
+  if (!maintenance) return [];
+  const jobs: JobDefinition[] = [];
+  const directory = maintenance.backupDir;
+  if (directory) {
+    jobs.push(
+      maintenanceJob("backup", maintenance.backupIntervalMs ?? BACKUP_INTERVAL_MS, async (context) => {
+        context.assertLease();
+        const { path, pruned } = await writeRotatingBackup(maintenance.sqlite, directory, maintenance.backupKeep ?? BACKUP_KEEP);
+        log(`[runner] backup written to ${path}${pruned.length > 0 ? `; pruned ${pruned.length} old backup(s)` : ""}`);
+      }),
+    );
+  }
+  const onFailure = maintenance.onIntegrityFailure ?? defaultIntegrityFailure(log);
+  jobs.push(
+    maintenanceJob("integrity-check", maintenance.integrityIntervalMs ?? INTEGRITY_INTERVAL_MS, () => {
+      try {
+        checkIntegrity(maintenance.sqlite);
+      } catch (error) {
+        if (error instanceof IntegrityCheckError) {
+          onFailure(error);
+          return;
+        }
+        throw error;
+      }
+    }),
+  );
+  return jobs;
 }
 
 export interface RunnerHandle {
   /** Stops scheduling and resolves once any job that is running right now
-   * has finished or reached its timeout. Its leases are released. */
+   * has finished, reached its next batch boundary or timed out. Its leases are released. */
   stop: () => Promise<void>;
 }
 
 function resolveJobs(dependencies: RunnerDependencies): JobDefinition[] {
+  return [...resolveRegistryJobs(dependencies), ...maintenanceJobs(dependencies.maintenance, dependencies.log)];
+}
+
+function resolveRegistryJobs(dependencies: RunnerDependencies): JobDefinition[] {
+  const { db, log } = dependencies;
   return (
     dependencies.jobs ??
     buildJobRegistry({
-      db: dependencies.db,
-      log: dependencies.log,
+      db,
+      log,
       listEscrows: dependencies.reconciler.listEscrows,
       reconcilerConfigComplete: dependencies.reconciler.configComplete,
       reconcilerPlatformAddress: dependencies.reconciler.platformAddress,
       ...(dependencies.reconcilerIntervalMs !== undefined ? { reconcilerIntervalMs: dependencies.reconcilerIntervalMs } : {}),
       ...(dependencies.holdExpiryIntervalMs !== undefined ? { holdExpiryIntervalMs: dependencies.holdExpiryIntervalMs } : {}),
+      ...(dependencies.anchorPollIntervalMs !== undefined ? { anchorPollIntervalMs: dependencies.anchorPollIntervalMs } : {}),
+      ...(dependencies.anchorFetch !== undefined ? { anchorFetch: dependencies.anchorFetch } : {}),
+      now: dependencies.now,
+      ...(dependencies.ttlKeeperIntervalMs !== undefined ? { ttlKeeperIntervalMs: dependencies.ttlKeeperIntervalMs } : {}),
+      ttlKeeperEnabled: dependencies.ttlKeeperEnabled,
+      runTtlKeeper: dependencies.runTtlKeeper,
+      ...(dependencies.bookingId !== undefined ? { bookingId: dependencies.bookingId } : {}),
+      ...(dependencies.skipReconcile !== undefined ? { skipReconcile: dependencies.skipReconcile } : {}),
+      ...(dependencies.eventWorkerIntervalMs !== undefined ? { eventWorkerIntervalMs: dependencies.eventWorkerIntervalMs } : {}),
+      ...(dependencies.nativeReconcilerIntervalMs !== undefined
+        ? { nativeReconcilerIntervalMs: dependencies.nativeReconcilerIntervalMs }
+        : {}),
+      nativeContractId: dependencies.nativeContractId,
+      runEventWorker: dependencies.runEventWorker,
+      runNativeReconciler: dependencies.runNativeReconciler,
     })
   );
 }
@@ -101,10 +224,10 @@ function schedulerOptions(dependencies: RunnerDependencies): SchedulerOptions {
 export function startRunner(dependencies: RunnerDependencies): RunnerHandle {
   const { db, log } = dependencies;
   const jobs = resolveJobs(dependencies);
-  const scheduler = schedulerOptions(dependencies);
+  let stopped = false;
+  const scheduler: SchedulerOptions = { ...schedulerOptions(dependencies), isStopping: () => stopped };
   const timers = new Map<string, NodeJS.Timeout>();
   const running = new Set<Promise<void>>();
-  let stopped = false;
 
   function schedule(job: JobDefinition, delayMs: number, localFailures: number): void {
     if (stopped) return;

@@ -18,6 +18,7 @@ export const APP_ROUTES: readonly AppRouteMeta[] = [
   { path: "/proof/:id", title: "Escrow proof · Pactly" },
   { path: "/me/bookings", title: "My bookings · Pactly" },
   { path: "/me/events", title: "My events · Pactly" },
+  { path: "/me/sessions", title: "Devices · Pactly" },
   { path: "/me/saved", title: "Saved shops · Pactly" },
   { path: "/panel/profile", title: "Your profile · Pactly", requiresSession: true },
   { path: "/panel/availability", title: "Availability · Pactly", requiresSession: true },

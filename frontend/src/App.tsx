@@ -16,6 +16,7 @@ const BookingPage = lazy(() => import("./pages/booking/BookingPage").then((modul
 const ProofPage = lazy(() => import("./pages/proof/ProofPage").then((module) => ({ default: module.ProofPage })));
 const MyBookingsPage = lazy(() => import("./pages/my-bookings/MyBookingsPage").then((module) => ({ default: module.MyBookingsPage })));
 const EventsPage = lazy(() => import("./pages/me-events/EventsPage").then((module) => ({ default: module.EventsPage })));
+const SessionsPage = lazy(() => import("./pages/me-sessions/SessionsPage").then((module) => ({ default: module.SessionsPage })));
 const MySavedShopsPage = lazy(() => import("./pages/my-saved-shops/MySavedShopsPage").then((module) => ({ default: module.MySavedShopsPage })));
 const ProfileEditorPage = lazy(() => import("./pages/panel/ProfileEditorPage").then((module) => ({ default: module.ProfileEditorPage })));
 const AvailabilityPage = lazy(() => import("./pages/panel/AvailabilityPage").then((module) => ({ default: module.AvailabilityPage })));
@@ -41,6 +42,7 @@ function TopBar() {
         <Link to="/me/bookings">My bookings</Link>
         {session ? <Link to="/me/saved">Saved shops</Link> : null}
         <Link to="/me/events">My events</Link>
+        <Link to="/me/sessions">Devices</Link>
         <Link to="/panel/bookings">Provider panel</Link>
         <Link to="/providers/apply" className="button-ghost">
           List your shop
@@ -97,6 +99,7 @@ export function App() {
         <Route path="/proof/:id" element={page(<ProofPage />)} />
         <Route path="/me/bookings" element={page(<MyBookingsPage />)} />
         <Route path="/me/events" element={page(<EventsPage />)} />
+        <Route path="/me/sessions" element={page(<SessionsPage />)} />
         <Route path="/me/saved" element={page(<MySavedShopsPage />)} />
         <Route
           path="/panel/profile"

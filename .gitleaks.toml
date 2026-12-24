@@ -19,4 +19,5 @@ paths = [
 # The public Passkey Kit wallet WASM hash is a documented constant, not a secret.
 regexes = [
   '''97ce047884106b1c6c3bb40b8973cc48db1c4dad95c9e20462bf2c701daa764e''',
+  '''GC2C7AWLS2FMFTQAHW3IBUB4ZXVP4E37XNLEF2IK7IVXBB6CMEPCSXFO''',
 ]

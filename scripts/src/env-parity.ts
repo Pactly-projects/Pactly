@@ -29,7 +29,8 @@ export function configEnvVars(source: string): string[] {
   const names = new Set<string>();
   for (const match of source.matchAll(/"([A-Z][A-Z0-9_]+)"/g)) {
     const name = match[1];
-    if (name) names.add(name);
+    // A Stellar public key or contract id default is a value, not a variable.
+    if (name && !/^[GC][A-Z2-7]{55}$/.test(name)) names.add(name);
   }
   return [...names].sort();
 }
