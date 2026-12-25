@@ -1,5 +1,7 @@
 /**
- * `/book/:providerId?slot=<epochSeconds>` -- the booking screen.
+ * `/book/:providerId?slot=<epochSeconds>` -- the booking screen, and
+ * `/bookings/:bookingId/resume` (issue #269), which rebuilds the same
+ * screen from the server's resume descriptor.
  *
  * The hold -> pay -> lock -> fund -> confirm sequence itself lives in the
  * pure state machine in `lib/lockFlow.ts`, executed by `useLockFlow`
@@ -19,6 +21,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import {
+  getBooking,
+  queryKeys,
   reconcileBooking,
   rescheduleBooking,
   updateIntakeAnswers,
@@ -58,7 +62,8 @@ import { providerPhotoSrc } from "../../lib/providerPhotos";
 import { formatSlotDay, formatSlotTime, formatSlotWithZone } from "../../lib/time";
 import { signingAddressMismatch } from "../../lib/walletConfirmation";
 import { displayedQuoteIsStale, type DisplayedQuote } from "../../lib/quoteFreshness";
-import { getSession, type Session } from "../../wallet";
+import { resumeInit, resumeUrl } from "../../lib/resumeFlow";
+import { useSession } from "../../session/SessionProvider";
 import { useLockFlow } from "./useLockFlow";
 
 const SESSION_FORMAT_LABEL: Record<string, string> = {
@@ -79,15 +84,26 @@ function parseIntegerSlot(raw: string | null): number | undefined {
 }
 
 export function BookingPage() {
-  const { providerId } = useParams<{ providerId: string }>();
+  const { providerId: routeProviderId, bookingId: resumeBookingId } = useParams<{
+    providerId: string;
+    bookingId: string;
+  }>();
   const [searchParams] = useSearchParams();
-  const slotStartsAt = parseIntegerSlot(searchParams.get("slot"));
+  // Issue #269: on the resume route the provider and slot come from the
+  // fetched booking view, not the URL.
+  const [resumeSlotStartsAt, setResumeSlotStartsAt] = useState<number | undefined>();
+  const [resumeProviderId, setResumeProviderId] = useState<string | undefined>();
+  const [resumeError, setResumeError] = useState<string | undefined>();
+  const [resumeSettled, setResumeSettled] = useState(false);
+  const providerId = routeProviderId ?? resumeProviderId;
+  const slotStartsAt = parseIntegerSlot(searchParams.get("slot")) ?? resumeSlotStartsAt;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const { data: profile, isLoading: profileLoading, error: profileError } = usePublicProviderProfile(providerId);
 
-  const [session, setSession] = useState<Session | undefined>(() => getSession());
+  // Issue #271: the one session context (sign-in/out, expiry, cross-tab).
+  const { session, setSession, signOut, signIn } = useSession();
   const [hold, setHold] = useState<HoldSlotResponse | undefined>();
   const [localDeposit, setLocalDeposit] = useState<LocalDepositView | undefined>();
   /** Optional contact email stored on the booking so the shop can open a
@@ -148,7 +164,23 @@ export function BookingPage() {
     quoteAmount,
     clientEmail,
     holdMutation,
+    signIn,
+    signOut,
     onSessionChange: setSession,
+    onResumeRedirect: (view) => {
+      // Issue #269: a hold that comes back already past deploy belongs on
+      // the resume route, which rebuilds from the server descriptor.
+      if (
+        !resumeBookingId &&
+        (view.resume.step === "deploy-submitted" ||
+          view.resume.step === "fund-built" ||
+          view.resume.step === "confirming")
+      ) {
+        navigate(resumeUrl(view.id), { replace: true });
+        return true;
+      }
+      return false;
+    },
     onHoldChange: setHold,
     onLocalDepositChange: setLocalDeposit,
     onQuoteChange: setDepositQuote,
@@ -210,10 +242,32 @@ export function BookingPage() {
   // learns the deposit locked on chain, or that the shop closed the date
   // and released the hold.
   const lastPolledRef = useRef<string | undefined>(undefined);
+  const resumeRedirectedRef = useRef(false);
   useEffect(() => {
     const data = booking.data;
     if (!data) return;
-    const key = `${data.id}:${data.escrowState}:${data.holdReleasedReason}:${data.contractId}`;
+    // Issue #269: if another tab/session moved this booking past deploy
+    // while this tab is still resting before the lock flow, continue on
+    // the resume route. Never mid-flow: a deploy this tab just submitted
+    // also reads deploy-submitted/fund-built/confirming, and redirecting
+    // then would interrupt funding. (The fetched-facts read in
+    // useLockFlow redirects unconditionally, as upstream does.)
+    const restingBeforeLock =
+      (flow.status === "awaiting-payment" && !flow.contractId) ||
+      (flow.status === "ready-to-lock" && !flow.contractId && !flow.deploySubmittedAtMs);
+    if (
+      !resumeBookingId &&
+      !resumeRedirectedRef.current &&
+      restingBeforeLock &&
+      (data.resume.step === "deploy-submitted" ||
+        data.resume.step === "fund-built" ||
+        data.resume.step === "confirming")
+    ) {
+      resumeRedirectedRef.current = true;
+      navigate(resumeUrl(data.id), { replace: true });
+      return;
+    }
+    const key = `${data.id}:${data.escrowState}:${data.holdReleasedReason}:${data.contractId}:${data.resume.step}`;
     if (lastPolledRef.current === key) return;
     lastPolledRef.current = key;
     void dispatch({
@@ -222,17 +276,75 @@ export function BookingPage() {
       holdReleasedReason: data.holdReleasedReason,
       contractId: data.contractId,
     });
-  }, [booking.data, dispatch]);
+  }, [booking.data, dispatch, flow, navigate, resumeBookingId]);
 
   // A signed-in client who already holds this slot gets that hold back
   // without tapping Hold again. The hold endpoint is idempotent for the
   // same wallet + slot.
   useEffect(() => {
     if (resumeAttemptedRef.current) return;
+    // On the resume route the booking itself is the hold; never silently
+    // re-hold an expired/declined booking the descriptor just ended.
+    if (resumeBookingId) return;
     if (!session || !providerId || slotStartsAt === undefined || hold) return;
     resumeAttemptedRef.current = true;
     void dispatch({ type: "hold-requested", mode: "resume", hasSession: true });
-  }, [session, providerId, slotStartsAt, hold, dispatch]);
+  }, [session, providerId, slotStartsAt, hold, dispatch, resumeBookingId]);
+
+  // Issue #269: /bookings/:bookingId/resume rebuilds the flow from the
+  // server's resume descriptor. No sensitive data is read from browser
+  // storage; another wallet's booking id simply 404s from the API.
+  const resumeLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!resumeBookingId || !session || resumeLoadedRef.current) return;
+    resumeLoadedRef.current = true;
+    setResumeError(undefined);
+    setResumeSettled(false);
+    void getBooking(resumeBookingId, session)
+      .then((view) => {
+        setBookingFacts(view);
+        setResumeProviderId(view.provider.id);
+        if (view.slotStartsAt) setResumeSlotStartsAt(view.slotStartsAt);
+        const init = resumeInit(view.resume, view.serverTime);
+        const holdEnded =
+          view.resume.step === "expired" || view.resume.step === "declined" || view.resume.step === "terminal";
+        if (!holdEnded) {
+          setHold({
+            bookingId: view.id,
+            intakeAnswers: view.intakeAnswers,
+            holdExpiresAt: view.holdExpiresAt ?? Math.floor(Date.now() / 1000),
+            deposit: view.deposit,
+            balance: view.balance,
+            price: view.price,
+            cancelDeadline: view.cancelDeadline,
+            serverTime: view.serverTime,
+            provider: view.provider,
+          });
+        }
+        void dispatch({
+          type: "resume-seeded",
+          bookingId: view.id,
+          holdExpiresAt: view.holdExpiresAt ?? Math.floor(Date.now() / 1000),
+          contractId: view.contractId,
+          phase: init.phase,
+          deploySubmitted: init.deploySubmitted,
+          pendingEnvelope: init.pendingEnvelope,
+          notice: init.notice,
+          holdEnded,
+          nowMs: Date.now(),
+        });
+        setResumeSettled(true);
+      })
+      .catch((error: unknown) => {
+        resumeLoadedRef.current = false;
+        setResumeSettled(true);
+        if (error instanceof ApiError && error.status === 401) {
+          void dispatch({ type: "session-expired" });
+          return;
+        }
+        setResumeError("This booking could not be found for your account.");
+      });
+  }, [resumeBookingId, session, dispatch]);
 
   // Issue #133: set the browser title to include the shop name and status.
   const shopName = hold?.provider.displayName ?? profile?.displayName ?? "Pactly";
@@ -314,7 +426,7 @@ export function BookingPage() {
     setChainRefreshError(undefined);
     try {
       const refreshed = await reconcileBooking(hold.bookingId, session);
-      queryClient.setQueryData(["bookings", hold.bookingId], refreshed);
+      queryClient.setQueryData(queryKeys.booking(hold.bookingId, session.walletAddress), refreshed);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         handleUnauthorized();
@@ -365,7 +477,7 @@ export function BookingPage() {
 
   function confirmLockWallet(): void {
     if (!lockWalletConfirm || !session) return;
-    const currentSession = getSession();
+    const currentSession = session;
     if (
       signingAddressMismatch(lockWalletConfirm.address, session.walletAddress) ||
       signingAddressMismatch(lockWalletConfirm.address, currentSession?.walletAddress)
@@ -432,11 +544,21 @@ export function BookingPage() {
   const rescheduleOptions = profile?.slots.filter((startsAt) => startsAt !== slotStartsAt).slice(0, 6) ?? [];
 
   if (!providerId || slotStartsAt === undefined) {
+    if (resumeBookingId && !resumeSettled && !resumeError) {
+      return (
+        <div className="page">
+          <p>Loading this booking…</p>
+        </div>
+      );
+    }
     return (
       <div className="page">
         <div className="banner banner--alert">
-          <p>No slot was selected. Go back and pick one.</p>
+          <p>{resumeError ?? holdError?.message ?? "No slot was selected. Go back and pick one."}</p>
         </div>
+        <p>
+          <Link to="/discover">Back to Discover</Link>
+        </p>
       </div>
     );
   }

@@ -120,6 +120,7 @@ export type LockFlowVariant =
       deploySubmittedAtMs?: number;
       sinceMs: number;
       slow: boolean;
+      notice?: string;
     } & HoldRef)
   | { status: "confirmed"; bookingId: string; contractId?: string }
   /** A deploy submit failed; "Try again" rebuilds the deploy. */
@@ -223,6 +224,23 @@ export type LockFlowEvent =
   | { type: "fund-sign-dismissed"; attempt: number }
   | { type: "fund-submit-succeeded"; attempt: number; nowMs: number }
   | { type: "fund-submit-failed"; attempt: number; failure: FlowFailure; nowMs: number }
+  /** Issue #269: seed the machine from the server's resume descriptor
+   * (mapped by `lib/resumeFlow.ts`) on /bookings/:bookingId/resume, or when
+   * the /book page redirects there. Only resting states are (re)seeded --
+   * a flow this tab is actively signing/submitting is never overwritten. */
+  | {
+      type: "resume-seeded";
+      bookingId: string;
+      holdExpiresAt: number;
+      contractId?: string | null;
+      phase: "idle" | "deployed" | "reconciling" | "locked" | "confirming-escrow";
+      deploySubmitted: boolean;
+      pendingEnvelope?: { xdr: string; kind: "deploy" | "fund" };
+      notice?: string;
+      /** Expired / declined / terminal: no hold to resume. */
+      holdEnded?: boolean;
+      nowMs: number;
+    }
   | { type: "hold-error-cleared" }
   | { type: "session-expired" }
   | { type: "flow-fatal"; message: string };
@@ -805,10 +823,10 @@ export function reduceLockFlow(state: LockFlowState, event: LockFlowEvent): Lock
           { needsSignIn: true },
         );
       }
-      // As before, a failed deploy submit is recoverable via a rebuild --
-      // and the retry path reported the generic message, not the server's.
-      const message =
-        flow.viaRetry || !("message" in event.failure) ? CONNECTION_DROPPED : event.failure.message;
+      // A failed deploy submit is recoverable via a rebuild. The message
+      // is the txPipeline failure copy the executor classified (issue
+      // #270), on the signature-retry path too.
+      const message = "message" in event.failure ? event.failure.message : CONNECTION_DROPPED;
       return transition(state, {
         status: "recoverable-failure",
         step: "deploy-submit",
@@ -940,7 +958,8 @@ export function reduceLockFlow(state: LockFlowState, event: LockFlowEvent): Lock
         holdExpiresAt: flow.holdExpiresAt,
         contractId: flow.contractId,
         deploySubmittedAtMs: flow.deploySubmittedAtMs,
-        notice: dismissedNotice(state),
+        // Upstream txPipeline fund prompt-cancelled copy (issue #270).
+        notice: `You didn't sign. Nothing changed -- the slot is still yours for ${formatHoldCountdown(state.holdSecondsLeft)}.`,
       });
     case "fund-submit-succeeded":
       if (flow.status !== "fund-submitting" || flow.attempt !== event.attempt) return unchanged(state);
@@ -966,6 +985,97 @@ export function reduceLockFlow(state: LockFlowState, event: LockFlowEvent): Lock
         event.failure,
         event.nowMs,
       );
+    case "resume-seeded": {
+      const resting =
+        flow.status === "no-hold" ||
+        flow.status === "fatal-failure" ||
+        ((flow.status === "awaiting-payment" ||
+          flow.status === "ready-to-lock" ||
+          flow.status === "deploy-submitted") &&
+          flow.bookingId === event.bookingId);
+      if (!resting) return unchanged(state);
+      const hold: HoldRef = { bookingId: event.bookingId, holdExpiresAt: event.holdExpiresAt };
+      const contractId = event.contractId ?? undefined;
+      const holdSecondsLeft = Math.max(0, event.holdExpiresAt - Math.floor(event.nowMs / 1000));
+      const seeded = (next: LockFlowVariant, patch: Partial<LockFlowState> = {}) =>
+        transition(state, next, [], { needsSignIn: false, holdSecondsLeft, ...patch });
+      if (event.holdEnded) {
+        return seeded(
+          { status: "no-hold", holdError: event.notice ? { message: event.notice } : undefined },
+          { holdSecondsLeft: undefined },
+        );
+      }
+      switch (event.phase) {
+        case "locked":
+          return seeded(
+            { status: "confirmed", bookingId: event.bookingId, contractId },
+            { holdSecondsLeft: undefined },
+          );
+        case "reconciling":
+          return seeded({
+            status: "confirming",
+            ...hold,
+            contractId,
+            deploySubmittedAtMs: event.deploySubmitted ? event.nowMs : undefined,
+            sinceMs: event.nowMs,
+            slow: false,
+            notice: event.notice,
+          });
+        case "deployed":
+          // Deploy already submitted: funding is the step left, never a
+          // second deploy. Without a contract id there is nothing to fund
+          // yet, so fall back to ready-to-lock (the lock call rebuilds).
+          return contractId
+            ? seeded({
+                status: "deploy-submitted",
+                ...hold,
+                contractId,
+                deploySubmittedAtMs: event.nowMs,
+                notice: event.notice,
+              })
+            : seeded({ status: "ready-to-lock", ...hold, notice: event.notice });
+        case "confirming-escrow": {
+          if (event.pendingEnvelope?.kind === "fund" && contractId) {
+            return seeded({
+              status: "deploy-submitted",
+              ...hold,
+              contractId,
+              deploySubmittedAtMs: event.nowMs,
+              pendingFundXdr: event.pendingEnvelope.xdr,
+              notice: event.notice,
+            });
+          }
+          if (event.pendingEnvelope && contractId) {
+            return seeded({
+              status: "deploy-built",
+              ...hold,
+              contractId,
+              unsignedXdr: event.pendingEnvelope.xdr,
+            });
+          }
+          // Envelope expired (or none stored): ready-to-lock so the next
+          // lock tap builds a fresh deploy, with the resume notice saying
+          // why signing again is needed. A non-received local deposit
+          // restore moves this back to awaiting-payment, keeping both.
+          return contractId
+            ? seeded({ status: "ready-to-lock", ...hold, contractId, notice: event.notice })
+            : seeded({
+                status: "awaiting-payment",
+                ...hold,
+                paymentStatus: "none",
+                notice: event.notice,
+              });
+        }
+        case "idle":
+          return seeded({
+            status: "awaiting-payment",
+            ...hold,
+            paymentStatus: "none",
+            contractId,
+            notice: event.notice,
+          });
+      }
+    }
     case "hold-error-cleared":
       if ((flow.status === "no-hold" || flow.status === "awaiting-payment") && flow.holdError) {
         return transition(state, { ...flow, holdError: undefined });

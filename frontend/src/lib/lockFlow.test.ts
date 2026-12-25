@@ -398,7 +398,7 @@ test("passkey dismissed at the fund signing step returns to deploy-submitted", (
   const dismissed = run(state, { type: "fund-sign-dismissed", attempt: signAttempt });
   assert.equal(dismissed.state.flow.status, "deploy-submitted");
   assert.equal(displayPhase(dismissed.state), "deployed");
-  assert.match(flowNoticeOf(dismissed.state) ?? "", /That didn't go through/);
+  assert.match(flowNoticeOf(dismissed.state) ?? "", /You didn't sign/);
   // Continue funding re-enters the fund build.
   const again = run(dismissed.state, { type: "lock-requested" });
   assert.equal(again.state.flow.status, "fund-building");
@@ -435,7 +435,7 @@ test("deploy submit failure is recoverable and retry rebuilds", () => {
   assert.equal(retry.commands[0]?.type === "build-deploy" && retry.commands[0].rebuild, true);
 });
 
-test("deploy submit failure on the signature-retry path reports the generic message", () => {
+test("deploy submit failure on the signature-retry path reports the pipeline message", () => {
   const { state } = toDeploySigning();
   const retried = run(state, { type: "signature-retry-requested" });
   const submitting = run(retried.state, {
@@ -448,7 +448,7 @@ test("deploy submit failure on the signature-retry path reports the generic mess
     attempt: submitting.state.attemptSeq,
     failure: { kind: "fatal", message: "Server detail." },
   });
-  assert.equal(flowFatalErrorOf(failed.state), "Connection dropped. Your deposit is untouched.");
+  assert.equal(flowFatalErrorOf(failed.state), "Server detail.");
 });
 
 test("deploy submit success via signature retry refreshes booking facts", () => {
@@ -686,4 +686,146 @@ test("local-deposit hold expiry clears to no-hold with the error", () => {
   assert.equal(expired.state.flow.status, "no-hold");
   assert.equal(holdErrorOf(expired.state)?.message, "Hold expired.");
   assert.deepEqual(expired.commands, [{ type: "clear-hold", reason: "fatal" }]);
+});
+
+test("resume seed: deployed rests at deploy-submitted and lock goes straight to fund build", () => {
+  const seeded = run(initialLockFlowState, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    contractId: CONTRACT,
+    phase: "deployed",
+    deploySubmitted: true,
+    nowMs: NOW_MS,
+  });
+  assert.equal(seeded.state.flow.status, "deploy-submitted");
+  assert.equal(displayPhase(seeded.state), "deployed");
+  const again = run(seeded.state, { type: "lock-requested" });
+  assert.equal(again.state.flow.status, "fund-building");
+  assert.deepEqual(again.commands.map((c) => c.type), ["build-fund"]);
+});
+
+test("resume seed: deploy-built envelope rests at escrow confirmation; expired envelope rebuilds", () => {
+  const built = run(initialLockFlowState, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    contractId: CONTRACT,
+    phase: "confirming-escrow",
+    deploySubmitted: false,
+    pendingEnvelope: { xdr: "deploy-xdr", kind: "deploy" },
+    nowMs: NOW_MS,
+  });
+  assert.equal(built.state.flow.status, "deploy-built");
+  assert.deepEqual(escrowConfirmationOf(built.state), { contractId: CONTRACT, unsignedXdr: "deploy-xdr" });
+  const expired = run(initialLockFlowState, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    contractId: CONTRACT,
+    phase: "confirming-escrow",
+    deploySubmitted: false,
+    notice: "Your earlier signing request expired",
+    nowMs: NOW_MS,
+  });
+  assert.equal(expired.state.flow.status, "ready-to-lock");
+  assert.match(flowNoticeOf(expired.state) ?? "", /expired/);
+  assert.equal(run(expired.state, { type: "lock-requested" }).state.flow.status, "deploy-building");
+});
+
+test("resume seed: fund envelope keeps the pending signature; confirming and locked seed directly", () => {
+  const fund = run(initialLockFlowState, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    contractId: CONTRACT,
+    phase: "confirming-escrow",
+    deploySubmitted: true,
+    pendingEnvelope: { xdr: "fund-xdr", kind: "fund" },
+    nowMs: NOW_MS,
+  });
+  assert.equal(fund.state.flow.status, "deploy-submitted");
+  assert.deepEqual(pendingSignatureOf(fund.state), { xdr: "fund-xdr", kind: "fund" });
+  const confirming = run(initialLockFlowState, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    contractId: CONTRACT,
+    phase: "reconciling",
+    deploySubmitted: true,
+    notice: "Confirming your deposit on chain…",
+    nowMs: NOW_MS,
+  });
+  assert.equal(confirming.state.flow.status, "confirming");
+  assert.equal(displayPhase(confirming.state), "reconciling");
+  assert.match(flowNoticeOf(confirming.state) ?? "", /Confirming/);
+  const locked = run(initialLockFlowState, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    contractId: CONTRACT,
+    phase: "locked",
+    deploySubmitted: true,
+    nowMs: NOW_MS,
+  });
+  assert.equal(locked.state.flow.status, "confirmed");
+  assert.equal(displayPhase(locked.state), "locked");
+});
+
+test("resume seed: idle awaits payment, ended hold keeps its notice, in-flight flow is not overwritten", () => {
+  const idle = run(initialLockFlowState, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    phase: "idle",
+    deploySubmitted: false,
+    nowMs: NOW_MS,
+  });
+  assert.equal(idle.state.flow.status, "awaiting-payment");
+  const ended = run(initialLockFlowState, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    phase: "idle",
+    deploySubmitted: false,
+    notice: "This hold expired before the deposit was locked. No deposit was taken.",
+    holdEnded: true,
+    nowMs: NOW_MS,
+  });
+  assert.equal(ended.state.flow.status, "no-hold");
+  assert.match(holdErrorOf(ended.state)?.message ?? "", /hold expired/);
+  const { state: signing } = toDeploySigning();
+  const overwritten = run(signing, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    contractId: CONTRACT,
+    phase: "deployed",
+    deploySubmitted: true,
+    nowMs: NOW_MS,
+  });
+  assert.equal(overwritten.state, signing);
+  // A resting state for the same booking (the /book -> resume redirect,
+  // same component instance) is re-seeded; a different booking is not.
+  const awaiting = toAwaitingPayment();
+  const reseeded = run(awaiting, {
+    type: "resume-seeded",
+    bookingId: BOOKING,
+    holdExpiresAt: EXPIRY,
+    contractId: CONTRACT,
+    phase: "deployed",
+    deploySubmitted: true,
+    nowMs: NOW_MS,
+  });
+  assert.equal(reseeded.state.flow.status, "deploy-submitted");
+  const other = run(awaiting, {
+    type: "resume-seeded",
+    bookingId: "booking-2",
+    holdExpiresAt: EXPIRY,
+    contractId: CONTRACT,
+    phase: "deployed",
+    deploySubmitted: true,
+    nowMs: NOW_MS,
+  });
+  assert.equal(other.state, awaiting);
 });

@@ -45,7 +45,12 @@ import {
 } from "../../lib/lockFlow";
 import { formatMoney } from "../../lib/money";
 import { displayedQuoteIsStale, rememberQuote, type DisplayedQuote } from "../../lib/quoteFreshness";
-import { SignInCancelledError, assertMoneyAction, signIn, signOut, signXdr, type Session } from "../../wallet";
+import {
+  runTxPipeline,
+  type PipelineFailure,
+  type PipelineResult,
+} from "../../lib/txPipeline";
+import { assertMoneyAction, signXdr, type Session } from "../../wallet";
 
 export interface UseLockFlowOptions {
   providerId?: string;
@@ -58,7 +63,15 @@ export interface UseLockFlowOptions {
     mutateAsync: (input: HoldSlotInput & { token: string }) => Promise<HoldSlotResponse>;
     isPending: boolean;
   };
+  /** Issue #271: session sign-in/out go through the SessionProvider
+   * context (passed in by the page), never the wallet module directly. */
+  signIn: () => Promise<Session>;
+  signOut: () => void;
   onSessionChange: (session: Session | undefined) => void;
+  /** Issue #269: called with the fetched booking view before facts seed
+   * the machine; return true when the page redirected to the resume
+   * route instead (seeding is then skipped, as upstream). */
+  onResumeRedirect?: (view: BookingView) => boolean;
   onHoldChange: (hold: HoldSlotResponse | undefined) => void;
   onLocalDepositChange: (view: LocalDepositView | undefined) => void;
   onQuoteChange: (quote: DisplayedQuote) => void;
@@ -109,6 +122,36 @@ export function classifyFlowFailure(error: unknown): FlowFailure {
   return { kind: "fatal", message: CONNECTION_DROPPED };
 }
 
+/** Thrown inside a txPipeline callback when the machine attempt that
+ * started the pipeline was superseded (signature retry) or the flow moved
+ * on (deposit confirmed via poll) before submit: the envelope must not be
+ * submitted by the stale run. Executors swallow it -- the current attempt
+ * owns the outcome. */
+class PipelineAbortedError extends Error {}
+
+/** Map a txPipeline submit failure onto the machine's FlowFailure.
+ * Session-expired is always unauthorized. Deploy keeps the pipeline's
+ * failure copy (issue #270: network-rejected reason, unknown-outcome
+ * warning, service-unavailable, transaction-expired). Fund keeps the
+ * machine classification of the cause (upstream rethrows it into the flow
+ * error handler: DEPOSIT_LANDED / INTAKE_INCOMPLETE / SHORT_DEPOSIT /
+ * escrow-unavailable kinds survive), except an unknown outcome, where the
+ * pipeline's do-not-retry-blindly copy replaces the generic message. */
+function pipelineSubmitFailure(kind: "deploy" | "fund", failure: PipelineFailure): FlowFailure {
+  if (failure.failureClass === "session-expired") return { kind: "unauthorized" };
+  if (kind === "deploy") {
+    const base = classifyFlowFailure(failure.cause);
+    if (base.kind === "escrow-unavailable") {
+      return { kind: "escrow-unavailable", message: failure.message };
+    }
+    return { kind: "fatal", message: failure.message };
+  }
+  if (failure.failureClass === "connection-lost-unknown-outcome") {
+    return { kind: "fatal", message: failure.message };
+  }
+  return classifyFlowFailure(failure.cause);
+}
+
 type HoldAcquireFailure = Extract<LockFlowEvent, { type: "hold-acquire-failed" }>["failure"];
 
 function classifyHoldFailure(error: unknown, mode: "explicit" | "resume"): HoldAcquireFailure {
@@ -155,6 +198,95 @@ export function useLockFlow(options: UseLockFlowOptions) {
     return Promise.all(commands.map((command) => executeRef.current(command)));
   }, []);
 
+  // Issue #270: deploy/fund sign+submit run through runTxPipeline, but the
+  // machine still owns the step transitions and attempt ids. A pipeline's
+  // submit callback dispatches sign-succeeded (machine -> submitting) and
+  // parks its result promise here; the submit command executor then
+  // consumes that same result instead of submitting a second time. The
+  // fund pipeline additionally spans assertion + build, so its result is
+  // parked for the sign-fund executor the build-succeeded dispatch issues.
+  const submitResultsRef = useRef(new Map<string, Promise<PipelineResult>>());
+  const fundPipelineRef = useRef<
+    { unsignedXdr: string; result: Promise<PipelineResult> } | undefined
+  >(undefined);
+
+  const dispatchSignSucceeded = useCallback(
+    (kind: "deploy" | "fund", attempt: number, signedXdr: string) => {
+      void dispatch(
+        kind === "deploy"
+          ? { type: "deploy-sign-succeeded", attempt, signedXdr }
+          : { type: "fund-sign-succeeded", attempt, signedXdr },
+      );
+    },
+    [dispatch],
+  );
+
+  /** After a sign+submit pipeline settles: signing-stage failures rest the
+   * machine via sign-dismissed (prompt-cancelled / signing stage, as
+   * upstream), session-expired also signs out; submit outcomes are the
+   * submit executor's job, unless its sign-succeeded dispatch was staled
+   * by a signature retry, in which case this (current) attempt issues it. */
+  const handleSignPipelineResult = useCallback(
+    (kind: "deploy" | "fund", attempt: number, result: PipelineResult) => {
+      if (result.status === "done" || result.failure.stage === "submitting") {
+        if (result.status !== "done" && result.failure.cause instanceof PipelineAbortedError) return;
+        const flow = stateRef.current.flow;
+        const stillSigning =
+          (kind === "deploy" && flow.status === "deploy-signing" && flow.attempt === attempt) ||
+          (kind === "fund" && flow.status === "fund-signing" && flow.attempt === attempt);
+        if (stillSigning && result.signedXdr) {
+          dispatchSignSucceeded(kind, attempt, result.signedXdr);
+        }
+        return;
+      }
+      if (result.failure.cause instanceof PipelineAbortedError) return;
+      void dispatch(
+        kind === "deploy"
+          ? { type: "deploy-sign-dismissed", attempt }
+          : { type: "fund-sign-dismissed", attempt },
+      );
+      if (result.failure.failureClass === "session-expired") {
+        void dispatch({ type: "session-expired" });
+      }
+    },
+    [dispatch, dispatchSignSucceeded],
+  );
+
+  /** Sign + submit one already-built envelope through the pipeline
+   * (deploy confirmation and pending-signature retry, issue #270). */
+  const runSignSubmitPipeline = useCallback(
+    async (
+      kind: "deploy" | "fund",
+      attempt: number,
+      unsignedXdr: string,
+      bookingId: string,
+      session: Session,
+    ): Promise<PipelineResult> => {
+      let resolveResult: (result: PipelineResult) => void = () => {};
+      const resultPromise = new Promise<PipelineResult>((resolve) => {
+        resolveResult = resolve;
+      });
+      const result = await runTxPipeline({
+        action: kind === "deploy" ? "deploy escrow" : "fund escrow",
+        build: async () => ({ unsignedXdr }),
+        sign: (xdr) => signXdr(xdr, session.walletAddress),
+        submit: async (signedXdr) => {
+          const flow = stateRef.current.flow;
+          const stillSigning =
+            (kind === "deploy" && flow.status === "deploy-signing" && flow.attempt === attempt) ||
+            (kind === "fund" && flow.status === "fund-signing" && flow.attempt === attempt);
+          if (!stillSigning) throw new PipelineAbortedError();
+          submitResultsRef.current.set(`${kind}:${signedXdr}`, resultPromise);
+          dispatchSignSucceeded(kind, attempt, signedXdr);
+          return submitSignedTransaction(bookingId, signedXdr, session);
+        },
+      });
+      resolveResult(result);
+      return result;
+    },
+    [dispatchSignSucceeded],
+  );
+
   const execute = useCallback(
     async (command: LockFlowCommand): Promise<unknown> => {
       const opts = optionsRef.current;
@@ -164,7 +296,7 @@ export function useLockFlow(options: UseLockFlowOptions) {
           let activeSession = session;
           if (!activeSession) {
             try {
-              activeSession = await signIn();
+              activeSession = await opts.signIn();
               opts.onSessionChange(activeSession);
             } catch (error) {
               void dispatch({
@@ -267,29 +399,61 @@ export function useLockFlow(options: UseLockFlowOptions) {
           if (kind === "fund") {
             void dispatch({ type: "fund-signing-started", attempt: command.attempt });
           }
-          try {
-            if (!session) throw new Error("no session");
-            const signedXdr = await signXdr(command.unsignedXdr, session.walletAddress);
-            void dispatch({ type: `${kind}-sign-succeeded`, attempt: command.attempt, signedXdr });
-          } catch {
-            void dispatch({ type: `${kind}-sign-dismissed`, attempt: command.attempt });
+          const bookingId = bookingIdOf(stateRef.current);
+          if (!session || !bookingId) {
+            void dispatch(
+              kind === "deploy"
+                ? { type: "deploy-sign-dismissed", attempt: command.attempt }
+                : { type: "fund-sign-dismissed", attempt: command.attempt },
+            );
+            if (!session) void dispatch({ type: "session-expired" });
+            return;
           }
+          // The fund build pipeline (assertion -> build -> sign -> submit)
+          // is already running this signature; await its result instead of
+          // prompting a second time. A signature retry issued while it
+          // signs awaits the same result under its new attempt.
+          const fundPipeline =
+            kind === "fund" && fundPipelineRef.current?.unsignedXdr === command.unsignedXdr
+              ? fundPipelineRef.current
+              : undefined;
+          const result = fundPipeline
+            ? await fundPipeline.result
+            : await runSignSubmitPipeline(kind, command.attempt, command.unsignedXdr, bookingId, session);
+          handleSignPipelineResult(kind, command.attempt, result);
           return;
         }
         case "submit-deploy":
         case "submit-fund": {
           const kind = command.type === "submit-deploy" ? "deploy" : "fund";
+          const dispatchSubmitted = () =>
+            void dispatch(
+              kind === "deploy"
+                ? { type: "deploy-submit-succeeded", attempt: command.attempt, nowMs: Date.now() }
+                : { type: "fund-submit-succeeded", attempt: command.attempt, nowMs: Date.now() },
+            );
+          const dispatchSubmitFailed = (failure: FlowFailure) =>
+            void dispatch(
+              kind === "deploy"
+                ? { type: "deploy-submit-failed", attempt: command.attempt, failure }
+                : { type: "fund-submit-failed", attempt: command.attempt, failure, nowMs: Date.now() },
+            );
+          // The pipeline that signed this envelope is already submitting
+          // it; consume its result, never submit twice.
+          const pipelineResult = submitResultsRef.current.get(`${kind}:${command.signedXdr}`);
+          if (pipelineResult) {
+            submitResultsRef.current.delete(`${kind}:${command.signedXdr}`);
+            const result = await pipelineResult;
+            if (result.status === "done") dispatchSubmitted();
+            else dispatchSubmitFailed(pipelineSubmitFailure(kind, result.failure));
+            return;
+          }
           try {
             if (!session) throw Object.assign(new Error("unauthorized"), { status: 401 });
             await submitSignedTransaction(command.bookingId, command.signedXdr, session);
-            void dispatch({ type: `${kind}-submit-succeeded`, attempt: command.attempt, nowMs: Date.now() });
+            dispatchSubmitted();
           } catch (error) {
-            void dispatch({
-              type: `${kind}-submit-failed`,
-              attempt: command.attempt,
-              failure: session ? classifyFlowFailure(error) : { kind: "unauthorized" },
-              nowMs: Date.now(),
-            } as LockFlowEvent);
+            dispatchSubmitFailed(session ? classifyFlowFailure(error) : { kind: "unauthorized" });
           }
           return;
         }
@@ -303,36 +467,80 @@ export function useLockFlow(options: UseLockFlowOptions) {
             });
             return;
           }
-          try {
-            // Funding moves the deposit too -- a fresh assertion, never the
-            // morning's session alone.
-            let assertionToken: string;
-            try {
-              assertionToken = await assertMoneyAction(session);
-            } catch (error) {
-              if (error instanceof SignInCancelledError) {
-                void dispatch({
-                  type: "fund-build-failed",
-                  attempt: command.attempt,
-                  failure: { kind: "assertion-cancelled" },
-                  nowMs: Date.now(),
-                });
-                return;
+          // Issue #270: assertion -> build -> sign -> submit as one
+          // pipeline. The machine transitions are dispatched from the
+          // callbacks (build-succeeded on build, sign-succeeded on
+          // submit), so phases/attempts stay the machine's. Funding moves
+          // the deposit too -- a fresh assertion, never the morning's
+          // session alone; it is presented to the fund build route only.
+          // The maintainer's PR #344 version signs without reusing that
+          // assertion token, so `sign` deliberately does not pass it on.
+          let resolveResult: (result: PipelineResult) => void = () => {};
+          const resultPromise = new Promise<PipelineResult>((resolve) => {
+            resolveResult = resolve;
+          });
+          let signAttempt: number | undefined;
+          const result = await runTxPipeline({
+            action: "fund escrow",
+            assertionScope: () => assertMoneyAction(session),
+            build: async (assertionToken) => {
+              const built = await fundDepositWithRetry(
+                command.bookingId,
+                session,
+                command.deploySubmittedAtMs,
+                assertionToken,
+              );
+              fundPipelineRef.current = { unsignedXdr: built.unsignedXdr, result: resultPromise };
+              void dispatch({
+                type: "fund-build-succeeded",
+                attempt: command.attempt,
+                unsignedXdr: built.unsignedXdr,
+              });
+              const flow = stateRef.current.flow;
+              if (flow.status === "fund-signing" || flow.status === "fund-built") {
+                signAttempt = flow.attempt;
               }
-              throw error;
-            }
-            const result = await fundDepositWithRetry(
-              command.bookingId,
-              session,
-              command.deploySubmittedAtMs,
-              assertionToken,
-            );
-            void dispatch({ type: "fund-build-succeeded", attempt: command.attempt, unsignedXdr: result.unsignedXdr });
-          } catch (error) {
+              return { unsignedXdr: built.unsignedXdr };
+            },
+            sign: (unsignedXdr) => {
+              const flow = stateRef.current.flow;
+              if (flow.status !== "fund-signing" && flow.status !== "fund-built") {
+                throw new PipelineAbortedError();
+              }
+              return signXdr(unsignedXdr, session.walletAddress);
+            },
+            submit: async (signedXdr) => {
+              const flow = stateRef.current.flow;
+              if (flow.status !== "fund-signing" && flow.status !== "fund-built") {
+                throw new PipelineAbortedError();
+              }
+              submitResultsRef.current.set(`fund:${signedXdr}`, resultPromise);
+              if (signAttempt !== undefined) {
+                dispatchSignSucceeded("fund", signAttempt, signedXdr);
+              }
+              return submitSignedTransaction(command.bookingId, signedXdr, session);
+            },
+          });
+          resolveResult(result);
+          if (fundPipelineRef.current?.result === resultPromise) {
+            fundPipelineRef.current = undefined;
+          }
+          if (
+            result.status !== "done" &&
+            (result.failure.stage === "awaiting-confirmation" || result.failure.stage === "building")
+          ) {
+            // Assertion/build failures rest via fund-build-failed, keeping
+            // the machine's specific kinds (deposit-landed, intake,
+            // short-deposit, escrow-unavailable, unauthorized). Signing /
+            // submitting outcomes belong to the sign/submit executors.
             void dispatch({
               type: "fund-build-failed",
               attempt: command.attempt,
-              failure: classifyFlowFailure(error),
+              failure:
+                result.failure.stage === "awaiting-confirmation" &&
+                result.failure.failureClass === "prompt-cancelled"
+                  ? { kind: "assertion-cancelled" }
+                  : classifyFlowFailure(result.failure.cause),
               nowMs: Date.now(),
             });
           }
@@ -366,6 +574,7 @@ export function useLockFlow(options: UseLockFlowOptions) {
           try {
             const view = await getBooking(command.bookingId, session);
             opts.onBookingFacts(view);
+            if (opts.onResumeRedirect?.(view)) return;
             void dispatch({
               type: "booking-facts-read",
               contractId: view.contractId,
@@ -397,15 +606,15 @@ export function useLockFlow(options: UseLockFlowOptions) {
           opts.onSyncHoldExpiry(command.holdExpiresAt);
           return;
         case "sign-out":
-          signOut();
-          opts.onSessionChange(undefined);
+          // Context sign-out clears the session and its cached queries.
+          opts.signOut();
           return;
         case "resume-retry-allowed":
           opts.onResumeRetryAllowed();
           return;
       }
     },
-    [dispatch],
+    [dispatch, dispatchSignSucceeded, handleSignPipelineResult, runSignSubmitPipeline],
   );
   const executeRef = useRef(execute);
   executeRef.current = execute;
@@ -514,17 +723,23 @@ export function useLockFlow(options: UseLockFlowOptions) {
     async (activeSession: Session, bookingId: string): Promise<boolean> => {
       const challenge = await requestAnchorChallenge(bookingId, activeSession);
       if (challenge.authenticated || !challenge.unsignedXdr) return true;
-      let signed: string;
-      try {
-        signed = await signXdr(challenge.unsignedXdr, activeSession.walletAddress);
-      } catch {
-        setLocalNotice(dismissedLocalNotice());
+      const result = await runTxPipeline({
+        action: "anchor sign-in",
+        build: async () => ({ unsignedXdr: challenge.unsignedXdr }),
+        sign: (unsignedXdr) => signXdr(unsignedXdr, activeSession.walletAddress),
+        submit: (signedXdr) => verifyAnchorChallenge(bookingId, signedXdr, activeSession),
+      });
+      if (result.status !== "done") {
+        if (result.failure.failureClass === "session-expired") {
+          void dispatch({ type: "session-expired" });
+        } else {
+          setLocalNotice(dismissedLocalNotice());
+        }
         return false;
       }
-      await verifyAnchorChallenge(bookingId, signed, activeSession);
       return true;
     },
-    [dismissedLocalNotice],
+    [dismissedLocalNotice, dispatch],
   );
 
   const applyLocalDepositResponse = useCallback(
@@ -535,19 +750,29 @@ export function useLockFlow(options: UseLockFlowOptions) {
     ): Promise<void> => {
       if ("needsTrustline" in result && result.needsTrustline) {
         setLocalNotice("Getting your account ready");
-        let signed: string;
-        try {
-          signed = await signXdr(result.unsignedXdr, activeSession.walletAddress);
-        } catch {
-          setLocalNotice(dismissedLocalNotice());
+        let opened: Awaited<ReturnType<typeof submitLocalDepositTrustline>> | undefined;
+        const trustlineResult = await runTxPipeline({
+          action: "add trustline",
+          build: async () => ({ unsignedXdr: result.unsignedXdr }),
+          sign: (unsignedXdr) => signXdr(unsignedXdr, activeSession.walletAddress),
+          submit: async (signedXdr) => {
+            opened = await submitLocalDepositTrustline(
+              bookingId,
+              signedXdr,
+              activeSession,
+              optionsRef.current.depositQuote?.quote,
+            );
+            return opened;
+          },
+        });
+        if (trustlineResult.status !== "done" || !opened) {
+          if (trustlineResult.status !== "done" && trustlineResult.failure.failureClass === "session-expired") {
+            void dispatch({ type: "session-expired" });
+          } else {
+            setLocalNotice(dismissedLocalNotice());
+          }
           return;
         }
-        const opened = await submitLocalDepositTrustline(
-          bookingId,
-          signed,
-          activeSession,
-          optionsRef.current.depositQuote?.quote,
-        );
         if ("needsTrustline" in opened && opened.needsTrustline) {
           setLocalNotice("Getting your account ready did not finish. Try again.");
           return;
@@ -557,7 +782,7 @@ export function useLockFlow(options: UseLockFlowOptions) {
       }
       applyLocalDepositView(result);
     },
-    [applyLocalDepositView, dismissedLocalNotice],
+    [applyLocalDepositView, dismissedLocalNotice, dispatch],
   );
 
   const currentHoldAndSession = useCallback((): { bookingId: string; session: Session } | undefined => {
