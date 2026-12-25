@@ -6,6 +6,11 @@
  */
 import { and, desc, eq } from "drizzle-orm";
 
+import {
+  applyLifecycleTransitionSync,
+  type TransitionResult,
+  type TransitionSource,
+} from "./bookingTransitions.js";
 import type { Db, DbOrTx } from "./client.js";
 import { cashOuts, type CashOutState } from "./schema.js";
 
@@ -62,8 +67,25 @@ export interface CashOutPatch {
   updatedAt: number;
 }
 
-export function updateCashOutSync(db: DbOrTx, id: string, patch: CashOutPatch): void {
-  db.update(cashOuts).set(patch).where(eq(cashOuts.id, id)).run();
+export function updateCashOutSync(
+  db: DbOrTx,
+  id: string,
+  patch: CashOutPatch,
+  source: TransitionSource = "reconciler",
+): TransitionResult<CashOutState> | undefined {
+  const { status, ...rest } = patch;
+  if (status !== undefined) {
+    return applyLifecycleTransitionSync(db, {
+      machine: "cash_out",
+      id,
+      to: status,
+      source,
+      extraCashOutSet: rest,
+      applyExtraOnNoop: true,
+    });
+  }
+  db.update(cashOuts).set(rest).where(eq(cashOuts.id, id)).run();
+  return undefined;
 }
 
 /** Newest first, by the panel's own `createdAt` ordering. */
