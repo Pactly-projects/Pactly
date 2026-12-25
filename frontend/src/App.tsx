@@ -7,23 +7,21 @@ import { RequireSession } from "./components/RequireSession";
 import { useSession } from "./lib/useSession";
 import { LandingPage } from "./pages/landing/LandingPage";
 import { NotFoundPage } from "./pages/not-found/NotFoundPage";
-
-/** Every page except the landing page is split into its own chunk. */
-const DiscoverPage = lazy(() => import("./pages/discover/DiscoverPage").then((module) => ({ default: module.DiscoverPage })));
-const ApplyPage = lazy(() => import("./pages/apply/ApplyPage").then((module) => ({ default: module.ApplyPage })));
-const ProviderProfilePage = lazy(() => import("./pages/provider/ProviderProfilePage").then((module) => ({ default: module.ProviderProfilePage })));
-const BookingPage = lazy(() => import("./pages/booking/BookingPage").then((module) => ({ default: module.BookingPage })));
-const ProofPage = lazy(() => import("./pages/proof/ProofPage").then((module) => ({ default: module.ProofPage })));
-const MyBookingsPage = lazy(() => import("./pages/my-bookings/MyBookingsPage").then((module) => ({ default: module.MyBookingsPage })));
-const EventsPage = lazy(() => import("./pages/me-events/EventsPage").then((module) => ({ default: module.EventsPage })));
-const SessionsPage = lazy(() => import("./pages/me-sessions/SessionsPage").then((module) => ({ default: module.SessionsPage })));
-const MySavedShopsPage = lazy(() => import("./pages/my-saved-shops/MySavedShopsPage").then((module) => ({ default: module.MySavedShopsPage })));
-const ProfileEditorPage = lazy(() => import("./pages/panel/ProfileEditorPage").then((module) => ({ default: module.ProfileEditorPage })));
-const AvailabilityPage = lazy(() => import("./pages/panel/AvailabilityPage").then((module) => ({ default: module.AvailabilityPage })));
-const BookingsPage = lazy(() => import("./pages/panel/BookingsPage").then((module) => ({ default: module.BookingsPage })));
-const CashOutPage = lazy(() => import("./pages/panel/CashOutPage").then((module) => ({ default: module.CashOutPage })));
-const ResolutionsPage = lazy(() => import("./pages/admin/ResolutionsPage").then((module) => ({ default: module.ResolutionsPage })));
-const ApplicationsPage = lazy(() => import("./pages/admin/ApplicationsPage").then((module) => ({ default: module.ApplicationsPage })));
+import { DiscoverPage } from "./pages/discover/DiscoverPage";
+import { ProviderProfilePage } from "./pages/provider/ProviderProfilePage";
+import { ProfileEditorPage } from "./pages/panel/ProfileEditorPage";
+import { AvailabilityPage } from "./pages/panel/AvailabilityPage";
+import { BookingsPage } from "./pages/panel/BookingsPage";
+import { CashOutPage } from "./pages/panel/CashOutPage";
+import { BookingPage } from "./pages/booking/BookingPage";
+import { ProofPage } from "./pages/proof/ProofPage";
+import { MyBookingsPage } from "./pages/my-bookings/MyBookingsPage";
+import { EventsPage } from "./pages/me-events/EventsPage";
+import { SessionsPage } from "./pages/me-sessions/SessionsPage";
+import { ResolutionsPage } from "./pages/admin/ResolutionsPage";
+import { ApplicationsPage } from "./pages/admin/ApplicationsPage";
+import { ApplyPage } from "./pages/apply/ApplyPage";
+import { RequireAdmin, RequireSession } from "./session/SessionProvider";
 
 /** The minimal top bar every screen shares (Task list): brand, and the
  * escrow-provenance note DESIGN.md/EXPERIENCE.md require to be visible
@@ -91,41 +89,23 @@ export function App() {
       <TopBar />
       <RouteFocus />
       <Routes>
-        <Route path="/" element={page(<LandingPage />)} />
-        <Route path="/discover" element={page(<DiscoverPage />)} />
-        <Route path="/providers/apply" element={page(<ApplyPage />)} />
-        <Route path="/providers/:id" element={page(<ProviderProfilePage />)} />
-        <Route path="/book/:providerId" element={page(<BookingPage />)} />
-        <Route path="/proof/:id" element={page(<ProofPage />)} />
-        <Route path="/me/bookings" element={page(<MyBookingsPage />)} />
-        <Route path="/me/events" element={page(<EventsPage />)} />
-        <Route path="/me/sessions" element={page(<SessionsPage />)} />
-        <Route path="/me/saved" element={page(<MySavedShopsPage />)} />
-        <Route
-          path="/panel/profile"
-          element={page(<ProfileEditorPage />, { area: "panel", title: "Your profile" })}
-        />
-        <Route
-          path="/panel/availability"
-          element={page(<AvailabilityPage />, { area: "panel", title: "Availability" })}
-        />
-        <Route
-          path="/panel/bookings"
-          element={page(<BookingsPage />, { area: "panel", title: "Provider bookings" })}
-        />
-        <Route
-          path="/panel/cash-out"
-          element={page(<CashOutPage />, { area: "panel", title: "Cash out" })}
-        />
-        <Route
-          path="/admin/resolutions"
-          element={page(<ResolutionsPage />, { area: "admin", title: "Resolutions" })}
-        />
-        <Route
-          path="/admin/applications"
-          element={page(<ApplicationsPage />, { area: "admin", title: "Applications" })}
-        />
+        <Route path="/" element={<LandingPage />} />
         <Route path="*" element={page(<NotFoundPage />)} />
+        <Route path="/discover" element={<DiscoverPage />} />
+        <Route path="/providers/apply" element={<ApplyPage />} />
+        <Route path="/providers/:id" element={<ProviderProfilePage />} />
+        <Route path="/book/:providerId" element={<BookingPage />} />
+        <Route path="/bookings/:bookingId/resume" element={<RequireSession><BookingPage /></RequireSession>} />
+        <Route path="/proof/:id" element={<ProofPage />} />
+        <Route path="/me/bookings" element={<RequireSession><MyBookingsPage /></RequireSession>} />
+        <Route path="/me/events" element={<RequireSession><EventsPage /></RequireSession>} />
+        <Route path="/me/sessions" element={<RequireSession><SessionsPage /></RequireSession>} />
+        <Route path="/panel/profile" element={<RequireSession><ProfileEditorPage /></RequireSession>} />
+        <Route path="/panel/availability" element={<RequireSession><AvailabilityPage /></RequireSession>} />
+        <Route path="/panel/bookings" element={<RequireSession><BookingsPage /></RequireSession>} />
+        <Route path="/panel/cash-out" element={<RequireSession><CashOutPage /></RequireSession>} />
+        <Route path="/admin/resolutions" element={<RequireAdmin><ResolutionsPage /></RequireAdmin>} />
+        <Route path="/admin/applications" element={<RequireAdmin><ApplicationsPage /></RequireAdmin>} />
       </Routes>
     </ErrorBoundary>
   );
