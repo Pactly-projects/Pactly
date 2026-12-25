@@ -17,7 +17,6 @@
  *   confirmation gate before a rebuild/retry, and the document title.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSession } from "../../session/SessionProvider";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
@@ -31,7 +30,6 @@ import {
   useHoldSlot,
   usePublicProviderProfile,
   useTryRate,
-  queryKeys,
 } from "../../api/hooks";
 import { ApiError } from "../../api/client";
 import type { BookingView, HoldSlotResponse, LocalDepositView } from "../../api/types";
@@ -404,50 +402,6 @@ export function BookingPage() {
     () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
     [],
   );
-
-  // Issue #269: /bookings/:bookingId/resume rebuilds the flow from the
-  // server's resume descriptor. No sensitive data is read from browser
-  // storage; another wallet's booking id simply 404s from the API.
-  const resumeLoadedRef = useRef(false);
-  useEffect(() => {
-    if (!resumeBookingId || !session || resumeLoadedRef.current) return;
-    resumeLoadedRef.current = true;
-    void getBooking(resumeBookingId, session)
-      .then((view) => {
-        setBookingFacts(view);
-        setResumeProviderId(view.provider.id);
-        if (view.slotStartsAt) setResumeSlotStartsAt(view.slotStartsAt);
-        setHold({
-          bookingId: view.id,
-          intakeAnswers: view.intakeAnswers,
-          holdExpiresAt: view.holdExpiresAt ?? Math.floor(Date.now() / 1000),
-          deposit: view.deposit,
-          balance: view.balance,
-          price: view.price,
-          cancelDeadline: view.cancelDeadline,
-          serverTime: view.serverTime,
-          provider: view.provider,
-        });
-        const init = resumeInit(view.resume, view.serverTime);
-        if (init.deploySubmitted && view.contractId) {
-          engineRef.current = { contractId: view.contractId, deploySubmittedAtMs: Date.now() };
-        }
-        if (init.pendingEnvelope && view.contractId) {
-          setEscrowConfirmation({ contractId: view.contractId, unsignedXdr: init.pendingEnvelope.xdr });
-        }
-        if (init.notice) setFlowNotice(init.notice);
-        setPhase(init.phase);
-      })
-      .catch((error: unknown) => {
-        resumeLoadedRef.current = false;
-        if (error instanceof ApiError && error.status === 401) {
-          handleUnauthorized();
-          return;
-        }
-        setFlowFatalError("This booking could not be found for your account.");
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumeBookingId, session]);
 
   function handleUnauthorized(): void {
     void dispatch({ type: "session-expired" });
