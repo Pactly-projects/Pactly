@@ -26,10 +26,13 @@ export async function listOpenAnchorDeposits(db: Db): Promise<BookingRow[]> {
 }
 
 export async function listOpenCashOuts(db: Db): Promise<CashOutRow[]> {
+  // Issue #256: awaiting_signature rows are included so the runner can mark
+  // an anchor transaction that expired before submission as expired and
+  // release its reservation.
   return db
     .select()
     .from(cashOuts)
-    .where(and(notInArray(cashOuts.status, ["paid_out", "failed", "awaiting_signature"])));
+    .where(and(notInArray(cashOuts.status, ["paid_out", "failed", "expired"])));
 }
 
 export async function recordAnchorStatusTransition(

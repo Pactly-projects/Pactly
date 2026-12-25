@@ -96,6 +96,12 @@ export const mutationDefinitions = {
   submitCashOut: {
     invalidates: (ctx) => [queryKeys.me.cashOut(ctx.wallet)],
   },
+  resumeCashOut: {
+    invalidates: (ctx) => [queryKeys.me.cashOut(ctx.wallet)],
+  },
+  cancelCashOut: {
+    invalidates: (ctx) => [queryKeys.me.cashOut(ctx.wallet)],
+  },
   requestCashOutAnchorChallenge: {
     invalidates: (ctx) => [queryKeys.me.cashOut(ctx.wallet)],
   },

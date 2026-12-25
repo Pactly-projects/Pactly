@@ -62,6 +62,11 @@ export interface Sep6Transaction {
   amountInAsset?: string;
   amountOutAsset?: string;
   amountFeeAsset?: string;
+  /** Issue #256: withdraw instructions from the anchor, when supplied, so
+   * resume can detect a memo/destination change before building again. */
+  withdrawAccountId?: string;
+  withdrawMemo?: string;
+  withdrawMemoType?: string;
   bankDetails: BankDetails;
 }
 
@@ -169,6 +174,8 @@ function parseSep6Transaction(body: unknown): Sep6Transaction {
   const amountIn = validatedDecimalAmount(tx.amount_in, FIAT_AMOUNT_DECIMALS);
   const amountOut = validatedDecimalAmount(tx.amount_out, USDC_AMOUNT_DECIMALS);
   const amountFee = validatedDecimalAmount(tx.amount_fee, USDC_AMOUNT_DECIMALS);
+  const optionalString = (value: unknown): string | undefined =>
+    typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
   return {
     id,
     status,
@@ -181,6 +188,12 @@ function parseSep6Transaction(body: unknown): Sep6Transaction {
     amountInAsset: optionalAsset(tx.amount_in_asset),
     amountOutAsset: optionalAsset(tx.amount_out_asset),
     amountFeeAsset: optionalAsset(tx.amount_fee_asset),
+    withdrawAccountId:
+      optionalString(tx.withdraw_anchor_account) ??
+      optionalString(tx.withdraw_account) ??
+      optionalString(tx.account_id),
+    withdrawMemo: optionalString(tx.withdraw_memo) ?? optionalString(tx.memo),
+    withdrawMemoType: optionalString(tx.withdraw_memo_type) ?? optionalString(tx.memo_type),
     bankDetails: parseBankDetails({ ...tx, instructions: tx.instructions }),
   };
 }

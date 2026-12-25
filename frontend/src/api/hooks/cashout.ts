@@ -99,6 +99,14 @@ export function submitCashOut(cashOutId: string, signedXdr: string, session: Ses
   return apiPost<CashOutView>(`/me/provider/cash-out/${encodeURIComponent(cashOutId)}/submit`, { signedXdr }, session.token);
 }
 
+export function resumeCashOut(cashOutId: string, session: Session): Promise<StartCashOutResponse> {
+  return apiPost<StartCashOutResponse>(`/me/provider/cash-out/${encodeURIComponent(cashOutId)}/resume`, {}, session.token);
+}
+
+export function cancelCashOut(cashOutId: string, session: Session): Promise<CashOutView> {
+  return apiPost<CashOutView>(`/me/provider/cash-out/${encodeURIComponent(cashOutId)}/cancel`, {}, session.token);
+}
+
 export function getCashOut(cashOutId: string, session: Session): Promise<CashOutView> {
   return apiGet<CashOutView>(`/me/provider/cash-out/${encodeURIComponent(cashOutId)}`, session.token);
 }

@@ -28,6 +28,10 @@ export type AuditAction =
   | "cash-out.sent"
   | "cash-out.paid_out"
   | "cash-out.failed"
+  | "cash-out.expired"
+  | "cash-out.cancelled"
+  | "cash-out.resumed"
+  | "cash-out.orphaned"
   | "hold.cancelled"
   | "hold.declined"
   | `admin.${
