@@ -649,6 +649,65 @@ test("escrow_dispute_openings round-trips through the Drizzle schema, including 
   }
 });
 
+test("issue #267: raw column values are not plain text after accessor writes, and the batch migration converts a plain fixture", async () => {
+  const result = openTestDatabase();
+  try {
+    const { sql } = await import("drizzle-orm");
+    const { isEncryptedFieldValue } = await import("../src/db/fieldCrypto.js");
+    const { countPlainFieldValues, migratePlainFieldValues } = await import("../src/db/fieldCryptoMigration.js");
+    const { setAnchorDeposit, setBookingNote, setLateNote, updateClientEmail, updateEscrowState } = await import(
+      "../src/db/bookings.js"
+    );
+
+    const bookingId = await seedBooking(result);
+    await updateClientEmail(result.db, bookingId, "raw@example.com");
+    await setBookingNote(result.db, bookingId, "raw private note");
+    await updateEscrowState(result.db, bookingId, "locked");
+    await setLateNote(result.db, bookingId, "raw late note");
+    await setAnchorDeposit(result.db, bookingId, {
+      id: `anchor-${bookingId}`,
+      status: "pending_user_transfer_start",
+      bankDetailsJson: JSON.stringify({ iban: "TR00 RAW" }),
+      updatedAt: 1_700_000_000,
+    });
+    await upsertAnchorJwt(result.db, {
+      walletAddress: "GRAWJWT",
+      jwt: "raw.jwt.value",
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const raw = result.db.all<Record<string, string | null>>(sql`
+      SELECT client_email, note, late_note, anchor_deposit_bank_details
+      FROM bookings WHERE id = ${bookingId}
+    `)[0]!;
+    for (const column of ["client_email", "note", "late_note", "anchor_deposit_bank_details"] as const) {
+      assert.ok(isEncryptedFieldValue(raw[column] ?? null), `${column} must not be readable as plain text`);
+    }
+    assert.ok(!JSON.stringify(raw).includes("raw@example.com"));
+    assert.ok(!JSON.stringify(raw).includes("TR00 RAW"));
+    const rawJwt = result.db.all<{ jwt: string }>(
+      sql`SELECT jwt FROM anchor_jwts WHERE wallet_address = 'GRAWJWT'`,
+    )[0]!;
+    assert.ok(isEncryptedFieldValue(rawJwt.jwt));
+
+    // A plain fixture row (pre-#267 data) is reported, then converted.
+    const plainId = await seedBooking(result);
+    result.db.run(sql`
+      UPDATE bookings SET client_email = 'plain@example.com', client_email_hash = NULL,
+        note = 'plain fixture note', late_note = NULL, anchor_deposit_bank_details = NULL
+      WHERE id = ${plainId}
+    `);
+    assert.equal(countPlainFieldValues(result.db).reduce((sum, c) => sum + c.converted, 0), 2);
+    const migrated = migratePlainFieldValues(result.db, { batchSize: 1 });
+    assert.equal(migrated.totalConverted, 2);
+    assert.equal(countPlainFieldValues(result.db).reduce((sum, c) => sum + c.converted, 0), 0);
+    assert.equal((await getBookingById(result.db, plainId))?.clientEmail, "plain@example.com");
+    assert.equal((await getBookingById(result.db, plainId))?.note, "plain fixture note");
+  } finally {
+    closeDatabase(result);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Issue #263: file-backed databases -- concurrency, backup, integrity
 // ---------------------------------------------------------------------------
@@ -1155,7 +1214,7 @@ test("an old-fixture database with no version table is stamped and upgraded with
   }
 });
 
-test("an old-fixture database already stamped at version 1 is self-healed, not re-stamped", () => {
+test("an old-fixture database already stamped at version 1 is upgraded and self-healed", () => {
   const sqlite = new Database(":memory:");
   try {
     sqlite.pragma("foreign_keys = ON");
@@ -1177,8 +1236,12 @@ test("an old-fixture database already stamped at version 1 is self-healed, not r
 
     runMigrations(sqlite);
 
-    // Still version 1 (the latest), and the missing later column was added by self-heal.
-    assert.equal(getVersion(sqlite), 1);
+    // Upgraded past version 1 to the latest (migration 2 adds the
+    // waitlist/purge/field-encryption schema), and the missing later
+    // baseline column was added by self-heal.
+    assert.equal(getVersion(sqlite), LATEST);
+    assert.ok(hasColumn(sqlite, "bookings", "client_email_hash"));
+    assert.ok(hasColumn(sqlite, "waitlist_entries", "status"));
     assert.ok(hasColumn(sqlite, "bookings", "client_reminder_silenced"));
     assert.ok(hasColumn(sqlite, "bookings", "escrow_entry_archived"));
   } finally {

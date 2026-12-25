@@ -20,6 +20,7 @@ import {
 import { purgeRotatedRenewals, revokeIdlePactlySessions } from "../auth/sessions.js";
 import { purgeExpiredIdempotencyResponses } from "../http/idempotency.js";
 import { expireHolds } from "../services/booking.js";
+import { runPurge } from "./purge.js";
 
 /** Thrown by {@link JobContext.assertLease} once the job's lease is gone:
  * another instance may already be running it, so nothing more may be
@@ -70,7 +71,7 @@ export interface JobDefinition {
 
 /** The names of every job {@link buildJobRegistry} declares -- what the
  * admin listing reports as registered. */
-export const JOB_NAMES = ["reconciler", "hold-expiry", "anchor-poll", "ttl-keeper", "event-worker", "native-reconciler"] as const;
+export const JOB_NAMES = ["reconciler", "hold-expiry", "anchor-poll", "ttl-keeper", "event-worker", "native-reconciler", "purge"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export const RECONCILER_INTERVAL_MS = 15_000;
@@ -80,6 +81,9 @@ export const TTL_KEEPER_INTERVAL_MS = 60_000;
 /** Event worker cadence. The native reconciler runs slower than this. */
 export const EVENT_WORKER_INTERVAL_MS = 15_000;
 export const NATIVE_RECONCILER_INTERVAL_MS = 60_000;
+/** Issue #266: auth-row purge + booking retention. Six-hourly is plenty
+ * for day-scale retention periods and keeps the batch deletes rare. */
+export const PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export interface JobRegistryDeps {
   db: Db;
@@ -97,6 +101,7 @@ export interface JobRegistryDeps {
   ttlKeeperEnabled?: () => boolean;
   /** One keeper pass (`chain/ttl-keeper.ts`). */
   runTtlKeeper?: () => Promise<void>;
+  purgeIntervalMs?: number;
   /** When set, reconcile only this booking instead of every open booking. */
   bookingId?: string;
   /** Skip the Trustless Work reconcile (breaker open, or min interval). */
@@ -230,5 +235,13 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
     },
   );
 
-  return [reconciler, holdExpiry, anchorPoll, ttlKeeper, eventWorker, nativeReconciler];
+
+  const purge = definition("purge", deps.purgeIntervalMs ?? PURGE_INTERVAL_MS, 10 * 60_000, (context) => {
+    context.assertLease();
+    const result = runPurge(db);
+    const rows = result.summaries.reduce((total, summary) => total + summary.rowsAffected, 0);
+    if (rows > 0) log(`[runner] purge tick: ${rows} rows purged/retention-cleared`);
+  });
+
+  return [reconciler, holdExpiry, anchorPoll, ttlKeeper, eventWorker, nativeReconciler, purge];
 }

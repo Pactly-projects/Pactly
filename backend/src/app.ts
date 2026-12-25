@@ -61,7 +61,7 @@ import { ensureAccountReady, ensureAccountReadyInBackground, type EnsureAccountR
 import { signXdrForWallet } from "./custodial/keys.js";
 import { classifySigningRequest, SigningPolicyError } from "./custodial/signingPolicy.js";
 import { getUserByWalletAddress } from "./db/users.js";
-import { getProviderProfileById } from "./db/providerProfiles.js";
+import { getProviderProfileById, getProviderProfileByWallet } from "./db/providerProfiles.js";
 import { getSlotById } from "./db/availabilitySlots.js";
 import { listAdminDecisionAudit } from "./db/adminDecisionAudit.js";
 import { getCategoryById, getCategoryBySlug, insertCategorySync, updateCategoryVisibilitySync } from "./db/categories.js";
@@ -272,6 +272,21 @@ import {
 } from "./services/booking.js";
 import { InvalidIntakeAnswersError } from "./services/intake.js";
 import { previewApplicationDeposit } from "./services/providerApplications.js";
+import {
+  InvalidWaitlistDateError,
+  InvalidWaitlistNoteError,
+  ProviderNotFoundError as WaitlistProviderNotFoundError,
+  WaitlistEntryExistsError,
+  WaitlistSlotsAvailableError,
+  joinWaitlist,
+  leaveWaitlist,
+  listClientWaitlist,
+  listWaitlistForDate,
+  listWaitlistForProvider,
+} from "./services/waitlist.js";
+import { BookingPersonalDataExemptError, eraseBookingPersonalData } from "./jobs/purge.js";
+import { waitlistEvents } from "./db/schema.js";
+import { desc, eq } from "drizzle-orm";
 
 export interface Variables {
   /** Set by `requirePactlyAuth` once a request's Pactly JWT verifies --
@@ -2298,7 +2313,15 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
     const bookingIds = [...new Set([...clientBookings, ...providerBookings].map((booking) => booking.id))];
     const events = await listEscrowEventsForParties(db, walletAddress, bookingIds);
-    return c.json({ events });
+    // Issue #265: waitlist offers are in-app events too, merged into the
+    // same timeline (they name a slot, not a booking -- none exists yet).
+    const offers = await db
+      .select()
+      .from(waitlistEvents)
+      .where(eq(waitlistEvents.walletAddress, walletAddress))
+      .orderBy(desc(waitlistEvents.createdAt));
+    const merged = [...events, ...offers].sort((a, b) => b.createdAt - a.createdAt);
+    return c.json({ events: merged });
   });
 
   /** Issue #67: the signed-in shop downloads its own bookings as CSV for a
@@ -3378,6 +3401,134 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     } catch (error) {
       if (error instanceof TypeError) {
         return c.json({ code: "invalid_request", message: error.message }, 400);
+      }
+      throw error;
+    }
+  });
+
+  // ---------------------------------------------------------------------
+  // Issue #265: waitlist join / list / leave. Covered by the booking rate
+  // limit (see http/rateLimit.ts BOOKING_PATHS).
+  // ---------------------------------------------------------------------
+
+  /** Join a shop's waitlist for one date -- the route the frontend's
+   * `joinWaitlist` already posts to. */
+  app.post("/providers/:id/waitlist", requirePactlyAuth, async (c) => {
+    const providerProfileId = c.req.param("id");
+    const body = await c.req.json().catch(() => undefined);
+    const date = typeof body?.date === "string" ? body.date : undefined;
+    const note = typeof body?.note === "string" ? body.note : undefined;
+    if (!providerProfileId || date === undefined) {
+      return c.json({ code: "invalid_request", message: "date is required." }, 400);
+    }
+    try {
+      const entry = await joinWaitlist(db, {
+        providerProfileId,
+        clientWalletAddress: c.get("walletAddress"),
+        date,
+        note,
+      });
+      return c.json({ ok: true, entry }, 201);
+    } catch (error) {
+      if (error instanceof WaitlistProviderNotFoundError) {
+        return c.json({ code: "PROVIDER_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof WaitlistEntryExistsError) {
+        return c.json(
+          { code: "WAITLIST_ENTRY_EXISTS", message: error.message, waitlistEntryId: error.waitlistEntryId },
+          409,
+        );
+      }
+      if (error instanceof WaitlistSlotsAvailableError) {
+        return c.json({ code: "WAITLIST_SLOTS_AVAILABLE", message: error.message }, 409);
+      }
+      if (error instanceof InvalidWaitlistDateError || error instanceof InvalidWaitlistNoteError) {
+        return c.json({ code: "invalid_request", message: error.message }, 400);
+      }
+      throw error;
+    }
+  });
+
+  /** List a waitlist: the shop owner sees every entry for the date (the
+   * panel view); anyone else sees only their own entries for this shop. */
+  app.get("/providers/:id/waitlist", requirePactlyAuth, async (c) => {
+    const providerProfileId = c.req.param("id");
+    if (!providerProfileId) {
+      return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
+    }
+    const profile = await getProviderProfileById(db, providerProfileId);
+    if (!profile) {
+      return c.json({ code: "PROVIDER_NOT_FOUND", message: "No provider was found with that id." }, 404);
+    }
+    const date = c.req.query("date");
+    if (profile.walletAddress === c.get("walletAddress")) {
+      const entries = date
+        ? await listWaitlistForDate(db, providerProfileId, date)
+        : await listWaitlistForProvider(db, providerProfileId);
+      return c.json({ entries });
+    }
+    const mine = (await listClientWaitlist(db, c.get("walletAddress"))).filter(
+      (entry) => entry.providerProfileId === providerProfileId && (date === undefined || entry.date === date),
+    );
+    return c.json({ entries: mine });
+  });
+
+  /** Leave a shop's waitlist (one date via `?date=` or a JSON body, or
+   * every date for that shop when omitted). Leaving under a live offer
+   * passes the slot to the next waiting client. */
+  app.delete("/providers/:id/waitlist", requirePactlyAuth, async (c) => {
+    const providerProfileId = c.req.param("id");
+    if (!providerProfileId) {
+      return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
+    }
+    const body = await c.req.json().catch(() => undefined);
+    const date = c.req.query("date") ?? (typeof body?.date === "string" ? body.date : undefined);
+    const removed = await leaveWaitlist(db, providerProfileId, c.get("walletAddress"), date);
+    if (removed === 0) {
+      return c.json({ code: "WAITLIST_ENTRY_NOT_FOUND", message: "You are not on this waitlist." }, 404);
+    }
+    return c.json({ ok: true, removed });
+  });
+
+  /** The signed-in client's own waitlist entries, including live offers. */
+  app.get("/me/waitlist", requirePactlyAuth, async (c) => {
+    const entries = await listClientWaitlist(db, c.get("walletAddress"));
+    return c.json({ entries });
+  });
+
+  /** The shop panel's waitlist: every entry for the caller's own shop,
+   * optionally one date (`?date=YYYY-MM-DD`), in join order with offer
+   * state, so the panel can show who was matched to a freed slot. */
+  app.get("/me/provider/waitlist", requirePactlyAuth, async (c) => {
+    const profile = await getProviderProfileByWallet(db, c.get("walletAddress"));
+    if (!profile) {
+      return c.json({ code: "NOT_A_PROVIDER", message: "No provider profile for this wallet." }, 404);
+    }
+    const date = c.req.query("date");
+    const entries = date
+      ? await listWaitlistForDate(db, profile.id, date)
+      : await listWaitlistForProvider(db, profile.id);
+    return c.json({ entries });
+  });
+
+  /** Issue #266: client-requested erasure of a booking's personal data
+   * (email, notes, intake answers, bank-detail snapshot), through the same
+   * implementation as scheduled retention. Refused while the booking is
+   * in dispute. */
+  app.delete("/bookings/:id/personal-data", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    try {
+      const erased = eraseBookingPersonalData(db, bookingId, c.get("walletAddress"));
+      if (!erased) {
+        return c.json({ code: "BOOKING_NOT_FOUND", message: "Booking not found." }, 404);
+      }
+      return c.json({ ok: true });
+    } catch (error) {
+      if (error instanceof BookingPersonalDataExemptError) {
+        return c.json({ code: "ERASURE_EXEMPT", message: error.message }, 409);
       }
       throw error;
     }

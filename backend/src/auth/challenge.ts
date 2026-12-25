@@ -39,7 +39,13 @@ import {
 /** SEP-10's own default validity window; `readChallengeTx`/
  * `verifyChallengeTxSigners` additionally allow a 5-minute grace period on
  * top of this (baked into the SDK, not configurable here). */
-const CHALLENGE_TIMEOUT_SECONDS = 300;
+export const CHALLENGE_TIMEOUT_SECONDS = 300;
+
+/** The grace period `readChallengeTx`/`verifyChallengeTxSigners` allow on
+ * top of {@link CHALLENGE_TIMEOUT_SECONDS} -- a challenge can still be
+ * accepted this long after its own `maxTime`, so issue #266's nonce purge
+ * keeps a redeemed nonce at least this long past expiry. */
+export const CHALLENGE_ACCEPTANCE_GRACE_SECONDS = 300;
 
 /** How long a Pactly JWT is valid for once issued. */
 export const JWT_TTL_SECONDS = 5 * 60;

@@ -77,7 +77,14 @@ export const defaultRateLimitStore = new RateLimitStore();
  * `/providers/suggest`; listing both would count that call twice.
  * `/health` is in neither. */
 export const DISCOVERY_PATHS = ["/categories", "/providers", "/providers/:id"] as const;
-export const BOOKING_PATHS = ["/bookings/*", "/me/bookings"] as const;
+export const BOOKING_PATHS = [
+  "/bookings/*",
+  "/me/bookings",
+  // Issue #265: waitlist join/list/leave share the booking bucket.
+  "/providers/:id/waitlist",
+  "/me/waitlist",
+  "/me/provider/waitlist",
+] as const;
 
 export function clientIp(c: Context, trustProxy: boolean): string {
   if (trustProxy) {

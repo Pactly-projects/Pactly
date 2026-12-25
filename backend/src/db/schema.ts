@@ -238,6 +238,7 @@ export type BalanceState = (typeof BALANCE_STATES)[number];
  * and the client-facing views read this reason to say so plainly. */
 export const HOLD_RELEASE_REASONS = [
   "shop-closed-date",
+  "expiry",
   "transfer-failed",
   "transfer-expired",
   "transfer-refunded",
@@ -278,6 +279,10 @@ export const bookings = sqliteTable("bookings", {
   /** Optional client contact email for post-release shop mailto drafts.
    * Never required for booking; never shown on the public proof page. */
   clientEmail: text("client_email"),
+  /** Issue #267: keyed HMAC of the normalized `client_email` (see
+   * `fieldCrypto.ts`), maintained on every write so an equality lookup by
+   * email never needs the plain value. `null` exactly when the email is. */
+  clientEmailHash: text("client_email_hash"),
   /** The token contract the deposit is denominated in (C... or G...). */
   tokenAddress: text("token_address").notNull(),
   /** Integer string, smallest unit (AD-7); the amount locked on chain. */
@@ -410,6 +415,15 @@ export const bookings = sqliteTable("bookings", {
    * client has now committed a real signature and needs time to complete
    * funding. UTC epoch seconds. */
   deploySubmittedAt: integer("deploy_submitted_at"),
+  /** Issue #265: UTC epoch seconds a signed fund transaction was relayed.
+   * Mirrors `deploySubmittedAt`: while set with `escrowState` still `null`
+   * the fund outcome is unconfirmed, so hold expiry must not release. */
+  fundSubmittedAt: integer("fund_submitted_at"),
+  /** Issue #266: UTC epoch seconds this booking reached a final escrow
+   * state (`released`/`refunded`); the retention clock's start. `null` for
+   * rows that were already final before this column existed -- purge falls
+   * back to the slot start for those. */
+  finalStateAt: integer("final_state_at"),
   /**
    * Story 3.6: one stored `txHash` per completion/release/resolution action
    * this booking has ever built, each set the moment its own unsigned XDR
@@ -588,6 +602,7 @@ export const bookings = sqliteTable("bookings", {
   index("idx_bookings_slot_id").on(table.slotId),
   index("idx_bookings_client_wallet").on(table.clientWalletAddress, table.escrowState, table.holdExpiresAt),
   index("idx_bookings_provider_state").on(table.providerProfileId, table.escrowState),
+  index("idx_bookings_client_email_hash").on(table.clientEmailHash),
   // Open escrows only: the reconcile poll and the double-sale detector.
   index("idx_bookings_open_escrow")
     .on(table.escrowState, table.holdExpiresAt)
@@ -1086,6 +1101,18 @@ export const waitlistEntries = sqliteTable(
     date: text("date").notNull(),
     /** Optional note from the client, capped at 300 characters. */
     note: text("note"),
+    /** Issue #265: `waiting` until a freed slot is offered to this entry,
+     * then `offered` for a time-limited first claim, then `claimed` once
+     * the client actually holds the slot. An unclaimed offer returns the
+     * entry to `waiting` (with `lastOfferedSlotId` set, so the same slot is
+     * not immediately re-offered to the same client). */
+    status: text("status", { enum: ["waiting", "offered", "claimed"] }).notNull().default("waiting"),
+    /** The slot currently offered to this entry, while `status` is `offered`. */
+    offeredSlotId: text("offered_slot_id").references(() => availabilitySlots.id),
+    /** UTC epoch seconds the current offer lapses. */
+    offerExpiresAt: integer("offer_expires_at"),
+    /** The most recent slot whose offer to this entry lapsed unclaimed. */
+    lastOfferedSlotId: text("last_offered_slot_id"),
     /** UTC epoch seconds. */
     createdAt: integer("created_at").notNull(),
   },
@@ -1093,6 +1120,7 @@ export const waitlistEntries = sqliteTable(
     unique().on(table.providerProfileId, table.clientWalletAddress, table.date),
     index("idx_waitlist_entries_provider_date").on(table.providerProfileId, table.date),
     index("idx_waitlist_entries_client").on(table.clientWalletAddress),
+    index("idx_waitlist_offered_slot").on(table.offeredSlotId, table.status),
   ],
 );
 
@@ -1177,6 +1205,49 @@ export const jobs = sqliteTable("jobs", {
   consecutiveFailures: integer("consecutive_failures").notNull().default(0),
   runCount: integer("run_count").notNull().default(0),
 });
+
+/**
+ * Issue #266: one summary row per purge table per run -- table name, rows
+ * affected and the cutoff used, never any removed value. Written by
+ * `../jobs/purge.ts`; a dry run writes nothing here.
+ */
+export const purgeSummaries = sqliteTable("purge_summaries", {
+  id: text("id").primaryKey(),
+  /** Epoch milliseconds the purge ran. */
+  runAt: integer("run_at").notNull(),
+  tableName: text("table_name").notNull(),
+  rowsAffected: integer("rows_affected").notNull(),
+  /** Epoch milliseconds: rows at or before this were eligible. */
+  cutoffAt: integer("cutoff_at").notNull(),
+});
+
+export type PurgeSummaryRow = typeof purgeSummaries.$inferSelect;
+
+/**
+ * Issue #265: the in-app event a matched waitlist client receives. Kept
+ * apart from `escrow_events` because there is no booking yet -- the event
+ * names the shop, slot and claim deadline instead. `GET /me/events` merges
+ * these into the wallet's timeline.
+ */
+export const waitlistEvents = sqliteTable("waitlist_events", {
+  id: text("id").primaryKey(),
+  walletAddress: text("wallet_address").notNull(),
+  providerProfileId: text("provider_profile_id")
+    .notNull()
+    .references(() => providerProfiles.id),
+  slotId: text("slot_id").references(() => availabilitySlots.id),
+  /** UTC epoch seconds the offered slot starts. */
+  slotStartsAt: integer("slot_starts_at").notNull(),
+  /** The waitlist date (`YYYY-MM-DD`) the offer belongs to. */
+  date: text("date").notNull(),
+  type: text("type", { enum: ["waitlist-offer"] }).notNull().default("waitlist-offer"),
+  /** UTC epoch seconds the first claim lapses. */
+  offerExpiresAt: integer("offer_expires_at").notNull(),
+  /** UTC epoch seconds. */
+  createdAt: integer("created_at").notNull(),
+}, (table) => [index("idx_waitlist_events_wallet").on(table.walletAddress, table.createdAt)]);
+
+export type WaitlistEventRow = typeof waitlistEvents.$inferSelect;
 
 /**
  * Singleton row for the Trustless Work circuit breaker. Serverless

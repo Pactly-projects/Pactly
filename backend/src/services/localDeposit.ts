@@ -13,6 +13,12 @@ import {
   QuoteStaleError,
 } from "../anchor/errors.js";
 import { type AnchorFetchLike } from "../anchor/http.js";
+
+/** Compares two anchor amounts as 2-decimal money: `"1250.0"` and
+ * `"1250.00"` are the same price, `"1250.01"` is not. The anchor is free to
+ * trim trailing zeros, so a plain string compare would refuse a perfectly
+ * unchanged price. (`toTwoDecimalPlaces` itself is defined with the other
+ * decimal helpers below.) */
 import {
   fetchSep6DepositLimits,
   fetchSep6Transaction,

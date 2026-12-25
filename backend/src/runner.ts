@@ -86,6 +86,8 @@ export interface StartRunnerOptions {
   log?: (message: string) => void;
   reconcilerIntervalMs?: number;
   holdExpiryIntervalMs?: number;
+  /** Overrides the purge job interval (issue #266). */
+  purgeIntervalMs?: number;
   /** Overrides the reconciler's own `listEscrows` read seam -- defaults to
    * the real Trustless Work call. A test injects a fake here to exercise a
    * real reconciler run without a live API key. */
@@ -230,6 +232,7 @@ function resolveRegistryJobs(db: Db, options: StartRunnerOptions, log: (message:
       ...(options.ttlKeeperIntervalMs !== undefined ? { ttlKeeperIntervalMs: options.ttlKeeperIntervalMs } : {}),
       ttlKeeperEnabled: options.ttlKeeperEnabled ?? defaultTtlKeeperEnabled,
       runTtlKeeper: options.runTtlKeeper ?? (() => runLiveTtlKeeper(db, log)),
+      ...(options.purgeIntervalMs !== undefined ? { purgeIntervalMs: options.purgeIntervalMs } : {}),
       ...(options.bookingId !== undefined ? { bookingId: options.bookingId } : {}),
       ...(options.skipReconcile !== undefined ? { skipReconcile: options.skipReconcile } : {}),
       ...(options.eventWorkerIntervalMs !== undefined ? { eventWorkerIntervalMs: options.eventWorkerIntervalMs } : {}),
