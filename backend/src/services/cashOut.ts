@@ -398,12 +398,17 @@ export async function submitCashOut(
   const submitted = await submitBalancePaymentTransaction(signedXdr, deps.submitPayment ?? {});
   const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
   auditedTransaction(db, (tx) => {
-    updateCashOutSync(tx, id, {
-      status: "sent",
-      paymentTxHash: submitted.txHash,
-      sentAt: nowSeconds,
-      updatedAt: nowSeconds,
-    });
+    updateCashOutSync(
+      tx,
+      id,
+      {
+        status: "sent",
+        paymentTxHash: submitted.txHash,
+        sentAt: nowSeconds,
+        updatedAt: nowSeconds,
+      },
+      "user_action",
+    );
     appendAuditEntrySync(tx, {
       actorWallet: walletAddress,
       role: "provider",

@@ -4,8 +4,13 @@
  * `../chain/event-worker.ts` -- which is what AD-1/AD-3 mean in practice:
  * nothing else may write `escrow_state`.
  */
-import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 
+import {
+  applyLifecycleTransitionSync,
+  type TransitionResult,
+  type TransitionSource,
+} from "./bookingTransitions.js";
 import type { Db, DbOrTx } from "./client.js";
 import {
   availabilitySlots,
@@ -418,17 +423,28 @@ export async function getBookingsByIds(db: Db, ids: string[]): Promise<BookingRo
  * before the awaited write actually runs). Touches `escrowState` alone --
  * never `balanceState`, which is a different owner's column (AD-3).
  * Throws if `id` matches no row, rather than silently writing nothing. */
-export function updateEscrowStateSync(db: DbOrTx, id: string, escrowState: EscrowState): void {
-  const result = db.update(bookings).set({ escrowState }).where(eq(bookings.id, id)).run();
-  if (result.changes === 0) {
+export function updateEscrowStateSync(
+  db: DbOrTx,
+  id: string,
+  escrowState: EscrowState,
+  source: TransitionSource = "event_worker",
+): TransitionResult<EscrowState | null> {
+  const result = applyLifecycleTransitionSync(db, { machine: "escrow", id, to: escrowState, source });
+  if (result.status === "refused" && result.reason === "not_found") {
     throw new TypeError(`No booking exists with id "${id}"`);
   }
+  return result;
 }
 
 /** The event worker's own write path. Touches `escrowState` alone -- never
  * `balanceState`, which is a different owner's column (AD-3). */
-export async function updateEscrowState(db: Db, id: string, escrowState: EscrowState): Promise<void> {
-  updateEscrowStateSync(db, id, escrowState);
+export async function updateEscrowState(
+  db: Db,
+  id: string,
+  escrowState: EscrowState,
+  source: TransitionSource = "event_worker",
+): Promise<TransitionResult<EscrowState | null>> {
+  return updateEscrowStateSync(db, id, escrowState, source);
 }
 
 /** Stores an optional client contact email for post-release mailto drafts.
@@ -450,18 +466,14 @@ export async function updateClientEmail(db: Db, id: string, clientEmail: string 
  * actually written -- `false` when the booking was already terminal (by
  * this point, not necessarily by the caller's own possibly-stale check) or
  * does not exist. */
-export function updateEscrowStateIfNotTerminalSync(db: DbOrTx, id: string, escrowState: EscrowState): boolean {
-  const result = db
-    .update(bookings)
-    .set({ escrowState })
-    .where(
-      and(
-        eq(bookings.id, id),
-        or(isNull(bookings.escrowState), notInArray(bookings.escrowState, [...TERMINAL_ESCROW_STATES])),
-      ),
-    )
-    .run();
-  return result.changes > 0;
+export function updateEscrowStateIfNotTerminalSync(
+  db: DbOrTx,
+  id: string,
+  escrowState: EscrowState,
+  source: TransitionSource = "reconciler",
+): boolean {
+  const result = applyLifecycleTransitionSync(db, { machine: "escrow", id, to: escrowState, source });
+  return result.status === "applied" || result.status === "noop";
 }
 
 /** Story 3.8: sets the client's private note on a booking (up to 500 chars).
@@ -537,11 +549,17 @@ export async function setLateNote(db: Db, id: string, note: string | null): Prom
 /** The backend's own write path for the balance side of AD-3. Touches
  * `balanceState` alone -- never `escrowState`. Throws if `id` matches no
  * row, rather than silently writing nothing. */
-export async function updateBalanceState(db: Db, id: string, balanceState: BalanceState): Promise<void> {
-  const result = await db.update(bookings).set({ balanceState }).where(eq(bookings.id, id));
-  if (result.changes === 0) {
+export async function updateBalanceState(
+  db: Db,
+  id: string,
+  balanceState: BalanceState,
+  source: TransitionSource = "user_action",
+): Promise<TransitionResult<BalanceState>> {
+  const result = applyLifecycleTransitionSync(db, { machine: "balance", id, to: balanceState, source });
+  if (result.status === "refused" && result.reason === "not_found") {
     throw new TypeError(`No booking exists with id "${id}"`);
   }
+  return result;
 }
 
 /** Issue #6: how long a first-deploy claim is honored before a later lock
@@ -891,13 +909,20 @@ export function setBalancePaymentBuiltHashSync(db: DbOrTx, id: string, hash: str
  * treats a `false` here as a real failure (the payment already landed on
  * chain but could not be recorded), never a silent success, since its own
  * re-check just before submitting already ruled out the ordinary case. */
-export function markBalancePaidPlatformSync(db: DbOrTx, id: string, txHash: string): boolean {
-  const result = db
-    .update(bookings)
-    .set({ balanceState: "paid_platform", balancePaymentTxHash: txHash, balancePaymentBuiltHash: null })
-    .where(and(eq(bookings.id, id), eq(bookings.balanceState, "unpaid")))
-    .run();
-  return result.changes > 0;
+export function markBalancePaidPlatformSync(
+  db: DbOrTx,
+  id: string,
+  txHash: string,
+  source: TransitionSource = "user_action",
+): boolean {
+  const result = applyLifecycleTransitionSync(db, {
+    machine: "balance",
+    id,
+    to: "paid_platform",
+    source,
+    extraBookingSet: { balancePaymentTxHash: txHash, balancePaymentBuiltHash: null },
+  });
+  return result.status === "applied";
 }
 
 /**
@@ -912,13 +937,19 @@ export function markBalancePaidPlatformSync(db: DbOrTx, id: string, txHash: stri
  * moment earlier). Returns `false` (never throws) when the row was no
  * longer `"unpaid"` -- the caller re-reads and refuses with the row's
  * actual current state. */
-export function markBalancePaidCashIfUnpaidSync(db: DbOrTx, id: string): boolean {
-  const result = db
-    .update(bookings)
-    .set({ balanceState: "paid_cash", balancePaymentBuiltHash: null })
-    .where(and(eq(bookings.id, id), eq(bookings.balanceState, "unpaid")))
-    .run();
-  return result.changes > 0;
+export function markBalancePaidCashIfUnpaidSync(
+  db: DbOrTx,
+  id: string,
+  source: TransitionSource = "user_action",
+): boolean {
+  const result = applyLifecycleTransitionSync(db, {
+    machine: "balance",
+    id,
+    to: "paid_cash",
+    source,
+    extraBookingSet: { balancePaymentBuiltHash: null },
+  });
+  return result.status === "applied";
 }
 
 /**

@@ -95,6 +95,7 @@ import {
   type BookingRow,
   type EscrowActionKind,
 } from "../db/bookings.js";
+import { applyLifecycleTransitionSync } from "../db/bookingTransitions.js";
 import { correctInPersonBalanceOnceSync, updateIntakeAnswersWhileHold } from "../db/bookings.js";
 import {
   applyIntakeAnswerEdit,
@@ -1438,14 +1439,20 @@ export async function withdrawDispute(
   }
   
   // Withdraw the dispute: clear the pending dispute fields and set escrowState back to "locked"
-  await db.update(bookings).set({
-    escrowState: "locked",
-    escrowDisputeTxHash: null,
-    pendingDisputeReason: null,
-    pendingDisputeOpenerWallet: null,
-    pendingDisputeOpenerRole: null,
-    escrowDisputeSubmittedAt: null,
-  }).where(eq(bookings.id, bookingId));
+  applyLifecycleTransitionSync(db, {
+    machine: "escrow",
+    id: bookingId,
+    to: "locked",
+    source: "user_action",
+    applyExtraOnNoop: true,
+    extraBookingSet: {
+      escrowDisputeTxHash: null,
+      pendingDisputeReason: null,
+      pendingDisputeOpenerWallet: null,
+      pendingDisputeOpenerRole: null,
+      escrowDisputeSubmittedAt: null,
+    },
+  });
   
   // Record the withdrawal in escrow_dispute_openings (preserving the note)
   const opening = await getEscrowDisputeOpening(db, bookingId);
@@ -1616,7 +1623,7 @@ export async function releaseDeposit(
     // this mirrors evidence the reconciler has already recorded, never
     // invents a chain transition (AD-1).
     auditedTransaction(db, (tx) => {
-      if (updateEscrowStateIfNotTerminalSync(tx, bookingId, "released")) {
+      if (updateEscrowStateIfNotTerminalSync(tx, bookingId, "released", "user_action")) {
         appendAuditEntrySync(tx, {
           actorWallet: null,
           role: "system",

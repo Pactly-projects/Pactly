@@ -335,7 +335,7 @@ async function applySnapshot(
   summary.applied += 1;
   log(`[reindex] ${dryRun ? "dry-run " : ""}${bookingId}: ${booking.escrowState ?? "null"} -> ${next}`);
   if (!dryRun) {
-    updateEscrowStateSync(options.db, bookingId, next);
+    updateEscrowStateSync(options.db, bookingId, next, "admin");
   }
   return true;
 }
