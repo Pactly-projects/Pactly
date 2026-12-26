@@ -10,6 +10,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 
 import { AnnouncerProvider } from "../../src/components/Announcer";
 import { I18nProvider } from "../../src/i18n/I18nProvider";
+import { SessionProvider } from "../../src/session/SessionProvider";
 import type { Locale } from "../../src/i18n/catalogue";
 import type { Session } from "../../src/wallet";
 
@@ -78,7 +79,9 @@ export function renderWithProviders(
     <QueryClientProvider client={queryClient}>
       <I18nProvider locale={locale}>
         <AnnouncerProvider>
-          <MemoryRouter initialEntries={[route]}>{content}</MemoryRouter>
+          <MemoryRouter initialEntries={[route]}>
+            <SessionProvider>{content}</SessionProvider>
+          </MemoryRouter>
         </AnnouncerProvider>
       </I18nProvider>
     </QueryClientProvider>,

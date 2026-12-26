@@ -103,15 +103,16 @@ export interface BookingCardProps {
 /** The balance row's own three-state wording (Epic 3 context), read from
  * the message catalogue so both the card and the panel table share one
  * localized copy. */
-const BALANCE_STATE_KEYS: Record<BalanceState, "balance.unpaid" | "balance.paidPlatform" | "balance.paidCash"> = {
+const BALANCE_STATE_KEYS: Record<BalanceState, "balance.unpaid" | "balance.confirming" | "balance.paidPlatform" | "balance.paidCash"> = {
   unpaid: "balance.unpaid",
+  confirming: "balance.confirming",
   paid_platform: "balance.paidPlatform",
   paid_cash: "balance.paidCash",
 };
 
 export function getBalanceStateLabel(
   state: BalanceState,
-  t: (key: "balance.unpaid" | "balance.paidPlatform" | "balance.paidCash") => string = createTranslator(getActiveLocale()),
+  t: (key: "balance.unpaid" | "balance.confirming" | "balance.paidPlatform" | "balance.paidCash") => string = createTranslator(getActiveLocale()),
   _locale?: Locale,
 ): string {
   return t(BALANCE_STATE_KEYS[state]);

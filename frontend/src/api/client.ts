@@ -44,11 +44,16 @@ export class ApiError extends Error {
   readonly retryable: boolean;
   readonly retryAfterMs?: number;
   readonly aborted: boolean;
+  /** The full response body, including non-error envelopes such as
+   * `{ needsIdentity, fields, existing }` returned with 409. */
+  readonly body: Record<string, unknown>;
 
   constructor(envelope: ApiErrorEnvelope, status: number, meta: ApiErrorMeta = {}) {
-    super(envelope.message);
+    const body = envelope as unknown as Record<string, unknown>;
+    const message = typeof envelope.message === "string" ? envelope.message : "The request could not be completed.";
+    super(message);
     this.name = "ApiError";
-    this.code = envelope.code;
+    this.code = typeof envelope.code === "string" ? envelope.code : "unknown_error";
     this.status = status;
     this.details = envelope.details;
     this.failureKind =
@@ -58,6 +63,7 @@ export class ApiError extends Error {
       (status === 0 || status === 429 || status === 502 || status === 503 || status === 504);
     this.retryAfterMs = meta.retryAfterMs;
     this.aborted = meta.aborted ?? envelope.code === "ABORTED";
+    this.body = body;
   }
 }
 
@@ -121,11 +127,14 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
       reject(abortError());
     }
     signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** Issue #271: the session provider registers one expiry handler. When a
- * request answers `401 session_expired` (and silent renewal in
- * `fetchWithRenewal` could not recover it), the handler moves the session
- * to expired, prompts once for passkey re-confirmation, and the failed
- * request is retried once with the fresh token. */
+ * request answers `401 session_expired` (and the silent renewal inside the
+ * request could not recover it), the handler moves the session to expired,
+ * prompts once for passkey re-confirmation, and the failed request is
+ * retried once with the fresh token. */
 export type SessionExpiryHandler = () => Promise<string | undefined>;
 let sessionExpiryHandler: SessionExpiryHandler | undefined;
 export function registerSessionExpiryHandler(handler: SessionExpiryHandler | undefined): void {
@@ -135,11 +144,17 @@ export function isSessionExpiredError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401 && error.code === "session_expired";
 }
 
-async function requestOnce<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetchWithRenewal(path, {
-    ...init,
-    headers: { "content-type": "application/json", ...(init.headers as Record<string, string> | undefined) },
-  });
+/** Runs `send` with the caller's token; on `session_expired` asks the
+ * registered handler for a fresh token and resends once. */
+async function withSessionExpiryRetry<T>(token: string | undefined, send: (token?: string) => Promise<T>): Promise<T> {
+  try {
+    return await send(token);
+  } catch (error) {
+    if (!token || !isSessionExpiredError(error) || !sessionExpiryHandler) throw error;
+    const freshToken = await sessionExpiryHandler();
+    if (!freshToken || freshToken === token) throw error;
+    return send(freshToken);
+  }
 }
 
 function waitForOnline(signal?: AbortSignal): Promise<void> {
@@ -210,40 +225,23 @@ function stableBody(body: unknown): string {
 async function readEnvelope(response: Response): Promise<ApiErrorEnvelope> {
   const text = await response.text().catch(() => "");
   if (text) {
-  return (await response.json()) as T;
-}
-
-async function request<T>(
-  path: string,
-  makeInit: (token?: string) => RequestInit,
-  token?: string,
-): Promise<T> {
-  try {
-    return await requestOnce<T>(path, makeInit(token));
-  } catch (error) {
-    if (!token || !isSessionExpiredError(error) || !sessionExpiryHandler) throw error;
-    const freshToken = await sessionExpiryHandler();
-    if (!freshToken || freshToken === token) throw error;
-    return requestOnce<T>(path, makeInit(freshToken));
-  }
-}
-
-async function fetchWithRenewal(path: string, init: RequestInit): Promise<Response> {
-  // A plain record, not `Headers`: header names keep the case they were
-  // given in (`Idempotency-Key`), as callers and tests read them.
-  const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
-  const authKey = Object.keys(headers).find((name) => name.toLowerCase() === "authorization") ?? "authorization";
-  const original = headers[authKey]?.replace(/^Bearer\s+/i, "");
-  let token = await tokenForRequest(original);
-  const send = async (): Promise<Response> => {
-    if (token) headers[authKey] = `Bearer ${token}`;
     try {
       const parsed = JSON.parse(text) as Partial<ApiErrorEnvelope>;
       if (parsed && typeof parsed.code === "string") {
         return {
+          ...parsed,
           code: parsed.code,
           message: typeof parsed.message === "string" ? parsed.message : `Request failed (${response.status}).`,
           details: parsed.details,
+        };
+      }
+      // A JSON body without a `code` (the 409 `{ needsIdentity, fields,
+      // existing }` answer): keep it whole so callers can read it.
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && response.status < 500) {
+        return {
+          ...parsed,
+          code: `HTTP_${response.status}`,
+          message: typeof parsed.message === "string" ? parsed.message : response.statusText || `The server refused the request (${response.status}).`,
         };
       }
     } catch {
@@ -293,7 +291,7 @@ interface ExecuteInput {
 const inFlightStateChanges = new Map<string, Promise<unknown>>();
 
 /** The routes whose backend handler honours `Idempotency-Key` (issue #229). */
-const MONEY_POST_PATH = /^(?:\/bookings\/[^/]+\/(?:reschedule|lock|fund|submit|release|dispute|balance\/(?:pay|submit))|\/me\/provider\/cash-out(?:\/[^/]+\/submit)?|\/admin\/bookings\/[^/]+\/resolve)$/;
+const MONEY_POST_PATH = /^(?:\/bookings\/[^/]+\/(?:reschedule|lock|fund|submit|release|dispute|balance\/(?:pay|submit|swap(?:\/submit)?))|\/me\/provider\/cash-out(?:\/(?:identity|[^/]+\/submit))?|\/admin\/bookings\/[^/]+\/resolve)$/;
 /** One key per pending money action (path + body), kept until it settles. */
 const retryKeys = new Map<string, string>();
 
@@ -301,8 +299,6 @@ const retryKeys = new Map<string, string>();
  * same key: the first attempt may have reached the server. */
 function keepsActionKey(error: unknown): boolean {
   return error instanceof ApiError && (error.failureKind === "unknown-outcome" || error.code === "IDEMPOTENCY_IN_PROGRESS");
-export function apiGet<T>(path: string, token?: string): Promise<T> {
-  return request<T>(path, (t) => ({ headers: authHeaders(t) }), token);
 }
 
 async function executeRequest<T>({ method, path, body, token, options }: ExecuteInput): Promise<T> {
@@ -531,7 +527,9 @@ async function request<T>(
     if (existing) return existing as Promise<T>;
   }
 
-  const pending = executeRequest<T>({ method, path, body, token, options });
+  const pending = withSessionExpiryRetry<T>(token, (current) =>
+    executeRequest<T>({ method, path, body, token: current, options }),
+  );
   if (dedupeKey) {
     inFlightStateChanges.set(dedupeKey, pending);
     void pending.finally(() => {
@@ -565,32 +563,30 @@ export function apiPut<T>(
   options: ApiStateChangeOptions = {},
 ): Promise<T> {
   return request<T>("PUT", path, body, token, options);
-  const pending = request<T>(
-    path,
-    (t) => ({
-      method: "POST",
-      headers: { ...authHeaders(t), ...assertionHeaders(options.assertionToken), ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}) },
-      body: serializedBody,
-    }),
-    token,
-  );
-  if (!action) return pending;
-  const clearKey = () => { if (retryKeys.get(action) === idempotencyKey) retryKeys.delete(action); };
-  return pending.then(
-    (value) => { clearKey(); return value; },
-    (error: unknown) => {
-      if (!(error instanceof ApiError && (error.code === "NETWORK" || error.code === "IDEMPOTENCY_IN_PROGRESS"))) clearKey();
-      throw error;
-    },
-  );
 }
 
-export function apiPut<T>(path: string, body: unknown, token?: string): Promise<T> {
-  return request<T>(path, (t) => ({ method: "PUT", headers: authHeaders(t), body: JSON.stringify(body) }), token);
+export function apiPatch<T>(
+  path: string,
+  body: unknown,
+  token?: string,
+  options: ApiStateChangeOptions = {},
+): Promise<T> {
+  return request<T>("PATCH", path, body, token, options);
 }
 
-export function apiDelete<T>(path: string, token?: string): Promise<T> {
-  return request<T>(path, (t) => ({ method: "DELETE", headers: authHeaders(t) }), token);
+/** Issue #258: an identity step that needs fields answers 409 with
+ * `{ needsIdentity: true, fields, existing }`. Treat that expected state
+ * as a normal result instead of an error so the caller can render the
+ * generated form; every other non-2xx still throws ApiError. */
+export async function apiPostNeedsIdentity<T>(path: string, body: unknown, token?: string): Promise<T> {
+  try {
+    return await apiPost<T>(path, body, token);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409 && error.body.needsIdentity === true) {
+      return error.body as unknown as T;
+    }
+    throw error;
+  }
 }
 
 export function apiDelete<T>(path: string, token?: string, options: ApiStateChangeOptions = {}): Promise<T> {
@@ -600,51 +596,74 @@ export function apiDelete<T>(path: string, token?: string, options: ApiStateChan
 /** A binary export (e.g. the provider's bookings CSV). Same timeout, abort
  * and typed error envelope as the JSON helpers, but hands back the raw blob
  * instead of trying to parse it. */
-export async function apiDownload(
+export function apiDownload(
   path: string,
   token?: string,
   options: ApiGetOptions = {},
 ): Promise<{ blob: Blob; filename?: string }> {
-  const controller = new AbortController();
+  return withSessionExpiryRetry(token, (current) => downloadOnce(path, current, options));
+}
+
+async function downloadOnce(
+  path: string,
+  token: string | undefined,
+  options: ApiGetOptions,
+): Promise<{ blob: Blob; filename?: string }> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-  const forwardAbort = (): void => controller.abort();
-  options.signal?.addEventListener("abort", forwardAbort, { once: true });
+  let currentToken = await tokenForRequest(token);
+  let renewed = false;
 
-  const currentToken = await tokenForRequest(token);
-  let response: Response;
-  try {
-    response = await fetch(`/api${path}`, {
-      headers: currentToken ? { authorization: `Bearer ${currentToken}` } : undefined,
-      signal: controller.signal,
-    });
-  } catch {
+  for (;;) {
     if (options.signal?.aborted) throw abortError();
-    throw new ApiError(
-      {
-        code: timedOut ? "TIMEOUT" : "NETWORK",
-        message: timedOut ? "The server took too long to answer." : "The server could not be reached.",
-      },
-      0,
-      { failureKind: "unavailable", retryable: true },
-    );
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener("abort", forwardAbort);
-  }
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    const forwardAbort = (): void => controller.abort();
+    options.signal?.addEventListener("abort", forwardAbort, { once: true });
 
-  if (!response.ok) {
-    const envelope = await readEnvelope(response);
-    throw new ApiError(envelope, response.status, {
-      failureKind: response.status >= 500 || envelope.code === "INVALID_RESPONSE" ? "unavailable" : "refused",
-    });
+    let response: Response;
+    try {
+      response = await fetch(`/api${path}`, {
+        headers: currentToken ? { authorization: `Bearer ${currentToken}` } : undefined,
+        signal: controller.signal,
+      });
+    } catch {
+      if (options.signal?.aborted) throw abortError();
+      throw new ApiError(
+        {
+          code: timedOut ? "TIMEOUT" : "NETWORK",
+          message: timedOut ? "The server took too long to answer." : "The server could not be reached.",
+        },
+        0,
+        { failureKind: "unavailable", retryable: true },
+      );
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", forwardAbort);
+    }
+
+    if (!response.ok) {
+      const envelope = await readEnvelope(response);
+      // Same silent renewal as the JSON helpers (issue #237): an expired
+      // session is renewed once and the download is sent again.
+      if (response.status === 401 && envelope.code === "session_expired" && currentToken && !renewed) {
+        renewed = true;
+        const next = await renewSession(currentToken).catch(() => undefined);
+        if (next) {
+          currentToken = next.token;
+          continue;
+        }
+      }
+      throw new ApiError(envelope, response.status, {
+        failureKind: response.status >= 500 || envelope.code === "INVALID_RESPONSE" ? "unavailable" : "refused",
+      });
+    }
+    const filename = response.headers.get("content-disposition")?.match(/filename="?([^";]+)"?/i)?.[1];
+    return { blob: await response.blob(), filename };
   }
-  const filename = response.headers.get("content-disposition")?.match(/filename="?([^";]+)"?/i)?.[1];
-  return { blob: await response.blob(), filename };
 }
 
 /** TanStack Query retry predicate for queries that do not disable retries:

@@ -79,7 +79,6 @@ function formFromApplication(application: ProviderApplication, rate: string, dec
  * decides (Story 4.2).
  */
 export function ApplyPage() {
-  const [signInError, setSignInError] = useState<string | undefined>(undefined);
   const { session, setSession, signOut } = useSession();
 
   const categoriesQuery = useCategories();

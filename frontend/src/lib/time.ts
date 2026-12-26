@@ -10,6 +10,17 @@ export function formatSlotTime(startsAt: number, timeZone?: string, locale: Loca
   return createFormatters(locale).time(startsAt, timeZone);
 }
 
+export function formatSlotFullDay(startsAt: number, timeZone?: string): string {
+  const opts: Intl.DateTimeFormatOptions = {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    ...(timeZone ? { timeZone } : {}),
+  };
+  return new Date(startsAt * 1000).toLocaleDateString("en-US", opts);
+}
+
 export function formatSlotDay(startsAt: number, timeZone?: string, locale: Locale = getActiveLocale()): string {
   return createFormatters(locale).date(startsAt, timeZone);
 }
@@ -47,6 +58,8 @@ function weekdayShort(startsAt: number, locale: Locale): string {
 
 export interface SlotDayGroup {
   dayLabel: string;
+  /** Full accessible date, in the shop's timezone when supplied. */
+  dayAriaLabel: string;
   dateISO: string;
   slots: number[];
 }
@@ -55,15 +68,29 @@ export interface SlotDayGroup {
  * preserving ascending order within and across groups. */
 export function groupSlotsByDay(slots: number[], timeZone?: string, locale: Locale = getActiveLocale()): SlotDayGroup[] {
   const groups: SlotDayGroup[] = [];
+  const zoneOpt = timeZone ? { timeZone } : {};
+  const isoOpts: Intl.DateTimeFormatOptions = {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    ...zoneOpt,
+  };
   for (const slot of slots) {
     const date = new Date(slot * 1000);
     const dayLabel = formattersFor(locale).date(slot, timeZone);
-    const dateISO = date.toISOString().slice(0, 10);
+    const dayAriaLabel = date.toLocaleDateString("en-US", {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      ...zoneOpt,
+    });
+    const dateISO = date.toLocaleDateString("en-CA", isoOpts);
     const currentGroup = groups[groups.length - 1];
     if (currentGroup && currentGroup.dayLabel === dayLabel) {
       currentGroup.slots.push(slot);
     } else {
-      groups.push({ dayLabel, dateISO, slots: [slot] });
+      groups.push({ dayLabel, dayAriaLabel, dateISO, slots: [slot] });
     }
   }
   return groups;

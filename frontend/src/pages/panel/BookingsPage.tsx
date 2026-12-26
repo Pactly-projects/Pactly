@@ -79,7 +79,6 @@ function canDeclineHold(booking: ProviderBookingListItem): boolean {
  */
 export function BookingsPage() {
   const { t } = useI18n();
-  const [signInError, setSignInError] = useState<string | undefined>(undefined);
   const { session, setSession, signOut } = useSession();
 
   const bookingsQuery = useProviderBookings(session);

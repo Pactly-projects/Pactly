@@ -15,7 +15,8 @@
 //!
 //! Wire shape for schema [`SCHEMA_V1`]: topics are `(name, "v1", booking_id)`
 //! and the data is a map of `amount`, `state`, `client`, `professional`,
-//! `token` and `timestamp`. The event name stays the first topic so existing
+//! `token` and `timestamp`; `locked` also carries `payer`, the account the
+//! deposit was pulled from. The event name stays the first topic so existing
 //! consumers that filter on it keep matching; the version topic is what lets
 //! the previous `(name, booking_id)` + bare `amount` layout and this one
 //! coexist on chain. `timestamp` is the booking's `cancel_deadline` on
@@ -73,7 +74,8 @@ pub struct PauseChanged {
 /// Emitted by `create_booking` only after the transfer into the contract
 /// address succeeded, so the event's existence means the money really moved.
 ///
-/// Topics: `("locked", "v1", booking_id)`. Data: structured payload.
+/// Topics: `("locked", "v1", booking_id)`. Data: structured payload, which
+/// names both the client and the payer.
 #[contractevent(topics = ["locked", "v1"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Locked {
@@ -84,8 +86,10 @@ pub struct Locked {
     pub amount: i128,
     /// Resulting booking state after the lock.
     pub state: BookingState,
-    /// Address that paid the deposit.
+    /// The account that owns the booking.
     pub client: Address,
+    /// The account the deposit was pulled from.
+    pub payer: Address,
     /// Address that receives the deposit on release or no-show.
     pub professional: Address,
     /// Token contract the deposit is denominated in.
@@ -228,6 +232,7 @@ pub fn publish_locked(env: &Env, booking_id: BookingId, booking: &Booking) {
         amount: booking.amount,
         state: booking.state,
         client: booking.client.clone(),
+        payer: booking.payer.clone(),
         professional: booking.professional.clone(),
         token: booking.token.clone(),
         timestamp: booking.cancel_deadline,

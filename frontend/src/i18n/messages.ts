@@ -48,6 +48,7 @@ export const en = {
   "state.resolvedPaidProvider": "Paid to the provider",
   "state.resolvedRefundClient": "Refunded to the client",
   "state.resolvedPaidYou": "Paid to you",
+  "state.resolvedSplit": "Split between both sides",
   "state.declined": "Declined by the shop",
 
   "deposit.word": "deposit",
@@ -90,7 +91,16 @@ export const en = {
   "filters.title": "Filters",
   "filters.showResults": "Show results",
 
+  "swap.panelLabel": "Pay balance with another asset",
+  "swap.loadingAssets": "Loading your assets…",
+  "swap.noAsset": "No spendable asset on your account can cover this balance right now.",
+  "swap.chooseAsset": "Choose an asset to convert into the balance's USDC. Your minimum XLM reserve and open offers stay untouched.",
+  "swap.review": "Review this swap before signing",
+  "swap.arrivesInOwnAccount": "The USDC arrives in your own account. Use Pay balance afterwards to pay the shop.",
+  "swap.chooseAnother": "Choose another asset",
+  "swap.payWithAnother": "Pay with another asset",
   "balance.unpaid": "due before the session",
+  "balance.confirming": "confirming payment",
   "balance.paidPlatform": "paid through Pactly",
   "balance.paidCash": "paid in person",
 
@@ -178,6 +188,7 @@ export const en = {
   "error.PAYMENT_FAILED": "The payment could not be completed. The balance is still unpaid.",
   "error.PAYMENT_UNAVAILABLE": "The payment network is unavailable right now. The balance is still unpaid -- try again shortly.",
   "error.XDR_MISMATCH": "That transaction no longer matches -- refresh and try again.",
+  "error.SWAP_QUOTE_EXPIRED": "That swap quote expired. Nothing changed -- get a new quote.",
   "error.PASSKEY_KIT_SIGN":
     "This booking step is a classic Stellar signature. Your passkey signs the smart wallet instead -- the lock still needs a Soroban auth entry from Trustless Work.",
   "error.UNAUTHORIZED": "Your session ended. Sign in again to continue.",
@@ -259,6 +270,7 @@ export const tr: Record<MessageKey, string> = {
   "state.resolvedPaidProvider": "Hizmet verene ödendi",
   "state.resolvedRefundClient": "Müşteriye iade edildi",
   "state.resolvedPaidYou": "Size ödendi",
+  "state.resolvedSplit": "İki taraf arasında paylaştırıldı",
   "state.declined": "İşletme tarafından reddedildi",
 
   "deposit.word": "depozito",
@@ -301,7 +313,16 @@ export const tr: Record<MessageKey, string> = {
   "filters.title": "Filtreler",
   "filters.showResults": "Sonuçları göster",
 
+  "swap.panelLabel": "Bakiyeyi başka bir varlıkla öde",
+  "swap.loadingAssets": "Varlıklarınız yükleniyor…",
+  "swap.noAsset": "Hesabınızdaki harcanabilir varlıkların hiçbiri şu anda bu bakiyeyi karşılamıyor.",
+  "swap.chooseAsset": "Bakiyenin USDC karşılığına çevrilecek bir varlık seçin. Asgari XLM rezerviniz ve açık teklifleriniz olduğu gibi kalır.",
+  "swap.review": "İmzalamadan önce bu takası gözden geçirin",
+  "swap.arrivesInOwnAccount": "USDC kendi hesabınıza gelir. Ardından işletmeye ödemek için Bakiyeyi öde seçeneğini kullanın.",
+  "swap.chooseAnother": "Başka bir varlık seç",
+  "swap.payWithAnother": "Başka bir varlıkla öde",
   "balance.unpaid": "seanstan önce ödenecek",
+  "balance.confirming": "ödeme onaylanıyor",
   "balance.paidPlatform": "Pactly üzerinden ödendi",
   "balance.paidCash": "yüz yüze ödendi",
 
@@ -390,6 +411,7 @@ export const tr: Record<MessageKey, string> = {
   "error.PAYMENT_FAILED": "Ödeme tamamlanamadı. Bakiye hâlâ ödenmemiş durumda.",
   "error.PAYMENT_UNAVAILABLE": "Ödeme ağı şu anda kullanılamıyor. Bakiye hâlâ ödenmemiş -- kısa süre sonra tekrar deneyin.",
   "error.XDR_MISMATCH": "Bu işlem artık eşleşmiyor -- yenileyip tekrar deneyin.",
+  "error.SWAP_QUOTE_EXPIRED": "Takas teklifinin süresi doldu. Hiçbir şey değişmedi -- yeni bir teklif alın.",
   "error.PASSKEY_KIT_SIGN":
     "Bu rezervasyon adımı klasik bir Stellar imzasıdır. Geçiş anahtarınız akıllı cüzdanı imzalar -- kilitleme hâlâ Trustless Work'ten bir Soroban yetki kaydı gerektirir.",
   "error.UNAUTHORIZED": "Oturumunuz sona erdi. Devam etmek için tekrar giriş yapın.",

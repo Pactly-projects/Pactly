@@ -16,9 +16,9 @@ export interface StateLabelProps {
 /** The spec's own "Resolved" wording, one direction per viewer per outcome
  * -- never inferred, so a new outcome value can never silently produce a
  * sentence nobody wrote. */
-const RESOLVED_OUTCOME_KEYS: Record<"client" | "provider", Record<"refund-client" | "pay-provider", "state.resolvedRefundYou" | "state.resolvedPaidProvider" | "state.resolvedRefundClient" | "state.resolvedPaidYou">> = {
-  client: { "refund-client": "state.resolvedRefundYou", "pay-provider": "state.resolvedPaidProvider" },
-  provider: { "refund-client": "state.resolvedRefundClient", "pay-provider": "state.resolvedPaidYou" },
+const RESOLVED_OUTCOME_KEYS: Record<"client" | "provider", Record<"refund-client" | "pay-provider" | "split", "state.resolvedRefundYou" | "state.resolvedPaidProvider" | "state.resolvedRefundClient" | "state.resolvedPaidYou" | "state.resolvedSplit">> = {
+  client: { "refund-client": "state.resolvedRefundYou", "pay-provider": "state.resolvedPaidProvider", split: "state.resolvedSplit" },
+  provider: { "refund-client": "state.resolvedRefundClient", "pay-provider": "state.resolvedPaidYou", split: "state.resolvedSplit" },
 };
 
 /**

@@ -53,7 +53,18 @@ export interface WalletAdapter {
 
 let testAdapter: WalletAdapter | undefined;
 
-export function setWalletAdapterForTests(adapter: WalletAdapter | undefined): void {
+/** True in a production bundle (Vite sets `import.meta.env.PROD`); false
+ * under the Node test runner, where `import.meta.env` does not exist. */
+export function isProductionBuild(env: { PROD?: boolean } | undefined = import.meta.env): boolean {
+  return env?.PROD === true;
+}
+
+/** Test-only seam. A production bundle never accepts a substitute wallet:
+ * whoever could call this would sign in and sign as anyone. */
+export function setWalletAdapterForTests(adapter: WalletAdapter | undefined, env?: { PROD?: boolean }): void {
+  if (isProductionBuild(env ?? import.meta.env)) {
+    throw new Error("setWalletAdapterForTests is not available in a production build");
+  }
   testAdapter = adapter;
 }
 

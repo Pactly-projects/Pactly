@@ -64,7 +64,7 @@ export function useCategories() {
   return useQuery({
     queryKey: queryKeys.categories(),
     staleTime: STALE_TIMES.categories,
-    queryFn: () => apiGet<CategoriesResponse>("/categories"),
+    queryFn: ({ signal }) => apiGet<CategoriesResponse>("/categories", undefined, { signal }),
   });
 }
 
@@ -106,7 +106,7 @@ export function useDiscoverProviders(filters: DiscoverFiltersParams, options: Us
   return useQuery({
     queryKey: queryKeys.providers.list(filters),
     staleTime: STALE_TIMES.providers,
-    queryFn: () => apiGet<ProvidersResponse>(buildProvidersPath(filters)),
+    queryFn: ({ signal }) => apiGet<ProvidersResponse>(buildProvidersPath(filters), undefined, { signal }),
     enabled: options.enabled ?? true,
     retry: false,
   });
@@ -120,7 +120,7 @@ export function useProviderSuggestions(query: string) {
   const trimmed = query.trim();
   return useQuery({
     queryKey: queryKeys.providers.suggest(trimmed),
-    queryFn: () => apiGet<SuggestResponse>(`/providers/suggest?q=${encodeURIComponent(trimmed)}`),
+    queryFn: ({ signal }) => apiGet<SuggestResponse>(`/providers/suggest?q=${encodeURIComponent(trimmed)}`, undefined, { signal }),
     enabled: trimmed.length >= 2,
     retry: false,
   });
@@ -131,7 +131,7 @@ export function useProviderSuggestions(query: string) {
 export function usePublicProviderProfile(id: string | undefined, token?: string) {
   return useQuery({
     queryKey: queryKeys.providers.profile(id, token),
-    queryFn: () => apiGet<ProviderProfile>(`/providers/${id}`, token),
+    queryFn: ({ signal }) => apiGet<ProviderProfile>(`/providers/${id}`, token, { signal }),
     enabled: Boolean(id),
     retry: false,
   });
@@ -146,7 +146,7 @@ export function usePublicProviderProfile(id: string | undefined, token?: string)
 export function useQuote(amount: string | undefined) {
   return useQuery({
     queryKey: queryKeys.quote(amount),
-    queryFn: () => apiGet<QuoteResponse>(`/quote?amount=${amount}`),
+    queryFn: ({ signal }) => apiGet<QuoteResponse>(`/quote?amount=${amount}`, undefined, { signal }),
     enabled: Boolean(amount),
     retry: false,
     staleTime: 60_000,
@@ -170,7 +170,7 @@ export function useOwnProviderProfile(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.provider(session?.walletAddress),
     staleTime: STALE_TIMES.ownProvider,
-    queryFn: () => apiGet<ProviderProfile>("/me/provider", session?.token),
+    queryFn: ({ signal }) => apiGet<ProviderProfile>("/me/provider", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });
@@ -260,7 +260,7 @@ export function useUpdateProviderAvailability(session: Session | undefined) {
 export function useClosedDates(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.closedDates(session?.walletAddress),
-    queryFn: () => apiGet<ClosedDatesResponse>("/me/provider/closed-dates", session?.token),
+    queryFn: ({ signal }) => apiGet<ClosedDatesResponse>("/me/provider/closed-dates", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });
@@ -317,4 +317,3 @@ export function closeProviderDate(
     session.token,
   );
 }
-

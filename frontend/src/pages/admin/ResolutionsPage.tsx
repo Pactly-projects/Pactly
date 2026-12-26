@@ -4,7 +4,8 @@ import { Link } from "react-router";
 import { ScalesIcon } from "@phosphor-icons/react";
 
 import { ApiError } from "../../api/client";
-import { resolveDispute, submitSignedTransaction, useAdminDisputes } from "../../api/hooks";
+import { resolveDispute, submitSignedTransaction, useAdminDisputes, useTryRate } from "../../api/hooks";
+import { splitTryToAmounts } from "../../lib/splitResolution";
 import { PageMasthead } from "../../components/PageMasthead";
 import { displayAnswer } from "../../lib/intakeAnswers";
 import { TryAmount } from "../../components/TryAmount";
@@ -12,9 +13,8 @@ import { shortenStellarId } from "../../lib/stellar";
 import { formatSlotDay, formatSlotTime } from "../../lib/time";
 import { SignInPanel } from "../../components/SignInPanel";
 import { useAnnouncer } from "../../components/Announcer";
-import { assertMoneyAction, getSession, signOut, signXdr, type Session } from "../../wallet";
+import { assertMoneyAction, signXdr, type Session } from "../../wallet";
 import { runTxPipeline } from "../../lib/txPipeline";
-
 import type { AdminDisputeListItem, DisputeOutcome } from "../../api/types";
 
 const REASON_LABEL: Record<AdminDisputeListItem["reason"], string> = {
@@ -34,6 +34,7 @@ const OPENER_ROLE_LABEL: Record<"client" | "provider", string> = {
 const SUGGESTED_OUTCOME_LABEL: Record<DisputeOutcome, string> = {
   "refund-client": "Refund the client in full",
   "pay-provider": "Pay the full deposit to the provider",
+  split: "Split the deposit between the client and the provider",
 };
 
 /** One open dispute's own row: who opened it (and which role), why, the
@@ -57,6 +58,10 @@ function DisputeRow({
   const [busy, setBusy] = useState<DisputeOutcome | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [hashCopied, setHashCopied] = useState(false);
+  const [showSplit, setShowSplit] = useState(false);
+  const [clientTry, setClientTry] = useState("");
+  const [providerTry, setProviderTry] = useState("");
+  const { rate } = useTryRate();
   const resolvePending = dispute.pendingAction === "resolve";
 
   useEffect(() => {
@@ -77,51 +82,28 @@ function DisputeRow({
     }
   }
 
-  async function resolve(outcome: DisputeOutcome): Promise<void> {
+  async function resolve(outcome: DisputeOutcome, split?: { clientAmount: string; providerAmount: string }): Promise<void> {
     setBusy(outcome);
     setError(undefined);
     try {
-      // Issue #13: resolving moves the deposit, so it asks the passkey for a
-      // fresh assertion before the XDR is even built. A cancelled prompt
-      // leaves the dispute untouched.
-      let assertionToken: string;
-      try {
-        assertionToken = await assertMoneyAction(session);
-      } catch {
-        setError("You didn't sign. Nothing changed -- try again whenever you're ready.");
-        return;
-      }
-      // Building the resolve XDR is itself harmless (nothing moves until it
-      // is signed) -- this page still only ever calls it on an explicit tap
-      // of one of the two outcome buttons below, never automatically.
-      const built = await resolveDispute(dispute.bookingId, outcome, session, assertionToken);
-      let signedXdr: string;
-      try {
-        signedXdr = await signXdr(built.unsignedXdr, session.walletAddress);
-      } catch (signError) {
-        if (signError instanceof ApiError && signError.status === 401) {
-          onUnauthorized();
-          return;
-        }
-        setError("That didn't go through. Nothing changed -- try again whenever you're ready.");
-        return;
-      }
-      await submitSignedTransaction(dispute.bookingId, signedXdr, session);
-      announce(outcome === "refund-client" ? "Resolved. The client is refunded." : "Resolved. The provider is paid.");
-      onResolved();
-    } catch (submitError) {
-      if (submitError instanceof ApiError && submitError.status === 401) {
       const result = await runTxPipeline({
         action: "resolve dispute",
         assertionScope: () => assertMoneyAction(session),
         build: async (assertionToken) => {
-          const built = await resolveDispute(dispute.bookingId, outcome, session, assertionToken!);
+          const built = await resolveDispute(dispute.bookingId, outcome, session, assertionToken!, split);
           return { unsignedXdr: built.unsignedXdr };
         },
         sign: (unsignedXdr, assertionToken) => signXdr(unsignedXdr, session.walletAddress, assertionToken),
         submit: (signedXdr) => submitSignedTransaction(dispute.bookingId, signedXdr, session),
       });
       if (result.status === "done") {
+        announce(
+          outcome === "refund-client"
+            ? "Resolved. The client is refunded."
+            : outcome === "pay-provider"
+              ? "Resolved. The provider is paid."
+              : "Resolved. The deposit is split between both sides.",
+        );
         onResolved();
       } else if (result.failure.failureClass === "session-expired") {
         onUnauthorized();
@@ -206,6 +188,48 @@ function DisputeRow({
           <button type="button" className="button-primary" disabled={busy !== undefined} onClick={() => void resolve("pay-provider")}>
             {busy === "pay-provider" ? "Signing…" : "Pay the provider"}
           </button>
+          <button type="button" className="button-ghost" disabled={busy !== undefined} onClick={() => setShowSplit((open) => !open)}>
+            {showSplit ? "Hide split" : "Split the deposit"}
+          </button>
+        </div>
+      )}
+      {!resolvePending && showSplit && (
+        <div className="booking-card__actions">
+          <label>
+            To the client (lira)
+            <input
+              type="text"
+              inputMode="decimal"
+              value={clientTry}
+              onChange={(event) => setClientTry(event.target.value)}
+              aria-label="Amount to the client in lira"
+            />
+          </label>
+          <label>
+            To the provider (lira)
+            <input
+              type="text"
+              inputMode="decimal"
+              value={providerTry}
+              onChange={(event) => setProviderTry(event.target.value)}
+              aria-label="Amount to the provider in lira"
+            />
+          </label>
+          <button
+            type="button"
+            className="button-primary"
+            disabled={busy !== undefined}
+            onClick={() => {
+              const converted = splitTryToAmounts(dispute.amount.amount, clientTry, providerTry, rate);
+              if (!converted.ok) {
+                setError(converted.error);
+                return;
+              }
+              void resolve("split", converted.amounts);
+            }}
+          >
+            {busy === "split" ? "Signing…" : "Resolve with this split"}
+          </button>
         </div>
       )}
       {error && (
@@ -230,7 +254,6 @@ function DisputeRow({
  * than sitting on a dead token.
  */
 export function ResolutionsPage() {
-  const [signInError, setSignInError] = useState<string | undefined>(undefined);
   const { session, setSession, signOut } = useSession();
   const [sessionExpired, setSessionExpired] = useState(false);
 
@@ -307,6 +330,7 @@ export function ResolutionsPage() {
   }
 
   const disputes = disputesQuery.data?.disputes ?? [];
+  const pendingDisputes = disputesQuery.data?.pending ?? [];
 
   return (
     <div className="page">
@@ -327,6 +351,15 @@ export function ResolutionsPage() {
       {disputes.length === 0 && (
         <div className="banner" role="status">
           <p>No open disputes.</p>
+        </div>
+      )}
+
+      {pendingDisputes.length > 0 && (
+        <div className="banner" role="status">
+          <p>
+            {pendingDisputes.length} submitted dispute{pendingDisputes.length === 1 ? " is" : "s are"} waiting for the network to
+            confirm: {pendingDisputes.map((item) => item.bookingId).join(", ")}
+          </p>
         </div>
       )}
 

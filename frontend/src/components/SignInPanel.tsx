@@ -3,7 +3,7 @@ import { FingerprintSimpleIcon } from "@phosphor-icons/react";
 
 import { ApiError } from "../api/client";
 import { useAnnouncer } from "./Announcer";
-import { SignInCancelledError, signIn, type Session } from "../wallet";
+import { SignInCancelledError, type Session } from "../wallet";
 import { useSession } from "../session/SessionProvider";
 
 export interface SignInPanelProps {

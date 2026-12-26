@@ -197,7 +197,6 @@ function ApplicationRow({
  * an admin (`404 NOT_ADMIN`).
  */
 export function ApplicationsPage() {
-  const [signInError, setSignInError] = useState<string | undefined>(undefined);
   const { session, setSession, signOut } = useSession();
   const [sessionExpired, setSessionExpired] = useState(false);
 

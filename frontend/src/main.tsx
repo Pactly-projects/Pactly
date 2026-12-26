@@ -24,11 +24,6 @@ const queryClient = new QueryClient({
       // honouring Retry-After. Refusals (4xx) never retry.
       retry: shouldRetryQuery,
       retryDelay: queryRetryDelay,
-      // A 404 (unapproved/unknown provider, not-a-provider) will not
-      // resolve itself by retrying -- see each hook's own `retry: false`.
-      // The default here only covers queries that do not set it
-      // explicitly (none yet, but kept conservative for what comes next).
-      retry: 1,
       // Per-resource stale times live in api/keys.ts (STALE_TIMES);
       // this is only the floor for queries that do not set their own.
       staleTime: 30_000,
@@ -43,15 +38,12 @@ createRoot(rootElement).render(
       <I18nProvider>
         <AnnouncerProvider>
           <BrowserRouter>
-            <App />
+            <SessionProvider>
+              <App />
+            </SessionProvider>
           </BrowserRouter>
         </AnnouncerProvider>
       </I18nProvider>
-      <BrowserRouter>
-        <SessionProvider>
-          <App />
-        </SessionProvider>
-      </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,
 );

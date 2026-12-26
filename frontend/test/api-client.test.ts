@@ -311,3 +311,49 @@ test("offline GETs queue and resume when the connection returns", async () => {
     restore();
   }
 });
+
+test("a session_expired answer asks the expiry handler once and resends with the fresh token", async () => {
+  const { registerSessionExpiryHandler } = await import("../src/api/client.js");
+  let prompts = 0;
+  registerSessionExpiryHandler(async () => {
+    prompts += 1;
+    return "fresh";
+  });
+  const calls = installFetch((call) =>
+    call.headers.authorization === "Bearer fresh"
+      ? jsonResponse({ ok: true })
+      : jsonResponse({ code: "session_expired", message: "Session expired." }, 401),
+  );
+  try {
+    assert.deepEqual(await apiGet("/me/bookings", "stale"), { ok: true });
+    assert.equal(prompts, 1);
+    assert.deepEqual(calls.map((call) => call.headers.authorization), ["Bearer stale", "Bearer fresh"]);
+  } finally {
+    registerSessionExpiryHandler(undefined);
+  }
+});
+
+test("a download renews an expired session and retries once, never looping", async () => {
+  const { apiDownload, registerSessionExpiryHandler } = await import("../src/api/client.js");
+  registerSessionExpiryHandler(async () => "fresh");
+  const calls = installFetch((call) =>
+    call.headers.authorization === "Bearer fresh"
+      ? new Response("a,b\n", { status: 200, headers: { "content-disposition": 'attachment; filename="bookings.csv"' } })
+      : jsonResponse({ code: "session_expired", message: "Session expired." }, 401),
+  );
+  try {
+    const { filename } = await apiDownload("/me/provider/bookings/export", "stale");
+    assert.equal(filename, "bookings.csv");
+    assert.equal(calls.length, 2);
+
+    // A handler that cannot produce a new token: the refusal surfaces.
+    registerSessionExpiryHandler(async () => undefined);
+    await assert.rejects(
+      () => apiDownload("/me/provider/bookings/export", "stale"),
+      (error: unknown) => error instanceof ApiError && error.status === 401 && error.code === "session_expired",
+    );
+    assert.equal(calls.length, 3);
+  } finally {
+    registerSessionExpiryHandler(undefined);
+  }
+});

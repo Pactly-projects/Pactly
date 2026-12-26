@@ -247,7 +247,9 @@ test("flow: releasing as a provider announces the relayed transaction", async ()
   assert.ok(dialog.getAttribute("aria-labelledby"));
   fireEvent.click(screen.getByRole("button", { name: "Confirm and release" }));
 
-  await waitFor(() => assert.ok(politeText().includes("Released. Waiting for it to confirm.")));
+  // A message keeps Node from re-parsing this file to describe a failed
+  // poll, which took longer than the wait itself.
+  await waitFor(() => assert.ok(politeText().includes("Released. Waiting for it to confirm."), "the release was not announced"));
   assert.equal(wallet.calls.assertMoneyAction.length, 1);
   assert.equal(api.calls("POST", "/bookings/b1/release").length, 1);
   assert.equal(api.calls("POST", "/bookings/b1/submit").length, 1);
