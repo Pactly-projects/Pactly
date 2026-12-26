@@ -24,12 +24,15 @@ use std::vec::Vec as StdVec;
 
 use soroban_sdk::testutils::{EnvTestConfig, Ledger as _};
 use soroban_sdk::xdr::{FromXdr, Limits, ReadXdr, ScSpecEntry, ScSpecUdtUnionCaseV0, ToXdr};
-use soroban_sdk::{Address, Bytes, BytesN, Env};
+use soroban_sdk::{Address, Bytes, BytesN, Env, Map, Symbol, TryFromVal, Val};
 
-use crate::storage::DataKey;
+use crate::storage::{self, DataKey};
 use crate::types::{Booking, BookingId, BookingState};
 
 const FIXTURE_FILE: &str = include_str!("encoding_fixtures.txt");
+/// Bookings in the ten-key layout stored before `payer` and `refund_to`
+/// existed. Frozen: never regenerated.
+const V0_FIXTURE_FILE: &str = include_str!("encoding_fixtures_v0.txt");
 const FIXTURE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/encoding_fixtures.txt");
 
 const HEADER: &str = "\
@@ -71,6 +74,8 @@ fn booking(env: &Env, amount: i128, cancel_deadline: u64, state: BookingState) -
         state,
         dispute_opener: None,
         disputed_at: None,
+        payer: Address::from_str(env, CLIENT),
+        refund_to: Address::from_str(env, CLIENT),
     }
 }
 
@@ -98,6 +103,8 @@ fn disputed_booking(env: &Env) -> Booking {
         state: BookingState::Disputed,
         dispute_opener: Some(Address::from_str(env, PROFESSIONAL)),
         disputed_at: Some(1_767_250_000),
+        payer: Address::from_str(env, CLIENT),
+        refund_to: Address::from_str(env, CLIENT),
     }
 }
 
@@ -343,6 +350,61 @@ fn golden_fixtures_decode_to_the_pinned_bookings_and_keys() {
         decode_key(&env, &fixtures, "datakey.paused"),
         DataKey::Paused
     );
+}
+
+/// Entries written before `payer` and `refund_to` existed must still be
+/// readable: each frozen pre-payer fixture is put into storage as the raw
+/// bytes it was stored as, read back through `storage::get_booking`, and must
+/// come out as the same booking with `payer` and `refund_to` equal to its
+/// client and every other field unchanged.
+#[test]
+fn pre_payer_golden_bookings_still_decode_through_storage() {
+    let env = fixture_env();
+    let contract_id = env.register(crate::EscrowContract, ());
+    let fixtures = parse_fixtures(V0_FIXTURE_FILE);
+    let expected = [
+        ("booking_v0.locked", locked_booking(&env)),
+        ("booking_v0.released", released_booking(&env)),
+        ("booking_v0.refunded", refunded_booking(&env)),
+        ("booking_v0.disputed", disputed_booking(&env)),
+        ("booking_v0.amount_i128_max", max_amount_booking(&env)),
+        ("booking_v0.amount_i128_min", min_amount_booking(&env)),
+    ];
+    assert_eq!(fixtures.len(), expected.len());
+
+    let id = booking_id(&env);
+    for (key, booking) in expected {
+        let hex = fixtures
+            .iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("missing pre-payer fixture `{key}`"))
+            .1
+            .clone();
+        let bytes = Bytes::from_slice(&env, &hex_decode(&hex));
+        let raw = Val::from_xdr(&env, &bytes)
+            .unwrap_or_else(|_| panic!("fixture `{key}` did not decode as a value"));
+        // The frozen bytes really are the old layout, not the current one.
+        let keys = Map::<Symbol, Val>::try_from_val(&env, &raw)
+            .unwrap_or_else(|_| panic!("fixture `{key}` is not a map"));
+        assert_eq!(keys.len(), 10, "fixture `{key}`");
+        assert!(!keys.contains_key(Symbol::new(&env, "payer")));
+        assert!(!keys.contains_key(Symbol::new(&env, "refund_to")));
+
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::Booking(id.clone()), &raw);
+            let decoded = storage::get_booking(&env, &id)
+                .unwrap_or_else(|_| panic!("fixture `{key}` was not found"));
+            assert_eq!(decoded.payer, decoded.client, "fixture `{key}`");
+            assert_eq!(decoded.refund_to, decoded.client, "fixture `{key}`");
+            assert_eq!(decoded, booking, "fixture `{key}`");
+
+            // A later write stores the current layout, which reads back equal.
+            storage::set_booking(&env, &id, &decoded);
+            assert_eq!(storage::get_booking(&env, &id), Ok(booking.clone()));
+        });
+    }
 }
 
 #[test]

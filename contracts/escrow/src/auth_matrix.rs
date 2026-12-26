@@ -330,6 +330,7 @@ impl Harness {
                 &booking_id,
                 &professional,
                 &client_addr,
+                &client_addr,
                 &token,
                 &AMOUNT,
                 &DEADLINE,
@@ -437,6 +438,7 @@ impl Harness {
                 self.booking_id.clone(),
                 self.professional.clone(),
                 self.client_addr.clone(),
+                self.client_addr.clone(),
                 self.token.clone(),
                 AMOUNT,
                 DEADLINE,
@@ -479,6 +481,7 @@ impl Harness {
             "create_booking" => self.contract.try_create_booking(
                 &self.booking_id,
                 &self.professional,
+                &self.client_addr,
                 &self.client_addr,
                 &self.token,
                 &AMOUNT,

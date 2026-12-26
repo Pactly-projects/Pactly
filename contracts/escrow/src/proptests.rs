@@ -313,6 +313,7 @@ impl Harness {
             booking_id.clone(),
             professional_addr.clone(),
             client_addr.clone(),
+            client_addr.clone(),
             token.clone(),
             amount,
             cancel_deadline,
@@ -351,6 +352,7 @@ impl Harness {
         let result = self.client.try_create_booking(
             &booking_id,
             &professional_addr,
+            &client_addr,
             &client_addr,
             &token,
             &amount,
@@ -879,6 +881,7 @@ fn failing_item_at_any_position_leaves_storage_and_balances_unchanged() {
         client.create_booking(
             &existing_id,
             &existing_professional,
+            &client_addr,
             &client_addr,
             &token,
             &1_000_000,
