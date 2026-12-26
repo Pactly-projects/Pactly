@@ -55,6 +55,8 @@ import { assertMoneyAction, signXdr, type Session } from "../../wallet";
 export interface UseLockFlowOptions {
   providerId?: string;
   slotStartsAt?: number;
+  /** Issue #359: the staff member picked on the shop page, if any. */
+  staffId?: string;
   session?: Session;
   depositQuote?: DisplayedQuote;
   quoteAmount?: string;
@@ -322,6 +324,7 @@ export function useLockFlow(options: UseLockFlowOptions) {
               tzOffsetMinutes: new Date().getTimezoneOffset(),
               ...(opts.clientEmail.trim() ? { clientEmail: opts.clientEmail.trim() } : {}),
               renewExpired: command.renewExpired,
+              ...(opts.staffId ? { staffId: opts.staffId } : {}),
             });
             if (result.isExpiredHold) {
               void dispatch({ type: "hold-acquire-expired", attempt: command.attempt });
@@ -697,6 +700,18 @@ export function useLockFlow(options: UseLockFlowOptions) {
     [dispatch],
   );
 
+  /** Issue #254: opens the anchor's SEP-24 page in a popup. A browser that
+   * blocks it leaves the panel's own button as the way in; status polling
+   * continues either way. */
+  const openInteractivePopup = useCallback((url: string): void => {
+    const popup = window.open(url, "pactly-anchor-deposit", "width=480,height=720");
+    if (!popup) {
+      setLocalNotice("Your browser blocked the anchor's payment window. Allow pop-ups, or use the button below.");
+      return;
+    }
+    popup.focus?.();
+  }, []);
+
   /**
    * Before the client can start a deposit, make sure the price on screen
    * is still one the anchor would honour. A failed refresh blocks the
@@ -778,11 +793,17 @@ export function useLockFlow(options: UseLockFlowOptions) {
           return;
         }
         applyLocalDepositView(opened);
+        if (opened.rail === "sep24" && opened.interactiveUrl) {
+          openInteractivePopup(opened.interactiveUrl);
+        }
         return;
       }
       applyLocalDepositView(result);
+      if (result.rail === "sep24" && result.interactiveUrl) {
+        openInteractivePopup(result.interactiveUrl);
+      }
     },
-    [applyLocalDepositView, dismissedLocalNotice, dispatch],
+    [applyLocalDepositView, dismissedLocalNotice, dispatch, openInteractivePopup],
   );
 
   const currentHoldAndSession = useCallback((): { bookingId: string; session: Session } | undefined => {
@@ -864,7 +885,11 @@ export function useLockFlow(options: UseLockFlowOptions) {
         setLocalNotice("Connection error. Try again.");
       });
       if (result?.ok) {
-        applyLocalDepositView((await result.json()) as LocalDepositView);
+        const data = (await result.json()) as LocalDepositView;
+        applyLocalDepositView(data);
+        if (data.rail === "sep24" && data.interactiveUrl) {
+          openInteractivePopup(data.interactiveUrl);
+        }
       }
     } catch (error) {
       const message = localDepositErrorMessage(error);
@@ -876,7 +901,7 @@ export function useLockFlow(options: UseLockFlowOptions) {
     } finally {
       setLocalBusy(false);
     }
-  }, [applyLocalDepositView, currentHoldAndSession, dispatch]);
+  }, [applyLocalDepositView, currentHoldAndSession, dispatch, openInteractivePopup]);
 
   return {
     state,
@@ -887,5 +912,6 @@ export function useLockFlow(options: UseLockFlowOptions) {
     startLocalCurrency,
     handleSimulate,
     retryFailedDeposit,
+    openInteractivePopup,
   };
 }

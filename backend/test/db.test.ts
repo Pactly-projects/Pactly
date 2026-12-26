@@ -1236,7 +1236,7 @@ test("an old-fixture database already stamped at version 1 is upgraded and self-
 
     runMigrations(sqlite);
 
-    // Upgraded past version 1 to the latest (migration 5 adds the
+    // Upgraded past version 1 to the latest (migration 7 adds the
     // waitlist/purge/field-encryption schema), and the missing later
     // baseline column was added by self-heal.
     assert.equal(getVersion(sqlite), LATEST);
@@ -1244,6 +1244,10 @@ test("an old-fixture database already stamped at version 1 is upgraded and self-
     assert.ok(hasColumn(sqlite, "waitlist_entries", "status"));
     assert.ok(hasColumn(sqlite, "bookings", "client_reminder_silenced"));
     assert.ok(hasColumn(sqlite, "bookings", "escrow_entry_archived"));
+    assert.ok(hasColumn(sqlite, "bookings", "swap_quote_path"), "pending swap-path migration added its column");
+    assert.ok(hasColumn(sqlite, "bookings", "swap_max_send_amount"));
+    assert.ok(hasColumn(sqlite, "bookings", "swap_expires_at"));
+    assert.ok(hasColumn(sqlite, "bookings", "swap_built_hash"));
   } finally {
     sqlite.close();
   }

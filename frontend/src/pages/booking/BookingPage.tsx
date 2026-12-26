@@ -22,6 +22,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import {
   getBooking,
+  getLocalDeposit,
   queryKeys,
   reconcileBooking,
   rescheduleBooking,
@@ -63,6 +64,8 @@ import { formatSlotDay, formatSlotTime, formatSlotWithZone } from "../../lib/tim
 import { signingAddressMismatch } from "../../lib/walletConfirmation";
 import { displayedQuoteIsStale, type DisplayedQuote } from "../../lib/quoteFreshness";
 import { resumeInit, resumeUrl } from "../../lib/resumeFlow";
+import { isAnchorCompletionMessage } from "../../lib/anchorPopup";
+import { ANCHOR_HOME_DOMAIN } from "../../wallet/endpoints";
 import { useSession } from "../../session/SessionProvider";
 import { useLockFlow } from "./useLockFlow";
 
@@ -97,6 +100,8 @@ export function BookingPage() {
   const [resumeSettled, setResumeSettled] = useState(false);
   const providerId = routeProviderId ?? resumeProviderId;
   const slotStartsAt = parseIntegerSlot(searchParams.get("slot")) ?? resumeSlotStartsAt;
+  // Issue #359: the member the client picked on the shop page, if any.
+  const staffId = searchParams.get("staff") || undefined;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -156,9 +161,11 @@ export function BookingPage() {
     startLocalCurrency,
     handleSimulate,
     retryFailedDeposit,
+    openInteractivePopup,
   } = useLockFlow({
     providerId,
     slotStartsAt,
+    staffId,
     session,
     depositQuote,
     quoteAmount,
@@ -218,6 +225,34 @@ export function BookingPage() {
   const contractId = contractIdOf(flowState);
   const quoteBusy = flowState.quote.busy;
   const quoteError = flowState.quote.error;
+
+  // Issue #254: when the SEP-24 deposit runs in the anchor's popup, listen
+  // for its completion message. Only the anchor's own https origin is
+  // trusted; any other origin is ignored. Status polling in useLockFlow
+  // stays active as the fallback when no message arrives or the popup is
+  // closed early.
+  useEffect(() => {
+    if (!hold || !session || localDeposit?.rail !== "sep24") return;
+    const bookingId = hold.bookingId;
+    const activeSession = session;
+    function onMessage(event: MessageEvent) {
+      if (!isAnchorCompletionMessage(event.origin, event.data, ANCHOR_HOME_DOMAIN)) return;
+      void getLocalDeposit(bookingId, activeSession)
+        .then((next) => {
+          setLocalDeposit(next);
+          void dispatch({
+            type: "local-deposit-status",
+            status: next.status,
+            holdExpiresAt: next.holdExpiresAt,
+          });
+        })
+        .catch(() => {
+          /* the status poll in useLockFlow retries */
+        });
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [hold, session, localDeposit?.rail, dispatch]);
 
   useEffect(() => {
     if (flowFatalError) flowFatalErrorRef.current?.focus();
@@ -770,6 +805,9 @@ export function BookingPage() {
                     busy={localBusy}
                     onSimulate={() => void handleSimulate()}
                     onRetry={() => void retryFailedDeposit()}
+                    onOpenInteractive={() => {
+                      if (localDeposit.interactiveUrl) openInteractivePopup(localDeposit.interactiveUrl);
+                    }}
                   />
                 )}
                 {localReceived && (

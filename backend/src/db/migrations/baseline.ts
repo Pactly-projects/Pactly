@@ -56,10 +56,10 @@ export const INDEXES: ReadonlyArray<{ name: string; sql: string }> = [
   { name: "idx_idempotency_responses_expires_at", sql: "ON idempotency_responses(expires_at)" },
   // Issue #286: the daily sponsorship budget sum.
   { name: "idx_sponsor_submissions_day", sql: "ON sponsor_submissions(day)" },
-  // Issues #265/#267 (migration 0005): email-hash lookups, the open waitlist
+  // Issues #265/#267 (migration 0007): email-hash lookups, the open waitlist
   // offer on a freed slot, and a wallet's waitlist events. Listed here so a
   // dropped index is self-healed on open like every other migrated index;
-  // `ensureIndexes` skips them until migration 0005 has created their
+  // `ensureIndexes` skips them until migration 0007 has created their
   // table/columns.
   { name: "idx_bookings_client_email_hash", sql: "ON bookings(client_email_hash)" },
   { name: "idx_waitlist_offered_slot", sql: "ON waitlist_entries(offered_slot_id, status)" },
@@ -602,8 +602,29 @@ function addMissingColumns(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "balance_payment_tx_hash")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN balance_payment_tx_hash TEXT`);
   }
+  if (!hasColumn(sqlite, "bookings", "balance_payment_built_expires_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN balance_payment_built_expires_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "balance_payment_submitted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN balance_payment_submitted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "balance_payment_reconcile_attempted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN balance_payment_reconcile_attempted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "cash_outs", "payment_built_expires_at")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN payment_built_expires_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "cash_outs", "payment_submitted_at")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN payment_submitted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "cash_outs", "reconcile_attempted_at")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN reconcile_attempted_at INTEGER`);
+  }
   if (!hasColumn(sqlite, "bookings", "anchor_deposit_id")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_deposit_id TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "anchor_deposit_rail")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_deposit_rail TEXT`);
   }
   if (!hasColumn(sqlite, "bookings", "anchor_deposit_status")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_deposit_status TEXT`);
@@ -722,6 +743,15 @@ function addMissingColumns(sqlite: Database): void {
   if (!hasColumn(sqlite, "cash_outs", "needs_reauth")) {
     sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN needs_reauth INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!hasColumn(sqlite, "cash_outs", "payment_built_expires_at")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN payment_built_expires_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "cash_outs", "payment_submitted_at")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN payment_submitted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "cash_outs", "reconcile_attempted_at")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN reconcile_attempted_at INTEGER`);
+  }
   if (!hasColumn(sqlite, "webauthn_challenges", "wallet_contract")) {
     sqlite.exec(`ALTER TABLE webauthn_challenges ADD COLUMN wallet_contract TEXT`);
   }
@@ -829,7 +859,7 @@ export function ensureIndexes(sqlite: Database): void {
         try {
           sqlite.exec(`CREATE INDEX IF NOT EXISTS ${index.name} ${index.sql}`);
         } catch (error) {
-          // An index owned by a later numbered migration (e.g. 0005's
+          // An index owned by a later numbered migration (e.g. 0007's
           // waitlist/email-hash indexes) cannot be built during the
           // pre-migration self-heal, before its table/columns exist. The
           // migration itself creates it, and the post-migration self-heal

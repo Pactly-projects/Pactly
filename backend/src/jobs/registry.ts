@@ -21,6 +21,7 @@ import { purgeRotatedRenewals, revokeIdlePactlySessions } from "../auth/sessions
 import { purgeExpiredIdempotencyResponses } from "../http/idempotency.js";
 import { expireHolds } from "../services/booking.js";
 import { runPurge } from "./purge.js";
+import { reconcilePendingPaymentsOnce, type PaymentReconcilerDeps } from "../services/paymentReconciler.js";
 
 /** Thrown by {@link JobContext.assertLease} once the job's lease is gone:
  * another instance may already be running it, so nothing more may be
@@ -71,7 +72,7 @@ export interface JobDefinition {
 
 /** The names of every job {@link buildJobRegistry} declares -- what the
  * admin listing reports as registered. */
-export const JOB_NAMES = ["reconciler", "hold-expiry", "anchor-poll", "ttl-keeper", "event-worker", "native-reconciler", "purge"] as const;
+export const JOB_NAMES = ["reconciler", "hold-expiry", "anchor-poll", "ttl-keeper", "event-worker", "native-reconciler", "purge", "payment-reconciler"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export const RECONCILER_INTERVAL_MS = 15_000;
@@ -84,6 +85,7 @@ export const NATIVE_RECONCILER_INTERVAL_MS = 60_000;
 /** Issue #266: auth-row purge + booking retention. Six-hourly is plenty
  * for day-scale retention periods and keeps the batch deletes rare. */
 export const PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+export const PAYMENT_RECONCILER_INTERVAL_MS = 15_000;
 
 export interface JobRegistryDeps {
   db: Db;
@@ -112,6 +114,9 @@ export interface JobRegistryDeps {
   nativeContractId?: string;
   runEventWorker?: () => Promise<void>;
   runNativeReconciler?: () => Promise<void>;
+  paymentReconcilerIntervalMs?: number;
+  paymentReconcilerDeps?: Pick<PaymentReconcilerDeps, "getTransaction" | "resolveUsdcAsset">;
+  runPaymentReconciler?: () => Promise<void>;
 }
 
 function definition(name: JobName, intervalMs: number, timeoutMs: number, run: JobDefinition["run"]): JobDefinition {
@@ -243,5 +248,30 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
     if (rows > 0) log(`[runner] purge tick: ${rows} rows purged/retention-cleared`);
   });
 
-  return [reconciler, holdExpiry, anchorPoll, ttlKeeper, eventWorker, nativeReconciler, purge];
+  const paymentReconciler = definition(
+    "payment-reconciler",
+    deps.paymentReconcilerIntervalMs ?? PAYMENT_RECONCILER_INTERVAL_MS,
+    60_000,
+    async (context) => {
+      context.assertLease();
+      if (deps.runPaymentReconciler) {
+        await deps.runPaymentReconciler();
+        return;
+      }
+      const summary = await reconcilePendingPaymentsOnce(db, {
+        ...(deps.paymentReconcilerDeps ?? {}),
+        now: Math.floor((deps.now?.() ?? Date.now()) / 1000),
+        log,
+      });
+      if (summary.bookingsChecked + summary.cashOutsChecked > 0) {
+        log(
+          `[runner] payment-reconciler tick: bookings=${summary.bookingsChecked} cashOuts=${summary.cashOutsChecked} ` +
+            `confirmed=${summary.confirmed} failed=${summary.failed} released=${summary.released} pending=${summary.pending} ` +
+            `mismatched=${summary.mismatched} alreadySettled=${summary.alreadySettled}`,
+        );
+      }
+    },
+  );
+
+  return [reconciler, holdExpiry, anchorPoll, ttlKeeper, eventWorker, nativeReconciler, purge, paymentReconciler];
 }
