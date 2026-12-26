@@ -358,7 +358,7 @@ The client's response is held back until the upload succeeds. A short lease (`pa
 | A booking carries two independent states: `escrow_state` (chain) and `balance_state` (backend) | The deposit and the balance never overwrite each other |
 | The backend only ever builds unsigned XDR; it never holds a signing key for a client or provider | A compromised backend cannot move a client's or provider's funds |
 
-The long-form AD log is [`ARCHITECTURE-SPINE.md`](_bmad-output/planning-artifacts/architecture/architecture-Pactly-2026-09-16/ARCHITECTURE-SPINE.md). Escrow-runtime pages there predate the Trustless Work pivot; the diagram and tables above are the runtime.
+The long-form AD log is [`ARCHITECTURE-SPINE.md`](docs/bmad-output/planning-artifacts/architecture/architecture-Pactly-2026-09-16/ARCHITECTURE-SPINE.md). Escrow-runtime pages there predate the Trustless Work pivot; the diagram and tables above are the runtime.
 
 ### Frontend tests: components, flows and the DOM harness
 
@@ -401,7 +401,7 @@ scripts/            # testnet account/trustline funding (npm run setup:testnet)
 
 ## What's built
 
-Built against [`sprint-status.yaml`](_bmad-output/implementation-artifacts/sprint-status.yaml) and each story's own spec frontmatter — a row is "Built" only when both agree and the actual code (routes, services, frontend screens) backs them up.
+Built against [`sprint-status.yaml`](docs/bmad-output/implementation-artifacts/sprint-status.yaml) and each story's own spec frontmatter — a row is "Built" only when both agree and the actual code (routes, services, frontend screens) backs them up.
 
 | Capability | Status | Notes |
 |---|---|---|
@@ -463,7 +463,7 @@ encoding fixtures.
 
 ## Hackathon requirements
 
-Pactly is submitted to the **Genesis Track**. Mapped against the organizers' own bar (full text: [`pro-hackathon-2026-handbook.md`](_bmad-output/planning-artifacts/pro-hackathon-2026-handbook.md)):
+Pactly is submitted to the **Genesis Track**. Mapped against the organizers' own bar (full text: [`pro-hackathon-2026-handbook.md`](docs/bmad-output/planning-artifacts/pro-hackathon-2026-handbook.md)):
 
 | Requirement | Where it's satisfied |
 |---|---|
@@ -480,12 +480,12 @@ Pactly is submitted to the **Genesis Track**. Mapped against the organizers' own
 
 | Document | Contents |
 |---|---|
-| [`prd.md`](_bmad-output/planning-artifacts/prd.md) | Product requirements (v1.2), epics and stories |
-| [`ARCHITECTURE-SPINE.md`](_bmad-output/planning-artifacts/architecture/architecture-Pactly-2026-09-16/ARCHITECTURE-SPINE.md) | Architecture decisions (AD-1…AD-14), consistency conventions |
-| [`DESIGN.md`](_bmad-output/planning-artifacts/ux-designs/ux-Pactly-2026-09-15/DESIGN.md) | Visual system spec — the "Editorial Warmth" direction the app ships with (warm paper, Newsreader + Instrument Sans, Pactly blue and escrow black as the trust colours, Phosphor icons; see the screenshot at the top of this README) |
-| [`EXPERIENCE.md`](_bmad-output/planning-artifacts/ux-designs/ux-Pactly-2026-09-15/EXPERIENCE.md) | Information architecture, states, copy rules, flows |
-| [`sprint-status.yaml`](_bmad-output/implementation-artifacts/sprint-status.yaml) | Per-story tracking status |
-| [`deferred-work.md`](_bmad-output/implementation-artifacts/deferred-work.md) | Parked follow-ups (includes XOXNO yield on locked deposits) |
+| [`prd.md`](docs/bmad-output/planning-artifacts/prd.md) | Product requirements (v1.2), epics and stories |
+| [`ARCHITECTURE-SPINE.md`](docs/bmad-output/planning-artifacts/architecture/architecture-Pactly-2026-09-16/ARCHITECTURE-SPINE.md) | Architecture decisions (AD-1…AD-14), consistency conventions |
+| [`DESIGN.md`](docs/bmad-output/planning-artifacts/ux-designs/ux-Pactly-2026-09-15/DESIGN.md) | Visual system spec — the "Editorial Warmth" direction the app ships with (warm paper, Newsreader + Instrument Sans, Pactly blue and escrow black as the trust colours, Phosphor icons; see the screenshot at the top of this README) |
+| [`EXPERIENCE.md`](docs/bmad-output/planning-artifacts/ux-designs/ux-Pactly-2026-09-15/EXPERIENCE.md) | Information architecture, states, copy rules, flows |
+| [`sprint-status.yaml`](docs/bmad-output/implementation-artifacts/sprint-status.yaml) | Per-story tracking status |
+| [`deferred-work.md`](docs/bmad-output/implementation-artifacts/deferred-work.md) | Parked follow-ups (includes XOXNO yield on locked deposits) |
 
 ## Skill files used
 

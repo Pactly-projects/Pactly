@@ -13,10 +13,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
 import { getJob } from "../src/db/jobs.js";
 import type { JobContext, JobDefinition } from "../src/jobs/registry.js";
-import { runRunnerTicksOnce, startRunner } from "../src/runner.js";
+import { createTestApp, runTestRunnerTicksOnce, startTestRunner } from "./appHelper.js";
 import { createShutdown } from "../src/shutdown.js";
 import { closeDatabase, openTestDatabase } from "./helpers.js";
 
@@ -58,7 +57,7 @@ test("stopping while a tick is mid-flight waits for it before closing the databa
   const started = gate();
   const finish = gate();
   let wrote = false;
-  const runner = startRunner(database.db, {
+  const runner = startTestRunner(database.db, {
     log: () => {},
     jobs: [
       job(async (context) => {
@@ -94,7 +93,7 @@ test("stopping while a tick is mid-flight waits for it before closing the databa
 test("a tick that never finishes hits the deadline, and the database is still closed", async () => {
   const database = openTestDatabase();
   const started = gate();
-  const runner = startRunner(database.db, {
+  const runner = startTestRunner(database.db, {
     log: () => {},
     jobs: [
       job(() => {
@@ -124,7 +123,7 @@ test("a job stops at its next batch once the runner is stopping, without countin
     const started = gate();
     const nextBatch = gate();
     let batches = 0;
-    const runner = startRunner(database.db, {
+    const runner = startTestRunner(database.db, {
       log: () => {},
       jobs: [
         job(async (context) => {
@@ -153,7 +152,7 @@ test("a job stops at its next batch once the runner is stopping, without countin
 test("the serverless path never reports that it is stopping", async () => {
   const database = openTestDatabase();
   try {
-    const result = await runRunnerTicksOnce(database.db, { log: () => {}, jobs: [job((context) => context.assertNotStopping())] });
+    const result = await runTestRunnerTicksOnce(database.db, { log: () => {}, jobs: [job((context) => context.assertNotStopping())] });
     assert.deepEqual(result.ran, ["slow"]);
     assert.equal(getJob(database.db, "slow")?.consecutiveFailures, 0);
   } finally {
@@ -165,7 +164,7 @@ test("while shutting down, /health says so and every route answers 503 with Retr
   const database = openTestDatabase();
   try {
     let shuttingDown = false;
-    const app = createApp(database.db, { isShuttingDown: () => shuttingDown });
+    const app = createTestApp(database.db, { isShuttingDown: () => shuttingDown });
     assert.equal((await app.request("/health")).status, 200);
 
     shuttingDown = true;

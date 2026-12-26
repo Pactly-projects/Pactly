@@ -41,6 +41,10 @@ export default defineConfig({
         embed: fileURLToPath(new URL("./embed.html", import.meta.url)),
       },
     },
+    // Every lazy page becomes its own chunk; keep the size report in the
+    // build output so a growing bundle is visible in CI logs.
+    reportCompressedSize: true,
+    chunkSizeWarningLimit: 500,
   },
   optimizeDeps: {
     include: ["passkey-kit", "passkey-kit/storage"],

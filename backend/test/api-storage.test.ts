@@ -678,13 +678,13 @@ test("two concurrent holds both survive: the hold write path under overlapping r
  * below runs as soon as it loads. */
 async function loadApp() {
   try {
-    const [{ createApp }, { issueMoneyAssertionToken }, { issuePactlyJwt }, usdc] = await Promise.all([
-      import("../src/app.js"),
+    const [{ createTestApp }, { issueMoneyAssertionToken }, { issuePactlyJwt }, usdc] = await Promise.all([
+      import("./appHelper.js"),
       import("../src/auth/assertion.js"),
       import("../src/auth/challenge.js"),
       import("../src/anchor/usdc.js"),
     ]);
-    return { ok: true as const, createApp, issueMoneyAssertionToken, issuePactlyJwt, ...usdc };
+    return { ok: true as const, createTestApp, issueMoneyAssertionToken, issuePactlyJwt, ...usdc };
   } catch (error) {
     return { ok: false as const, error: error as Error };
   }
@@ -700,7 +700,7 @@ test("two concurrent POST /bookings/hold requests through the app both keep thei
     t.skip(`app.ts does not load on this base: ${app.error.message.split("\\n")[0]}`);
     return;
   }
-  const { createApp, issueMoneyAssertionToken, issuePactlyJwt, resetUsdcAssetCacheForTests, resolveUsdcAsset } = app;
+  const { createTestApp, issueMoneyAssertionToken, issuePactlyJwt, resetUsdcAssetCacheForTests, resolveUsdcAsset } = app;
   resetUsdcAssetCacheForTests();
   await resolveUsdcAsset({ fetchImpl: async () => ({ ok: true, status: 200, text: async () => FAKE_STELLAR_TOML }) });
   const { store, providerId, slots } = await storeWithTwoSlots();
@@ -732,7 +732,7 @@ test("two concurrent POST /bookings/hold requests through the app both keep thei
                 .prepare(`INSERT OR IGNORE INTO pactly_sessions (id, wallet_address, created_at, last_seen_at, device, renewal_hash)
                   VALUES (?, ?, ?, ?, 'test', ?)`)
                 .run(sessionIdFor(client.wallet), client.wallet, Date.now(), Date.now(), `renewal-${client.wallet}`);
-              const response = await createApp(opened.db).request("/bookings/hold", {
+              const response = await createTestApp(opened.db).request("/bookings/hold", {
                 method: "POST",
                 headers,
                 body: JSON.stringify({ providerId, slotStartsAt: client.startsAt }),

@@ -8,7 +8,6 @@ import assert from "node:assert/strict";
 
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
 import { config } from "../src/config.js";
 import { getBookingById } from "../src/db/bookings.js";
 import { closeDatabase, openTestDatabase, seedBooking, seedProviderProfile, sessionAssertion, sessionJwt } from "./helpers.js";
@@ -29,6 +28,7 @@ import {
   sendEmailNotification,
   unsubscribeEmail,
 } from "../src/services/emailNotifications.js";
+import { createTestApp } from "./appHelper.js";
 
 const WALLET = "GEMAILWALLETTEST";
 const NOW = 1_800_000_000;
@@ -323,7 +323,7 @@ test("the email webhook route refuses every request without a configured secret 
   const original = config.emailWebhookSecret;
   try {
     await verifyAddress(result.db, "bounce@example.com");
-    const app = createApp(result.db, { emailTransport: new LogEmailTransport(() => {}) });
+    const app = createTestApp(result.db, { emailTransport: new LogEmailTransport(() => {}) });
     const post = (headers: Record<string, string>) =>
       app.request("/webhooks/email/bounce", {
         method: "POST",
@@ -361,7 +361,7 @@ test("a failing mail transport does not turn a completed decline into an error",
     await confirmEmailAddress(result.db, tokenFromVerification(setup), NOW + 5);
 
     let attempts = 0;
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       emailTransport: {
         send: async () => {
           attempts += 1;

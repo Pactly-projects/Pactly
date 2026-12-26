@@ -14,7 +14,7 @@ import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { updateEscrowContractId, updateEscrowState } from "../src/db/bookings.js";
@@ -48,7 +48,7 @@ interface ListItem {
 test("GET /me/bookings gives 401 with no token", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/bookings");
     assert.equal(response.status, 401);
   } finally {
@@ -59,7 +59,7 @@ test("GET /me/bookings gives 401 with no token", async () => {
 test("GET /me/bookings returns an empty list for a wallet with no bookings", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = await authHeader("GNOBOOKINGSCLIENT");
     const response = await app.request("/me/bookings", { headers });
     assert.equal(response.status, 200);
@@ -93,7 +93,7 @@ test("GET /me/bookings returns only the caller's own bookings, across providers,
     await replaceFutureSlots(result.db, providerA, [laterSlot, otherClientSlot]);
     await holdSlot(result.db, { providerProfileId: providerA, clientWalletAddress: "GOTHERCLIENT", slotStartsAt: otherClientSlot }, FAKE_USDC_DEPS);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = await authHeader(client);
     const response = await app.request("/me/bookings", { headers });
     assert.equal(response.status, 200);
@@ -156,7 +156,7 @@ test("GET /me/bookings sorts past appointments most-recent-first, after any upco
     await replaceFutureSlots(result.db, providerProfileId, [upcomingSlot]);
     const upcomingHold = await holdSlot(result.db, { providerProfileId, clientWalletAddress: client, slotStartsAt: upcomingSlot }, FAKE_USDC_DEPS);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/bookings", { headers: await authHeader(client) });
     assert.equal(response.status, 200);
     const body = (await response.json()) as { bookings: ListItem[] };
@@ -215,7 +215,7 @@ test("getEscrowLifecycleForBookings groups lifecycle rows per booking, never mix
       decidedAt: Date.now(),
     });
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/bookings", { headers: await authHeader(client) });
     assert.equal(response.status, 200);
     const body = (await response.json()) as { bookings: ListItem[] };
@@ -239,7 +239,7 @@ test("getEscrowLifecycleForBookings groups lifecycle rows per booking, never mix
 test("GET /me/provider/bookings gives 404 NOT_A_PROVIDER for a wallet with no provider profile", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = await authHeader("GNOTAPROVIDER");
     const response = await app.request("/me/provider/bookings", { headers });
     assert.equal(response.status, 404);
@@ -266,7 +266,7 @@ test("GET /me/provider/bookings returns only the caller's own incoming bookings"
     const holdA = await holdSlot(result.db, { providerProfileId: providerA, clientWalletAddress: "GCLIENTFORA", slotStartsAt: slotA }, FAKE_USDC_DEPS);
     await holdSlot(result.db, { providerProfileId: providerB, clientWalletAddress: "GCLIENTFORB", slotStartsAt: slotB }, FAKE_USDC_DEPS);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = await authHeader(providerAWallet);
     const response = await app.request("/me/provider/bookings", { headers });
     assert.equal(response.status, 200);
@@ -303,7 +303,7 @@ test("a funded booking shows escrowState locked and lifecycle action funded to b
       processedAt: Date.now(),
     });
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const clientResponse = await app.request("/me/bookings", { headers: await authHeader(clientWalletAddress) });
     const clientBody = (await clientResponse.json()) as { bookings: ListItem[] };
@@ -351,7 +351,7 @@ test("a resolved dispute's outcome surfaces identically to both the client and p
       decidedAt: Date.now(),
     });
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const clientResponse = await app.request("/me/bookings", { headers: await authHeader(clientWalletAddress) });
     const clientBody = (await clientResponse.json()) as { bookings: ListItem[] };
@@ -385,7 +385,7 @@ test("an expired hold is listed with isExpiredHold: true, never dropped", async 
     // Sanity: this hold really is expired relative to the real clock.
     assert.ok(hold.holdExpiresAt < now);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/bookings", { headers: await authHeader(clientWalletAddress) });
     assert.equal(response.status, 200);
     const body = (await response.json()) as { bookings: ListItem[] };
@@ -415,7 +415,7 @@ test("GET /me/events: lists the wallet's own lock/release/dispute/resolve events
     await recordEscrowEventForBothParties(result.db, bookingId, clientWalletAddress, providerWalletAddress, "dispute", now - 100);
     await recordEscrowEventForBothParties(result.db, bookingId, clientWalletAddress, providerWalletAddress, "resolve", now);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/events", { headers: await authHeader(clientWalletAddress) });
     assert.equal(response.status, 200);
     const body = (await response.json()) as { events: Array<{ id: string; bookingId: string; type: string; createdAt: number }> };
@@ -443,7 +443,7 @@ test("GET /me/events: a wallet that is not a party to a booking does not see its
     await recordEscrowEventForBothParties(result.db, bookingId, clientWalletAddress, providerWalletAddress, "lock", now);
 
     // A stranger to this booking gets no events for it.
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/events", { headers: await authHeader(strangerWalletAddress) });
     assert.equal(response.status, 200);
     const body = (await response.json()) as { events: Array<{ bookingId: string }> };

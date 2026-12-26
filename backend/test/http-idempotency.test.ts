@@ -5,7 +5,7 @@ import { Hono } from "hono";
 
 import { openTestDatabase, closeDatabase } from "./helpers.js";
 import { idempotencyMiddleware, purgeExpiredIdempotencyResponses } from "../src/http/idempotency.js";
-import { runRunnerTicksOnce } from "../src/runner.js";
+import { runTestRunnerTicksOnce } from "./appHelper.js";
 
 function fixture() {
   const result = openTestDatabase();
@@ -155,7 +155,7 @@ test("the one-shot runner purges completed expired responses", async () => {
   const f = fixture();
   try {
     await f.request();
-    await runRunnerTicksOnce(f.result.db, { reconcilerConfigComplete: () => false });
+    await runTestRunnerTicksOnce(f.result.db, { reconcilerConfigComplete: () => false });
     assert.deepEqual(await (await f.request()).json(), { call: 2 });
   } finally { closeDatabase(f.result); }
 });

@@ -11,16 +11,16 @@ import { fileURLToPath } from "node:url";
 import { eq } from "drizzle-orm";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
 import { providerProfiles } from "../src/db/schema.js";
 import { EMBED_CSP_BASE, MAX_EMBED_ORIGINS, normalizeEmbedOrigin } from "../src/services/embed.js";
 import { closeDatabase, openTestDatabase, seedCategory, seedProviderProfile, sessionJwt } from "./helpers.js";
+import { createTestApp } from "./appHelper.js";
 
 const PAGE = '<!doctype html><html><head><title>Pactly widget</title></head><body><div id="embed"></div></body></html>';
 
 async function world() {
   const result = openTestDatabase();
-  const app = createApp(result.db, { embed: { loadEmbedHtml: async () => PAGE } });
+  const app = createTestApp(result.db, { embed: { loadEmbedHtml: async () => PAGE } });
   const categoryId = await seedCategory(result);
   const wallet = Keypair.random().publicKey();
   const providerId = await seedProviderProfile(result, { categoryId, isApproved: true, walletAddress: wallet });
@@ -152,7 +152,7 @@ test("http is accepted only for a local host outside production", () => {
 
 test("an unavailable widget page gives 503", async () => {
   const result = openTestDatabase();
-  const app = createApp(result.db, {
+  const app = createTestApp(result.db, {
     embed: {
       loadEmbedHtml: async () => {
         throw new Error("down");

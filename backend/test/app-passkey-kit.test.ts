@@ -6,7 +6,7 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Account, Address, Asset, BASE_FEE, Keypair, Operation, StrKey, Transaction, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { config } from "../src/config.js";
 import { readWalletSigner } from "../src/auth/walletSigner.js";
 import { verifyPactlyJwt } from "../src/auth/challenge.js";
@@ -21,7 +21,7 @@ const wallet = StrKey.encodeContract(Buffer.alloc(32, 7));
 const otherWallet = StrKey.encodeContract(Buffer.alloc(32, 9));
 const base = "/auth/passkey-kit/session";
 
-function postJson(app: ReturnType<typeof createApp>, path: string, body: unknown, ip = "192.0.2.1") {
+function postJson(app: ReturnType<typeof createTestApp>, path: string, body: unknown, ip = "192.0.2.1") {
   return app.request(path, {
     method: "POST",
     headers: { "content-type": "application/json", "x-forwarded-for": ip },
@@ -34,7 +34,7 @@ function fixture() {
   const authenticator = new FakeAuthenticator();
   const signers = new Map<string, Uint8Array>([[authenticator.credentialIdBase64Url, authenticator.sec1PublicKey]]);
   const settings = { interrupted: false, now: Date.now() };
-  const app = createApp(database.db, {
+  const app = createTestApp(database.db, {
     rateLimit: { trustProxy: true, store: new RateLimitStore(), now: () => settings.now },
     walletLoginDeps: {
       now: () => settings.now,
@@ -204,7 +204,7 @@ test("wallet sponsorship classifies before RPC and rejects unapproved operation 
   const result = openTestDatabase();
   try {
     const observed: string[] = [];
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       rateLimit: { store: new RateLimitStore() },
       submitSponsoredWallet: async (_, call) => {
         observed.push(call.classification);
@@ -241,7 +241,7 @@ test("wallet sponsorship classifies before RPC and rejects unapproved operation 
 test("deployment limits are keyed by IP and do not consume the discovery bucket", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       rateLimit: {
         trustProxy: true, store: new RateLimitStore(),
         sponsorDeployment: { max: 1, windowSeconds: 60 },
@@ -274,7 +274,7 @@ test("sponsor refuses above the simulated fee ceiling and above the daily reserv
     const broadcast = t.mock.method(rpc.Server.prototype, "sendTransaction", async () => {
       throw new Error("This test should never broadcast");
     });
-    const app = createApp(result.db, { rateLimit: { store: new RateLimitStore() } });
+    const app = createTestApp(result.db, { rateLimit: { store: new RateLimitStore() } });
     const limit = await postJson(app, SPONSOR_PATH, { xdr: deployEnvelope() });
     assert.equal(limit.status, 403);
     assert.equal((await limit.json() as { code: string }).code, "SPONSOR_FEE_LIMIT");

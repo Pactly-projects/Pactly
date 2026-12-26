@@ -222,13 +222,13 @@ import {
   getAuditHead,
   listAuditTrailForBooking,
 } from "./db/auditLog.js";
-import { defaultEscrowAdapter } from "./escrow/trustless-work/client.js";
 import {
   bindTrustlessWorkCircuit,
   isTrustlessWorkCircuitBlocking,
   trustlessWorkRetryAfterSeconds,
 } from "./escrow/trustless-work/circuit.js";
-import { realListEscrows, runReconcilerOnce, type ReconcilerDeps } from "./escrow/trustless-work/reconciler.js";
+import { runReconcilerOnce, type ReconcilerDeps } from "./escrow/trustless-work/reconciler.js";
+import type { ReadNativeBookings } from "./chain/reconciler.js";
 import { TransactionStatusUnavailableError } from "./escrow/transaction-status.js";
 import type { EscrowAdapter } from "./escrow/interface.js";
 import { PaymentConfirmingError, PaymentFailedError, PaymentUnavailableError } from "./payments/errors.js";
@@ -241,7 +241,7 @@ import {
 } from "./services/bookingsExport.js";
 import { config } from "./config.js";
 import { corsAllowlist } from "./http/cors.js";
-import { applyRateLimits, discoveryRateLimit, clientIp, defaultRateLimitStore, sponsorshipLimit, SPONSOR_PATH, type RateLimitSettings } from "./http/rateLimit.js";
+import { applyRateLimits, discoveryRateLimit, clientIp, sponsorshipLimit, SPONSOR_PATH, type RateLimitSettings, type RateLimitStore } from "./http/rateLimit.js";
 import { idempotencyMiddleware, type IdempotencyOptions } from "./http/idempotency.js";
 import { custodialSignatureAudit, DISPUTE_OUTCOMES, type DisputeOutcome, type DisputeReason } from "./db/schema.js";
 import { listEscrowEventsForParties } from "./db/escrowEvents.js";
@@ -510,31 +510,52 @@ function parseDiscoverFilters(c: Context<{ Variables: Variables }>): DiscoverFil
   return filters;
 }
 
-export interface CreateAppOptions {
-  /** Overrides the escrow adapter every booking route uses -- defaults to
-   * the real Trustless-Work-backed one. A test can inject a fake adapter
-   * to exercise `502 ESCROW_REJECTED`/accepted-deploy paths without a real
-   * Trustless Work API key. */
-  escrowAdapter?: EscrowAdapter;
-  /** Overrides the manual booking reconcile read for route-level tests. */
-  reconcilerListEscrows?: ReconcilerDeps["listEscrows"];
-  /** Overrides the platform-role check for manual reconcile tests. */
-  reconcilerPlatformAddress?: string;
-  /** Native contract id used to dispatch the manual reconcile route.
-   * Defaults to `ESCROW_CONTRACT_ID`. */
-  nativeContractId?: string;
-  /** Overrides the native reconciler's batch getter for route tests. */
-  nativeReconcilerRead?: import("./chain/reconciler.js").ReadNativeBookings;
-  /** Story 3.7: overrides `POST /bookings/:id/balance/pay`'s own network
-   * seams (how the client's account is loaded, how the USDC asset is
-   * resolved) -- same "inject the network access" discipline as
-   * `escrowAdapter` above, so a test never needs a real Soroban RPC
-   * endpoint or a real anchor `stellar.toml` to exercise this route. */
-  buildBalancePaymentDeps?: BuildBalancePaymentDeps;
-  /** Story 3.7: overrides `POST /bookings/:id/balance/submit`'s own
-   * send/poll seam -- lets a test exercise `502 PAYMENT_FAILED`/
-   * `503 PAYMENT_UNAVAILABLE` without a real RPC endpoint. */
-  submitBalancePaymentDeps?: SubmitPaymentDeps;
+/** Rate limits always carry one explicit store and clock. The production
+ * composition (`composition.ts`) supplies the process-wide defaults; a test
+ * supplies its own so counts never leak between tests. */
+export type AppRateLimitSettings = RateLimitSettings & {
+  store: RateLimitStore;
+  now: () => number;
+};
+
+/** Every dependency `createApp` needs, all required. Production code builds
+ * this once in `composition.ts` from `config`. Tests build it through
+ * `test/appHelper.ts`, which starts from the production object and replaces
+ * only the seams that test needs. No optional override on this interface
+ * silently chooses a default inside `createApp`. */
+export interface AppDependencies {
+  db: Db;
+  escrowAdapter: EscrowAdapter;
+  /** Platform address the reconcile cross-checks every row against. */
+  reconcilerPlatformAddress: string;
+  /** The Trustless Work escrow read the manual reconcile uses. */
+  reconcilerListEscrows: ReconcilerDeps["listEscrows"];
+  /** Native contract id used to dispatch the manual reconcile route. */
+  nativeContractId: string;
+  /** The native reconciler's batch getter. */
+  nativeReconcilerRead: ReadNativeBookings;
+  buildBalancePaymentDeps: BuildBalancePaymentDeps;
+  submitBalancePaymentDeps: SubmitPaymentDeps;
+  quoteFetchImpl: Sep38FetchLike | undefined;
+  localDepositDeps: LocalDepositDeps;
+  cashOutDeps: CashOutDeps;
+  passkeyDeps: PasskeyDeps;
+  accountReadyDeps: EnsureAccountReadyDeps;
+  rateFetchImpl: Sep38FetchLike | undefined;
+  usdcTrustlineDeps: UsdcTrustlineDeps;
+  rateLimit: AppRateLimitSettings;
+  /** Once this returns `true`, every request -- `/health` included -- is
+   * answered 503 with `Retry-After`. */
+  isShuttingDown: () => boolean;
+  idempotency: IdempotencyOptions;
+  /** Snapshot-based adapters cannot serialize a shared sponsorship budget. */
+  passkeySponsorAvailable: boolean;
+  submitSponsoredWallet: typeof submitPasskeyKitXdr;
+  walletLoginDeps: WalletLoginDeps;
+  walletLoginAvailable: boolean;
+  allowedOrigins: string[];
+  trustProxy: boolean;
+  // Seams added on main after issue #334; optional, with the default chosen in `createApp`.
   /** Issue #257: overrides the submit/poll seam for
    * `POST /bookings/:id/balance/swap/submit`; falls back to
    * `submitBalancePaymentDeps`. */
@@ -562,36 +583,6 @@ export interface CreateAppOptions {
   /** Issue #249: overrides the one-off duplicate balance payment audit's
    * Horizon read and USDC resolution. */
   duplicateBalancePaymentDeps?: DuplicateBalancePaymentDeps;
-  /** Story 2.2: overrides `GET /quote`'s own anchor `fetch` seam (toml
-   * discovery, USDC resolution, and the SEP-38 calls) -- lets a test
-   * exercise the quote route's success/unavailable/unsupported paths
-   * without a real anchor. */
-  quoteFetchImpl?: Sep38FetchLike;
-  /** Story 2.4: overrides every network call the local-currency deposit
-   * path makes (toml, SEP-10/12/6, SEP-38 limits, Horizon trustline check,
-   * change-trust build/submit) -- a test never reaches the live anchor. */
-  localDepositDeps?: LocalDepositDeps;
-  /** Issue #1: overrides every network call the cash-out path makes (anchor
-   * SEP-6/12/38, Horizon balance, payment build/submit) -- a test never
-   * reaches the live anchor or RPC. */
-  cashOutDeps?: CashOutDeps;
-  /** Passkey pivot: overrides the ceremony clock (`now`) so a test can
-   * expire a challenge without waiting. */
-  passkeyDeps?: PasskeyDeps;
-  /** Passkey pivot: overrides every network seam `ensureAccountReady`
-   * touches (friendbot, anchor toml, RPC build/submit). Defaults to the
-   * real network. A test that leaves this unset but never registers a
-   * user never triggers it either. */
-  accountReadyDeps?: EnsureAccountReadyDeps;
-  /** Passkey pivot: overrides `GET /rate`'s anchor `fetch` seam --
-   * defaults to `quoteFetchImpl`, since it is the same SEP-38 call. */
-  rateFetchImpl?: Sep38FetchLike;
-  /** Issue #4: overrides the network seams behind "can this wallet hold
-   * USDC at all?" (Horizon account load, USDC discovery, trustline read)
-   * -- the same inject-the-network discipline as `localDepositDeps` above,
-   * so a test exercising the lock and provider-approval routes never
-   * reaches a real Horizon endpoint. */
-  usdcTrustlineDeps?: UsdcTrustlineDeps;
   /** Issue #259: a DB-backed stale-while-revalidate cache store for anchor
    * discovery and price data. When provided, `GET /rate` and related anchor
    * lookups read through it; when omitted, the modules' in-process caches
@@ -599,10 +590,6 @@ export interface CreateAppOptions {
   cacheStore?: AnchorCacheStore;
   /** Issue #364: overrides the email transport (tests inject LogEmailTransport). */
   emailTransport?: EmailTransport;
-  /** Overrides any part of the per-IP rate limits -- defaults come from
-   * `config` and share one process-wide store. A test passes its own
-   * `store`/`now` so counts never leak between tests. */
-  rateLimit?: Partial<RateLimitSettings>;
   /** Issue #360: the embeddable widget. `loadEmbedHtml` returns the built
    * `embed.html` (defaults to fetching it from the first `PACTLY_RP_ORIGIN`). */
   embed?: { loadEmbedHtml?: () => Promise<string> };
@@ -611,15 +598,6 @@ export interface CreateAppOptions {
    * built `index.html` the tags are inserted into (defaults to fetching it
    * from that origin). */
   seo?: { publicOrigin?: string; loadIndexHtml?: () => Promise<string> };
-  /** Issue #331: once this returns `true`, every request -- `/health`
-   * included -- is answered 503 with `Retry-After`. */
-  isShuttingDown?: () => boolean;
-  idempotency?: IdempotencyOptions;
-  /** Snapshot-based adapters cannot serialize a shared sponsorship budget. */
-  passkeySponsorAvailable?: boolean;
-  submitSponsoredWallet?: typeof submitPasskeyKitXdr;
-  walletLoginDeps?: WalletLoginDeps;
-  walletLoginAvailable?: boolean;
   /** Issue #277: set false on the serverless entry so clients fall back to
    * polling. Defaults to true. */
   streaming?: boolean;
@@ -641,9 +619,6 @@ export interface CreateAppOptions {
   /** Issue #278: transport used by the notification job when the runner
    * ticks, injected by tests. */
   notificationTransport?: import("./notifications/types.js").NotificationTransport;
-  /** Overrides `config.allowedOrigins` and `config.trustProxy` (tests). */
-  allowedOrigins?: string[];
-  trustProxy?: boolean;
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -670,14 +645,37 @@ function servedOverHttps(c: Context, trustProxy: boolean): boolean {
  * shutdown: about how long a restart takes. */
 const SHUTDOWN_RETRY_AFTER_SECONDS = 10;
 
-export function createApp(db: Db, options: CreateAppOptions = {}): App {
+export function createApp(dependencies: AppDependencies): App {
+  const {
+    db,
+    escrowAdapter,
+    reconcilerPlatformAddress,
+    reconcilerListEscrows,
+    nativeContractId,
+    nativeReconcilerRead,
+    buildBalancePaymentDeps,
+    submitBalancePaymentDeps,
+    quoteFetchImpl,
+    passkeyDeps,
+    accountReadyDeps,
+    rateFetchImpl,
+    usdcTrustlineDeps,
+    rateLimit,
+    isShuttingDown,
+    idempotency: idempotencyOptions,
+    passkeySponsorAvailable,
+    submitSponsoredWallet,
+    walletLoginDeps,
+    walletLoginAvailable,
+    allowedOrigins,
+    trustProxy,
+  } = dependencies;
   bindTrustlessWorkCircuit(db);
   const app: App = new Hono<{ Variables: Variables }>();
   app.use("*", async (c, next) => { c.set("db", db); await next(); });
-  const escrowAdapter = options.escrowAdapter ?? defaultEscrowAdapter;
-  const buildBalancePaymentDeps = options.buildBalancePaymentDeps ?? {};
-  const submitBalancePaymentDeps = options.submitBalancePaymentDeps ?? {};
-  const submitSwapDeps = options.submitSwapDeps ?? options.submitBalancePaymentDeps ?? {};
+  // Main's newer routes read their seams as `options.<name>`.
+  const options = dependencies;
+  const submitSwapDeps = options.submitSwapDeps ?? submitBalancePaymentDeps;
   const swapDeps = options.swapDeps ?? {};
   const reconcilePaymentDeps: ReconcilePaymentDeps = {
     ...options.reconcilePaymentDeps,
@@ -688,38 +686,26 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         : {}),
     ...(options.reconcilePaymentDeps?.getTransaction
       ? {}
-      : options.cashOutDeps?.getTransaction
-        ? { getTransaction: options.cashOutDeps.getTransaction }
+      : dependencies.cashOutDeps.getTransaction
+        ? { getTransaction: dependencies.cashOutDeps.getTransaction }
         : {}),
   };
-  const quoteFetchImpl = options.quoteFetchImpl;
-  const passkeyDeps = options.passkeyDeps ?? {};
-  const accountReadyDeps = options.accountReadyDeps ?? {};
-  const rateFetchImpl = options.rateFetchImpl ?? quoteFetchImpl;
   const cacheStore = options.cacheStore;
-  const localDepositDeps: LocalDepositDeps = {
-    ...options.localDepositDeps,
-    fetchImpl: options.localDepositDeps?.fetchImpl ?? (quoteFetchImpl as AnchorFetchLike | undefined),
+  const resolvedLocalDepositDeps: LocalDepositDeps = {
+    ...dependencies.localDepositDeps,
+    fetchImpl: dependencies.localDepositDeps.fetchImpl ?? (quoteFetchImpl as AnchorFetchLike | undefined),
   };
-  const cashOutDeps: CashOutDeps = {
-    ...options.cashOutDeps,
-    fetchImpl: options.cashOutDeps?.fetchImpl ?? localDepositDeps.fetchImpl,
+  const resolvedCashOutDeps: CashOutDeps = {
+    ...dependencies.cashOutDeps,
+    fetchImpl: dependencies.cashOutDeps.fetchImpl ?? resolvedLocalDepositDeps.fetchImpl,
   };
-  const usdcTrustlineDeps = options.usdcTrustlineDeps ?? {};
+  const resolvedRateFetchImpl = rateFetchImpl ?? quoteFetchImpl;
   const emailTransport: EmailTransport = options.emailTransport ?? createEmailTransport();
-  const idempotency = idempotencyMiddleware(db, { retentionSeconds: config.idempotencyRetentionSeconds, ...options.idempotency });
+  const idempotency = idempotencyMiddleware(db, { retentionSeconds: config.idempotencyRetentionSeconds, ...idempotencyOptions });
 
   // Per-IP limits on discovery reads and booking routes (429 + Retry-After,
   // same `{code, message}` envelope). Registered before every route so it
   // runs ahead of `requirePactlyAuth`. `/health` is not covered.
-  const rateLimit: RateLimitSettings = {
-    discovery: { max: config.rateLimitDiscoveryMax, windowSeconds: config.rateLimitWindowSeconds },
-    booking: { max: config.rateLimitBookingMax, windowSeconds: config.rateLimitWindowSeconds },
-    sponsorDeployment: { max: config.rateLimitSponsorDeployMax, windowSeconds: config.rateLimitWindowSeconds },
-    sponsorWallet: { max: config.rateLimitSponsorWalletMax, windowSeconds: config.rateLimitWindowSeconds },
-    trustProxy: config.trustProxy,
-    ...options.rateLimit,
-  };
   // Issue #360: the one page that may be framed. It is served here so its
   // `frame-ancestors` can list this shop's origins; every other route keeps
   // `X-Frame-Options: DENY` and the site policy's `frame-ancestors 'none'`.
@@ -822,13 +808,13 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     c.header("Referrer-Policy", "no-referrer");
     c.header("X-Frame-Options", "DENY");
     c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-    if (servedOverHttps(c, options.trustProxy ?? config.trustProxy)) {
+    if (servedOverHttps(c, trustProxy)) {
       c.header("Strict-Transport-Security", "max-age=31536000");
     }
   });
 
   // Runs inside the header middleware above, so preflights get those too.
-  app.use("*", corsAllowlist(options.allowedOrigins ?? config.allowedOrigins));
+  app.use("*", corsAllowlist(allowedOrigins));
 
   // Issue #279: request id, structured log context and HTTP metrics. The id
   // is always generated here: a caller-supplied id would end up in an audit
@@ -866,12 +852,15 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   // Refuses work the process may not live long enough to finish. Requests
   // already past this point are waited for before the database closes.
   app.use("*", async (c, next) => {
-    if (!options.isShuttingDown?.()) return next();
+    if (!isShuttingDown()) return next();
     c.header("Retry-After", String(SHUTDOWN_RETRY_AFTER_SECONDS));
     if (c.req.path === "/health") return c.json({ status: "shutting_down" }, 503);
     return c.json({ code: "SHUTTING_DOWN", message: "Pactly is restarting. Please try again in a moment." }, 503);
   });
 
+  // Per-IP limits on discovery reads and booking routes (429 + Retry-After,
+  // same `{code, message}` envelope). Registered before every route so it
+  // runs ahead of `requirePactlyAuth`. `/health` is not covered.
   applyRateLimits(app, rateLimit);
 
   app.get("/health", (c) => c.json({ status: "ok" }));
@@ -961,7 +950,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     const tokenOk = Boolean(configuredToken) && typeof supplied === "string" && constantTimeEqual(supplied, configuredToken);
     let ipAllowed = false;
     if (allowlist.length > 0) {
-      const candidate = clientIp(c, options.trustProxy ?? config.trustProxy);
+      const candidate = clientIp(c, trustProxy);
       ipAllowed = candidate !== "unknown" && allowlist.includes(candidate);
     }
     if (!tokenOk && !ipAllowed) {
@@ -1104,10 +1093,10 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     if (!xdr) return c.json({ code: "invalid_request", message: "xdr is required." }, 400);
     try {
       const call = classifySponsoredCall(xdr, wallet, clientIp(c, rateLimit.trustProxy));
-      if (options.passkeySponsorAvailable === false) {
+      if (!passkeySponsorAvailable) {
         throw new SponsorPolicyError("SPONSOR_UNAVAILABLE", "Sponsorship is unavailable on this deployment.", 503);
       }
-      return c.json(await (options.submitSponsoredWallet ?? submitPasskeyKitXdr)(db, call));
+      return c.json(await submitSponsoredWallet(db, call));
     } catch (error) {
       if (error instanceof SponsorPolicyError) {
         return c.json({ code: error.code, message: error.message }, error.status);
@@ -1122,14 +1111,14 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   app.on("POST", ["/auth/passkey-kit/session/options", "/auth/passkey-kit/session/verify"], bodyLimit({
     maxSize: 16_384, onError: c => c.json({ code: "invalid_request", message: "Assertion is too large." }, 413),
   }), async (c) => {
-    if (options.walletLoginAvailable === false) {
+    if (!walletLoginAvailable) {
       return c.json({ code: "WALLET_LOGIN_UNAVAILABLE", message: "Wallet login needs persistent storage." }, 503);
     }
     const body = await c.req.json().catch(() => null);
     const contractId = typeof body?.contractId === "string" ? body.contractId : "";
-    const ip = clientIp(c, options.rateLimit?.trustProxy ?? config.trustProxy);
-    const store = options.rateLimit?.store ?? defaultRateLimitStore;
-    const now = (options.rateLimit?.now ?? Date.now)();
+    const ip = clientIp(c, rateLimit.trustProxy);
+    const store = rateLimit.store;
+    const now = rateLimit.now();
     const window = store.hit(`wallet-login-request:${ip}`, 60_000, now);
     if (window.count > 30) {
       c.header("Retry-After", String(Math.max(1, Math.ceil((window.resetAtMs - now) / 1000))));
@@ -1138,7 +1127,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     try {
       if (c.req.path.endsWith("/options")) {
         return c.json(await beginWalletLogin(db, contractId,
-          typeof body?.credentialId === "string" ? body.credentialId : "", ip, options.walletLoginDeps ?? {}));
+          typeof body?.credentialId === "string" ? body.credentialId : "", ip, walletLoginDeps));
       }
       const loginId = typeof body?.loginId === "string" ? body.loginId : "";
       const response: unknown = body?.response;
@@ -1146,7 +1135,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         return c.json({ code: "invalid_request", message: "A sign-in challenge and assertion are required." }, 400);
       }
       const verified = await finishWalletLogin(db, contractId, loginId, response as AuthenticationResponseJSON,
-        ip, options.walletLoginDeps ?? {});
+        ip, walletLoginDeps);
       return c.json({ ...await createPactlySession(db, verified.walletAddress, c.req.header("user-agent")), contractId: verified.contractId }, 201);
     } catch (error) {
       if (error instanceof PasskeyKitAccountError) {
@@ -1161,9 +1150,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   });
 
   app.post("/auth/renew", async (c) => {
-    const ip = clientIp(c, options.rateLimit?.trustProxy ?? config.trustProxy);
-    const store = options.rateLimit?.store ?? defaultRateLimitStore;
-    const now = (options.rateLimit?.now ?? Date.now)();
+    const ip = clientIp(c, rateLimit.trustProxy);
+    const store = rateLimit.store;
+    const now = rateLimit.now();
     const window = store.hit(`auth-renew:${ip}`, 60_000, now);
     if (window.count > 30) {
       c.header("Retry-After", String(Math.max(1, Math.ceil((window.resetAtMs - now) / 1000))));
@@ -1294,8 +1283,8 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * JWT names (there is no wallet field in the body to substitute). */
   app.post("/me/sign", requirePactlyAuth, async (c) => {
     const walletAddress = c.get("walletAddress");
-    const now = options.rateLimit?.now?.() ?? Date.now();
-    const limit = (options.rateLimit?.store ?? defaultRateLimitStore).hit(`custodial-sign:${walletAddress}`, 60_000, now);
+    const now = rateLimit.now();
+    const limit = rateLimit.store.hit(`custodial-sign:${walletAddress}`, 60_000, now);
     if (limit.count > 30) {
       c.header("Retry-After", String(Math.ceil((limit.resetAtMs - now) / 1_000)));
       return c.json({ code: "SIGNING_RATE_LIMITED", message: "Too many signing requests. Try again shortly." }, 429);
@@ -1314,7 +1303,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
     try {
       const decision = await classifySigningRequest(
-        db, walletAddress, unsignedXdr, passkeyContractId, localDepositDeps.tomlFetch ?? localDepositDeps.fetchImpl,
+        db, walletAddress, unsignedXdr, passkeyContractId, resolvedLocalDepositDeps.tomlFetch ?? resolvedLocalDepositDeps.fetchImpl,
       );
       if (decision.freshAssertion) {
         const token = c.req.header(ASSERTION_HEADER);
@@ -1349,7 +1338,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * -- only a cold cache plus a down anchor is a `503`. */
   app.get("/rate", async (c) => {
     try {
-      const { value: rate, fetchedAtMs, stale } = await getTryRate({ fetchImpl: rateFetchImpl, store: cacheStore });
+      const { value: rate, fetchedAtMs, stale } = await getTryRate({ fetchImpl: resolvedRateFetchImpl, store: cacheStore });
       const now = Date.now();
       c.header("Cache-Control", `public, max-age=60${stale ? ", must-revalidate" : ""}`);
       c.header("Age", String(Math.max(0, Math.floor((now - fetchedAtMs) / 1000))));
@@ -2442,26 +2431,23 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         );
       }
 
-      const nativeContractId = options.nativeContractId ?? config.escrowContractId;
-      if (nativeContractId && booking.escrowContractId === nativeContractId) {
+      const reconcileNativeContractId = nativeContractId;
+      if (reconcileNativeContractId && booking.escrowContractId === reconcileNativeContractId) {
         const { runNativeReconcilerOnce } = await import("./chain/reconciler.js");
-        const { liveReadNativeBookings } = await import("./chain/reconciler-live.js");
         await runNativeReconcilerOnce({
           db,
           bookingId,
           now,
-          nativeContractId,
-          readBookings: options.nativeReconcilerRead ?? liveReadNativeBookings(nativeContractId),
+          nativeContractId: reconcileNativeContractId,
+          readBookings: nativeReconcilerRead,
         });
       } else {
         await runReconcilerOnce({
           db,
           bookingId,
           now,
-          listEscrows: options.reconcilerListEscrows ?? realListEscrows(),
-          ...(options.reconcilerPlatformAddress !== undefined
-            ? { platformAddress: options.reconcilerPlatformAddress }
-            : {}),
+          listEscrows: reconcilerListEscrows,
+          platformAddress: reconcilerPlatformAddress,
         });
       }
       return c.json(await getBookingView(db, bookingId, c.get("walletAddress"), now));
@@ -2683,7 +2669,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
     try {
       await ensureCustodialReady(c.get("walletAddress"));
-      const result = await beginBookingAnchorAuth(db, bookingId, c.get("walletAddress"), localDepositDeps);
+      const result = await beginBookingAnchorAuth(db, bookingId, c.get("walletAddress"), resolvedLocalDepositDeps);
       return c.json(result);
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -2703,7 +2689,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
     }
     try {
-      await completeBookingAnchorAuth(db, bookingId, c.get("walletAddress"), signedXdr, localDepositDeps);
+      await completeBookingAnchorAuth(db, bookingId, c.get("walletAddress"), signedXdr, resolvedLocalDepositDeps);
       return c.json({ ok: true });
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -2722,7 +2708,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     try {
       await ensureCustodialReady(c.get("walletAddress"));
       const result = await openLocalDeposit(db, bookingId, c.get("walletAddress"), {
-        ...localDepositDeps,
+        ...resolvedLocalDepositDeps,
         confirmedQuote,
       });
       if ("needsIdentity" in result) {
@@ -2749,7 +2735,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     try {
       await ensureCustodialReady(c.get("walletAddress"));
       const result = await openInteractiveLocalDeposit(db, bookingId, c.get("walletAddress"), {
-        ...localDepositDeps,
+        ...resolvedLocalDepositDeps,
         confirmedQuote,
       });
       if ("needsIdentity" in result) {
@@ -2772,7 +2758,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     try {
       await ensureCustodialReady(c.get("walletAddress"));
       const booking = await getBookingForClient(db, bookingId, c.get("walletAddress"));
-      const result = await retryFailedDeposit(db, booking, c.get("walletAddress"), localDepositDeps);
+      const result = await retryFailedDeposit(db, booking, c.get("walletAddress"), resolvedLocalDepositDeps);
       if ("needsIdentity" in result) {
         return c.json({ needsIdentity: true, fields: result.fields, existing: result.existing }, 409);
       }
@@ -2797,7 +2783,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     const confirmedQuote = parseConfirmedQuote(body);
     try {
       const result = await submitLocalDepositTrustline(db, bookingId, c.get("walletAddress"), signedXdr, {
-        ...localDepositDeps,
+        ...resolvedLocalDepositDeps,
         confirmedQuote,
       });
       if ("needsIdentity" in result) {
@@ -2817,7 +2803,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     try {
-      const result = await readLocalDeposit(db, bookingId, c.get("walletAddress"), localDepositDeps);
+      const result = await readLocalDeposit(db, bookingId, c.get("walletAddress"), resolvedLocalDepositDeps);
       return c.json(result);
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -2832,7 +2818,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     try {
-      const result = await simulateLocalDeposit(db, bookingId, c.get("walletAddress"), localDepositDeps);
+      const result = await simulateLocalDeposit(db, bookingId, c.get("walletAddress"), resolvedLocalDepositDeps);
       return c.json(result);
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -2852,8 +2838,8 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
     try {
       const booking = await getBookingForClient(db, bookingId, c.get("walletAddress"));
-      const token = await requireFreshAnchorJwt(db, c.get("walletAddress"), localDepositDeps);
-      const customer = await readCustomer({ token, account: c.get("walletAddress") }, { fetchImpl: localDepositDeps.fetchImpl });
+      const token = await requireFreshAnchorJwt(db, c.get("walletAddress"), resolvedLocalDepositDeps);
+      const customer = await readCustomer({ token, account: c.get("walletAddress") }, { fetchImpl: resolvedLocalDepositDeps.fetchImpl });
       return c.json({ status: customer.status, fields: customer.fields, existing: customer.existing });
     } catch (error) {
       const mapped = localDepositErrorResponse(error, c);
@@ -2871,7 +2857,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     const fields = typeof body?.fields === "object" && body.fields !== null ? (body.fields as Record<string, string>) : {};
     try {
       const result = await submitLocalDepositIdentity(db, bookingId, c.get("walletAddress"), fields, {
-        ...localDepositDeps,
+        ...resolvedLocalDepositDeps,
       });
       if ("needsIdentity" in result) {
         return c.json({ needsIdentity: true, fields: result.fields, existing: result.existing }, 409);
@@ -3215,7 +3201,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   app.post("/me/provider/anchor/challenge", requirePactlyAuth, async (c) => {
     try {
-      return c.json(await beginCashOutAnchorAuth(db, c.get("walletAddress"), cashOutDeps));
+      return c.json(await beginCashOutAnchorAuth(db, c.get("walletAddress"), resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -3230,7 +3216,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
     }
     try {
-      await completeCashOutAnchorAuth(db, c.get("walletAddress"), signedXdr, cashOutDeps);
+      await completeCashOutAnchorAuth(db, c.get("walletAddress"), signedXdr, resolvedCashOutDeps);
       return c.json({ ok: true });
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
@@ -3241,7 +3227,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   app.get("/me/provider/cash-out/balance", requirePactlyAuth, async (c) => {
     try {
-      return c.json(await getCashOutBalance(db, c.get("walletAddress"), cashOutDeps));
+      return c.json(await getCashOutBalance(db, c.get("walletAddress"), resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -3266,7 +3252,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "amount is required." }, 400);
     }
     try {
-      return c.json(await startCashOut(db, c.get("walletAddress"), amount, cashOutDeps));
+      return c.json(await startCashOut(db, c.get("walletAddress"), amount, resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -3281,8 +3267,8 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   app.get("/me/provider/cash-out/identity", requirePactlyAuth, async (c) => {
     try {
-      const token = await requireFreshAnchorJwt(db, c.get("walletAddress"), cashOutDeps);
-      const customer = await readCustomer({ token, account: c.get("walletAddress") }, { fetchImpl: cashOutDeps.fetchImpl });
+      const token = await requireFreshAnchorJwt(db, c.get("walletAddress"), resolvedCashOutDeps);
+      const customer = await readCustomer({ token, account: c.get("walletAddress") }, { fetchImpl: resolvedCashOutDeps.fetchImpl });
       return c.json({ status: customer.status, fields: customer.fields, existing: customer.existing });
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
@@ -3300,7 +3286,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
     try {
       const result = await submitCashOutIdentity(db, c.get("walletAddress"), amount, fields, {
-        ...cashOutDeps,
+        ...resolvedCashOutDeps,
       });
       if ("needsIdentity" in result) {
         return c.json({ needsIdentity: true, fields: result.fields, existing: result.existing }, 409);
@@ -3324,7 +3310,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
     }
     try {
-      return c.json(await submitCashOut(db, c.get("walletAddress"), id, signedXdr, cashOutDeps));
+      return c.json(await submitCashOut(db, c.get("walletAddress"), id, signedXdr, resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -3338,7 +3324,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "invalid_request", message: "cash-out id is required." }, 400);
     }
     try {
-      return c.json(await getCashOut(db, c.get("walletAddress"), id, cashOutDeps));
+      return c.json(await getCashOut(db, c.get("walletAddress"), id, resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -3376,12 +3362,12 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
         now,
         ...(reconcilePaymentDeps.resolveUsdcAsset
           ? {}
-          : cashOutDeps.resolveUsdcAsset
-            ? { resolveUsdcAsset: cashOutDeps.resolveUsdcAsset }
+          : resolvedCashOutDeps.resolveUsdcAsset
+            ? { resolveUsdcAsset: resolvedCashOutDeps.resolveUsdcAsset }
             : {}),
-        ...(cashOutDeps.fetchImpl ? { fetchImpl: cashOutDeps.fetchImpl } : {}),
+        ...(resolvedCashOutDeps.fetchImpl ? { fetchImpl: resolvedCashOutDeps.fetchImpl } : {}),
       });
-      return c.json(await getCashOut(db, wallet, id, { ...cashOutDeps, now: () => now * 1000 }));
+      return c.json(await getCashOut(db, wallet, id, { ...resolvedCashOutDeps, now: () => now * 1000 }));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;
@@ -3756,8 +3742,8 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     const body = await c.req.json().catch(() => ({}));
     try {
       const result = await adminReconcileBooking(db, bookingId, c.get("walletAddress"), {
-        listEscrows: options.reconcilerListEscrows ?? realListEscrows(),
-        platformAddress: options.reconcilerPlatformAddress ?? config.trustlessWorkPlatformAddress,
+        listEscrows: reconcilerListEscrows,
+        platformAddress: reconcilerPlatformAddress,
         reason: typeof body?.reason === "string" ? body.reason : undefined,
       });
       return c.json(result);
@@ -3778,8 +3764,8 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     const body = await c.req.json().catch(() => ({}));
     try {
       const result = await adminRecheckSubmission(db, bookingId, c.get("walletAddress"), {
-        listEscrows: options.reconcilerListEscrows ?? realListEscrows(),
-        platformAddress: options.reconcilerPlatformAddress ?? config.trustlessWorkPlatformAddress,
+        listEscrows: reconcilerListEscrows,
+        platformAddress: reconcilerPlatformAddress,
         reason: typeof body?.reason === "string" ? body.reason : undefined,
       });
       return c.json(result);

@@ -5,10 +5,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Account, Keypair, rpc } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
 import { buildBalancePaymentTransaction } from "../src/payments/stellar.js";
 import { insertCashOutSync } from "../src/db/cashOuts.js";
 import { closeDatabase, openTestDatabase, seedProviderProfile, sessionJwt } from "./helpers.js";
+import { createTestApp } from "./appHelper.js";
 
 const FAKE_USDC = {
   code: "USDC",
@@ -56,7 +56,7 @@ test("POST /me/provider/cash-out/:id/reconcile confirms a submitted transfer onc
       createdAt: now,
       updatedAt: now,
     });
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       reconcilePaymentDeps: {
         resolveUsdcAsset: async () => FAKE_USDC,
         getTransaction: async () =>

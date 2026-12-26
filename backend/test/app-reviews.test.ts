@@ -8,7 +8,6 @@ import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
 import { bookings } from "../src/db/schema.js";
 import { REPLY_EDIT_WINDOW_SECONDS } from "../src/services/reviews.js";
 import {
@@ -20,12 +19,13 @@ import {
   seedProviderProfile,
 } from "./helpers.js";
 import type { OpenDatabaseResult } from "../src/db/client.js";
+import { createTestApp } from "./appHelper.js";
 
 const TEST_ADMIN_WALLET = "GADMIN1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ123456";
 
 interface World {
   result: OpenDatabaseResult;
-  app: ReturnType<typeof createApp>;
+  app: ReturnType<typeof createTestApp>;
   providerId: string;
   shopWallet: string;
   shopToken: string;
@@ -34,7 +34,7 @@ interface World {
 
 async function world(): Promise<World> {
   const result = openTestDatabase();
-  const app = createApp(result.db);
+  const app = createTestApp(result.db);
   const categoryId = await seedCategory(result);
   const shopWallet = Keypair.random().publicKey();
   const providerId = await seedProviderProfile(result, {

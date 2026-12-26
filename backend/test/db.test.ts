@@ -49,7 +49,7 @@ import {
   restoreDatabase,
   writeRotatingBackup,
 } from "../src/db/maintenance.js";
-import { startRunner } from "../src/runner.js";
+import { startTestRunner } from "./appHelper.js";
 import { closeDatabase, fakeChainEvent, openTestDatabase, randomBookingId, seedBooking, seedCategory } from "./helpers.js";
 
 /** 2^127 - 1: the top of the signed i128 range the contract's deposit
@@ -929,7 +929,7 @@ test("the runner's scheduled integrity check reports a damaged database, and its
     const sound = openDatabase(join(directory, "sound.db"));
     const backups = join(directory, "backups");
     const failures: IntegrityCheckError[] = [];
-    const runner = startRunner(sound.db, {
+    const runner = startTestRunner(sound.db, {
       log: () => undefined,
       reconcilerConfigComplete: () => false,
       reconcilerIntervalMs: 60_000,
@@ -944,7 +944,7 @@ test("the runner's scheduled integrity check reports a damaged database, and its
     const damagedPath = corruptedDatabase(directory);
     const damaged = new Database(damagedPath);
     const seen: IntegrityCheckError[] = [];
-    const watcher = startRunner(sound.db, {
+    const watcher = startTestRunner(sound.db, {
       log: () => undefined,
       reconcilerConfigComplete: () => false,
       reconcilerIntervalMs: 60_000,

@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { getBookingById, updateEscrowState } from "../src/db/bookings.js";
 import { shopStaff } from "../src/db/schema.js";
@@ -19,6 +18,7 @@ import {
   type HoldSlotResult,
 } from "../src/services/booking.js";
 import { closeDatabase, openTestDatabase, seedCategory, seedProviderProfile, sessionJwt } from "./helpers.js";
+import { createTestApp } from "./appHelper.js";
 
 const USDC_DEPS = { resolveUsdcAsset: async () => ({ contractId: "CUSDCFAKE" }) as never };
 const HOUR = 3600;
@@ -28,7 +28,7 @@ const at = (n = 0) => Math.ceil((now() + 2 * 24 * HOUR) / HOUR) * HOUR + n * HOU
 
 async function world(shop: { bufferMinutes?: number } = {}) {
   const result = openTestDatabase();
-  const app = createApp(result.db);
+  const app = createTestApp(result.db);
   const categoryId = await seedCategory(result);
   const shopWallet = Keypair.random().publicKey();
   const providerId = await seedProviderProfile(result, { categoryId, isApproved: true, walletAddress: shopWallet, displayName: "Salon", ...shop });

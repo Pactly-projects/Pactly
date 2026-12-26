@@ -17,6 +17,8 @@ import { ApiError, apiGet, apiPost } from "../api/client";
 import { clearSession, readSession, writeSession, type StoredSession } from "../lib/pactlySession";
 import { RPC_URL } from "./endpoints";
 
+/** Dispatched after sign-in or sign-out so navigation can update itself. */
+export const SESSION_CHANGED_EVENT = "pactly:session-changed";
 export const SESSION_STORAGE_KEY = "pactly.session";
 const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
 /** Canonical smart-wallet WASM (passkey-kit docs/deployments-2026-09-01.md). */
@@ -151,8 +153,15 @@ export function getSession(): Session | undefined {
   return readSession();
 }
 
+function notifySessionChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SESSION_CHANGED_EVENT));
+  }
+}
+
 export function saveSession(session: Session): void {
   writeSession(session);
+  notifySessionChanged();
 }
 
 export function clearStoredSession(): void {
@@ -168,6 +177,7 @@ export function signOut(): void {
   clearSession();
   if (token) void fetch("/api/auth/sign-out", { method: "POST", keepalive: true, headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
   getKit().disconnect();
+  notifySessionChanged();
 }
 
 function isCancelled(error: unknown): boolean {

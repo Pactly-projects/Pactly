@@ -9,17 +9,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
 import { closeDatabase, openTestDatabase } from "./helpers.js";
 import { recordEscrowAnomalySync, acknowledgeEscrowAnomaly } from "../src/db/escrowAnomalies.js";
 import { countAdminDecisionAudit, listAdminDecisionAudit } from "../src/db/adminDecisionAudit.js";
+import { createTestApp } from "./appHelper.js";
 
 const TEST_ADMIN_WALLET = "GADMIN1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ123456";
 
 test("GET /admin/escrow-anomalies lists open anomalies and filters by kind, state and booking", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(TEST_ADMIN_WALLET);
 
     recordEscrowAnomalySync(result.db, {
@@ -62,7 +62,7 @@ test("GET /admin/escrow-anomalies lists open anomalies and filters by kind, stat
 test("POST /admin/escrow-anomalies/:id/acknowledge sets the acknowledgement and records the audit row", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(TEST_ADMIN_WALLET);
 
     recordEscrowAnomalySync(result.db, {
@@ -108,7 +108,7 @@ test("POST /admin/escrow-anomalies/:id/acknowledge sets the acknowledgement and 
 test("POST /admin/escrow-anomalies/:id/acknowledge returns 404 for an unknown id", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(TEST_ADMIN_WALLET);
     const response = await app.request("/admin/escrow-anomalies/no-such-id/acknowledge", {
       method: "POST",
@@ -125,7 +125,7 @@ test("POST /admin/escrow-anomalies/:id/acknowledge returns 404 for an unknown id
 test("a non-admin is refused on both anomaly routes", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const nonAdmin = Keypair.random();
     const token = await sessionJwt(nonAdmin.publicKey());
     recordEscrowAnomalySync(result.db, {

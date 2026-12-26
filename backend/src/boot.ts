@@ -13,6 +13,7 @@
 import { createApp, type App } from "./app.js";
 import { AnchorCacheStore } from "./cache/store.js";
 import { config } from "./config.js";
+import { productionAppDependencies, productionRunnerDependencies } from "./composition.js";
 import { closeDatabase, openDatabase, type Db, type OpenDatabaseResult } from "./db/client.js";
 import { listCategories } from "./db/categories.js";
 import { acquireServerLock, checkIntegrity, IntegrityCheckError } from "./db/maintenance.js";
@@ -65,7 +66,8 @@ export function boot(): Promise<BootedServer> {
         }
         const { db, sqlite } = database;
         await seedIfEmpty(db);
-        const runner = startRunner(db, {
+        const runner = startRunner({
+          ...productionRunnerDependencies(db),
           maintenance: {
             sqlite,
             backupDir: config.backupDir,
@@ -76,7 +78,11 @@ export function boot(): Promise<BootedServer> {
         });
         console.info("[runner] started; see docs/runbooks/workers.md for scheduled-job checks");
         let shuttingDown = false;
-        const app = createApp(db, { isShuttingDown: () => shuttingDown, cacheStore: new AnchorCacheStore(sqlite) });
+        const app = createApp({
+          ...productionAppDependencies(db),
+          isShuttingDown: () => shuttingDown,
+          cacheStore: new AnchorCacheStore(sqlite),
+        });
         const shutdown = createShutdown({
           runner,
           refuseRequests: () => {

@@ -8,10 +8,10 @@ import assert from "node:assert/strict";
 import { Keypair } from "@stellar/stellar-sdk";
 
 import { config } from "../src/config.js";
-import { createApp } from "../src/app.js";
 import type { AnchorFetchLike } from "../src/anchor/http.js";
 import { upsertAnchorJwt } from "../src/db/anchorJwts.js";
 import { closeDatabase, openTestDatabase, seedProviderProfile, sessionJwt } from "./helpers.js";
+import { createTestApp } from "./appHelper.js";
 
 function fakeJwt(sub: string, expiresInSeconds = 86_400): string {
   const now = Math.floor(Date.now() / 1000);
@@ -82,7 +82,7 @@ test("GET /me/provider/cash-out/identity reaches the identity route, not /:id", 
       updatedAt: Date.now(),
     });
     const state: IdentityState = { putCalls: [] };
-    const app = createApp(result.db, { cashOutDeps: { fetchImpl: makeIdentityRouter(state) } });
+    const app = createTestApp(result.db, { cashOutDeps: { fetchImpl: makeIdentityRouter(state) } });
     const response = await app.request("/me/provider/cash-out/identity", {
       headers: await authHeader(provider),
     });
@@ -112,7 +112,7 @@ test("POST /me/provider/cash-out/identity is idempotent and runs the anchor PUT 
       updatedAt: Date.now(),
     });
     const state: IdentityState = { putCalls: [] };
-    const app = createApp(result.db, { cashOutDeps: { fetchImpl: makeIdentityRouter(state) } });
+    const app = createTestApp(result.db, { cashOutDeps: { fetchImpl: makeIdentityRouter(state) } });
     const headers = {
       ...await authHeader(provider),
       "Idempotency-Key": "cash-out-identity-key-1",
@@ -157,7 +157,7 @@ test("POST /me/provider/cash-out refuses non-ACCEPTED SEP-12 customers without o
     ];
     for (const scenario of cases) {
       const state: IdentityState = { putCalls: [], status: scenario.status, putStatus: scenario.putStatus };
-      const app = createApp(result.db, { cashOutDeps: { fetchImpl: makeIdentityRouter(state) } });
+      const app = createTestApp(result.db, { cashOutDeps: { fetchImpl: makeIdentityRouter(state) } });
       const response = await app.request("/me/provider/cash-out", {
         method: "POST",
         headers: await authHeader(provider),

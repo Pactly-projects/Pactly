@@ -8,7 +8,7 @@ import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { resetSep38CacheForTests, type Sep38FetchLike } from "../src/anchor/sep38.js";
 import { resetUsdcAssetCacheForTests } from "../src/anchor/usdc.js";
 import { RateUnavailableError, getTryRate, resetRateCacheForTests } from "../src/services/rate.js";
@@ -62,7 +62,7 @@ test("GET /rate returns TRY per 1 USDC from a 1-USDC SEP-38 price, cached across
   const result = openTestDatabase();
   try {
     const state = { priceCalls: 0, priceUrls: [] as string[], fail: false, buyAmount: "41.20" };
-    const app = createApp(result.db, { rateFetchImpl: makeFetch(state) });
+    const app = createTestApp(result.db, { rateFetchImpl: makeFetch(state) });
     const first = await app.request("/rate");
     assert.equal(first.status, 200);
     const body = (await first.json()) as { rate: string; currency: string; decimals: number; quotedAt: number };
@@ -86,7 +86,7 @@ test("GET /rate falls back to quoteFetchImpl when no rate-specific fetch is give
   const result = openTestDatabase();
   try {
     const state = { priceCalls: 0, priceUrls: [] as string[], fail: false, buyAmount: "40.00" };
-    const app = createApp(result.db, { quoteFetchImpl: makeFetch(state) });
+    const app = createTestApp(result.db, { quoteFetchImpl: makeFetch(state) });
     const response = await app.request("/rate");
     assert.equal(response.status, 200);
     assert.equal(((await response.json()) as { rate: string }).rate, "40.00");
@@ -100,7 +100,7 @@ test("GET /rate with a cold cache and an unreachable anchor is 503 RATE_UNAVAILA
   const result = openTestDatabase();
   try {
     const state = { priceCalls: 0, priceUrls: [] as string[], fail: true, buyAmount: "41.20" };
-    const app = createApp(result.db, { rateFetchImpl: makeFetch(state) });
+    const app = createTestApp(result.db, { rateFetchImpl: makeFetch(state) });
     const response = await app.request("/rate");
     assert.equal(response.status, 503);
     const body = (await response.json()) as { code: string; message: string };
@@ -155,7 +155,7 @@ test("a second app instance over the same DB serves the cached rate without fetc
     const fetchImpl1 = makeFetch(state1);
     const result1 = openFileDatabase(path);
     const store1 = new AnchorCacheStore(result1.sqlite);
-    const app1 = createApp(result1.db, { rateFetchImpl: fetchImpl1, cacheStore: store1 });
+    const app1 = createTestApp(result1.db, { rateFetchImpl: fetchImpl1, cacheStore: store1 });
     const response1 = await app1.request("/rate");
     assert.equal(response1.status, 200);
     assert.equal(state1.priceCalls, 1, "app 1 fetched from the anchor");
@@ -166,7 +166,7 @@ test("a second app instance over the same DB serves the cached rate without fetc
     const fetchImpl2 = makeFetch(state2);
     const result2 = openFileDatabase(path);
     const store2 = new AnchorCacheStore(result2.sqlite);
-    const app2 = createApp(result2.db, { rateFetchImpl: fetchImpl2, cacheStore: store2 });
+    const app2 = createTestApp(result2.db, { rateFetchImpl: fetchImpl2, cacheStore: store2 });
     const response2 = await app2.request("/rate");
     assert.equal(response2.status, 200);
     const body = (await response2.json()) as { rate: string; currency: string };

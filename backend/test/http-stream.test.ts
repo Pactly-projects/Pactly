@@ -5,10 +5,10 @@ import { randomBytes } from "node:crypto";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import type { EscrowSummary, ListEscrowsResponse } from "@trustless-work/escrow-js";
 
-import { createApp } from "../src/app.js";
 import { updateEscrowContractId } from "../src/db/bookings.js";
 import { runReconcilerOnce } from "../src/escrow/trustless-work/reconciler.js";
 import { closeDatabase, openTestDatabase, seedBooking, seedProviderProfile, sessionJwt } from "./helpers.js";
+import { createTestApp } from "./appHelper.js";
 
 function fakeContractId(): string {
   return StrKey.encodeContract(randomBytes(32));
@@ -120,7 +120,7 @@ test("authenticated client receives a transition event, stranger receives nothin
     const row = escrowRow({ contractId, bookingId, client, provider, platform, token });
     const listEscrows = async (): Promise<ListEscrowsResponse> => ({ data: [row], hasMore: false, nextCursor: null });
 
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       streamHeartbeatIntervalMs: 50,
       streamPollIntervalMs: 10,
     });
@@ -181,14 +181,14 @@ test("heartbeat is sent while idle and serverless streaming returns 503", async 
   const result = openTestDatabase();
   try {
     const client = Keypair.random().publicKey();
-    const app = createApp(result.db, { streamHeartbeatIntervalMs: 20, streamPollIntervalMs: 10 });
+    const app = createTestApp(result.db, { streamHeartbeatIntervalMs: 20, streamPollIntervalMs: 10 });
     const token = await sessionJwt(client);
     const response = await app.request(`/me/stream?token=${encodeURIComponent(token)}`);
     assert.equal(response.status, 200);
     const { reader } = await readStreamUntil(response, (value) => value.includes("heartbeat"), 1500);
     await reader.cancel().catch(() => undefined);
 
-    const serverless = createApp(result.db, { streaming: false });
+    const serverless = createTestApp(result.db, { streaming: false });
     const unavailable = await serverless.request(`/me/stream?token=${encodeURIComponent(token)}`);
     assert.equal(unavailable.status, 503);
     const body = (await unavailable.json()) as { code: string };

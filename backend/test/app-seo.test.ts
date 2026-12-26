@@ -9,17 +9,17 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { eq } from "drizzle-orm";
 
-import { createApp } from "../src/app.js";
 import { providerProfiles } from "../src/db/schema.js";
 import { SEO_PHOTO_IDS, escapeHtml, renderIndexWithMeta, genericMeta } from "../src/services/seo.js";
 import { closeDatabase, openTestDatabase, seedCategory, seedProviderProfile } from "./helpers.js";
+import { createTestApp } from "./appHelper.js";
 
 const ORIGIN = "https://pactly.example";
 const INDEX = '<!doctype html><html><head><meta charset="UTF-8" /><title>Pactly</title></head><body><div id="root"></div></body></html>';
 
 async function setup() {
   const result = openTestDatabase();
-  const app = createApp(result.db, { seo: { publicOrigin: ORIGIN, loadIndexHtml: async () => INDEX } });
+  const app = createTestApp(result.db, { seo: { publicOrigin: ORIGIN, loadIndexHtml: async () => INDEX } });
   const categoryId = await seedCategory(result);
   return { result, app, categoryId };
 }
@@ -155,7 +155,7 @@ test("a repeat request inside the cache window does not read the shop again", as
 
 test("an unavailable index.html gives 503 instead of a broken page", async () => {
   const result = openTestDatabase();
-  const app = createApp(result.db, {
+  const app = createTestApp(result.db, {
     seo: {
       publicOrigin: ORIGIN,
       loadIndexHtml: async () => {

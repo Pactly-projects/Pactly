@@ -1,8 +1,8 @@
 /**
  * The background jobs a running backend needs (never in tests unless a
  * test starts them, never inside `createApp`): the Trustless Work
- * reconciler and the hold-expiry double-sale sweep, declared in
- * `jobs/registry.ts`.
+ * reconciler, the hold-expiry double-sale sweep, the anchor poll and the
+ * native chain jobs, declared in `jobs/registry.ts`.
  *
  * Issue #264: every run happens under a lease in the `jobs` table
  * (`jobs/scheduler.ts`), so however many instances or overlapping
@@ -12,129 +12,36 @@
  * stop the timer or crash the process (the spec's own "Runner resilience"
  * I/O-matrix row). A job never overlaps itself: its next timer is armed
  * only once the current run has finished.
+ *
+ * Issue #334: `startRunner` and `runRunnerTicksOnce` take one required
+ * dependency object built in `composition.ts` (or by the test helper).
+ * This module never reads `config` and never chooses a production default.
  */
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
-
-import type { AnchorFetchLike } from "./anchor/http.js";
 import type BetterSqlite3 from "better-sqlite3";
 
-import { config } from "./config.js";
+import type { AnchorFetchLike } from "./anchor/http.js";
 import type { Db } from "./db/client.js";
 import { releaseJobLease } from "./db/jobs.js";
-import { realListEscrows } from "./escrow/trustless-work/reconciler.js";
 import { buildJobRegistry, type JobDefinition } from "./jobs/registry.js";
 import type { NotificationTransport } from "./notifications/types.js";
 import { checkIntegrity, IntegrityCheckError, writeRotatingBackup } from "./db/maintenance.js";
-import { delayUntilNextAttempt, newOwnerId, nextRunDelay, runJobUnderLease, type SchedulerOptions } from "./jobs/scheduler.js";
+import { delayUntilNextAttempt, nextRunDelay, runJobUnderLease, type SchedulerOptions } from "./jobs/scheduler.js";
 
 export { ANCHOR_POLL_INTERVAL_MS, HOLD_EXPIRY_INTERVAL_MS, PAYMENT_RECONCILER_INTERVAL_MS, RECONCILER_INTERVAL_MS, TTL_KEEPER_INTERVAL_MS } from "./jobs/registry.js";
 
-function defaultLog(message: string): void {
-  console.error(message);
-}
-
-/** `true` only once every Trustless Work variable the adapter/reconciler
- * need is non-empty -- the reconciler job is skipped (logged once, not
- * every 15s) until then, the same "refuse before any network access when
- * config is incomplete" discipline `escrow/trustless-work/client.ts` and
- * `reconciler.ts` already enforce at the call level. */
-function defaultTrustlessWorkConfigComplete(): boolean {
-  return Boolean(config.trustlessWorkApiUrl && config.trustlessWorkApiKey && config.trustlessWorkPlatformAddress);
-}
-
-/** Issue #219: the keeper only runs against the native contract, with an
- * operations account to pay the fees. */
-function defaultTtlKeeperEnabled(): boolean {
-  return config.escrowProvider === "native" && Boolean(config.escrowOpsSecret && config.escrowContractId);
-}
-
-async function runLiveTtlKeeper(db: Db, log: (message: string) => void): Promise<void> {
-  const { runTtlKeeperOnce } = await import("./chain/ttl-keeper.js");
-  const live = await import("./chain/ttl-keeper-live.js");
-  await runTtlKeeperOnce({
-    db,
-    readEntries: live.liveReadEntries(config.escrowContractId),
-    restoreEntry: live.liveRestoreEntry(config.escrowContractId),
-    extendBooking: live.liveExtendBooking(config.escrowContractId),
-    extendInstance: live.liveExtendInstance(config.escrowContractId),
-    marginLedgers: config.ttlMarginLedgers,
-    batchSize: config.ttlBatchSize,
-    ceiling: config.ttlTickCeiling,
-    log,
-  });
-}
-
-/** Issue #226: the native contract's event worker and its reconciler
- * against contract storage. Imported lazily: both talk to the RPC. */
-async function runLiveEventWorker(db: Db, log: (message: string) => void): Promise<void> {
-  const { runEventWorkerOnce } = await import("./chain/event-worker.js");
-  const { realFetchEvents } = await import("./chain/events.js");
-  await runEventWorkerOnce({ db, fetchEvents: realFetchEvents(), log });
-}
-
-async function runLiveNativeReconciler(db: Db, log: (message: string) => void): Promise<void> {
-  const { runNativeReconcilerOnce } = await import("./chain/reconciler.js");
-  const { liveReadNativeBookings } = await import("./chain/reconciler-live.js");
-  await runNativeReconcilerOnce({
-    db,
-    nativeContractId: config.escrowContractId,
-    readBookings: liveReadNativeBookings(config.escrowContractId),
-    log,
-  });
-}
-
-export interface StartRunnerOptions {
-  log?: (message: string) => void;
-  reconcilerIntervalMs?: number;
-  holdExpiryIntervalMs?: number;
-  /** Overrides the reconciler's own `listEscrows` read seam -- defaults to
-   * the real Trustless Work call. A test injects a fake here to exercise a
-   * real reconciler run without a live API key. */
-  listEscrows?: (params: ListEscrowsParams) => Promise<ListEscrowsResponse>;
-  /** Overrides the "is Trustless Work configured" check that decides
-   * whether the reconciler job does anything -- defaults to the real
-   * `config`-based check. */
-  reconcilerConfigComplete?: () => boolean;
-  /** Issue #278: replaces the notification transport (tests). */
-  notificationTransport?: NotificationTransport;
-  notificationIntervalMs?: number;
-  /** Overrides the platform address `runReconcilerOnce` cross-checks every
-   * row against -- defaults to `config.trustlessWorkPlatformAddress`. */
-  reconcilerPlatformAddress?: string;
-  anchorPollIntervalMs?: number;
-  anchorFetch?: AnchorFetchLike;
-  ttlKeeperIntervalMs?: number;
-  /** Overrides the skip check. Defaults to native provider + ops secret + contract id. */
-  ttlKeeperEnabled?: () => boolean;
-  /** Replaces the keeper pass itself (tests only). */
-  runTtlKeeper?: () => Promise<void>;
-  /** When set, reconcile only this booking instead of every open booking. */
-  bookingId?: string;
-  /** Skip the Trustless Work reconcile (breaker open, or min interval). */
-  skipReconcile?: boolean;
-  eventWorkerIntervalMs?: number;
-  nativeReconcilerIntervalMs?: number;
-  /** Replace the chain passes themselves (tests only). */
-  runEventWorker?: () => Promise<void>;
-  runNativeReconciler?: () => Promise<void>;
-  paymentReconcilerIntervalMs?: number;
-  paymentReconcilerDeps?: import("./services/paymentReconciler.js").PaymentReconcilerDeps;
-  runPaymentReconciler?: () => Promise<void>;
-  /** Replaces the registry's jobs (tests only: the registry is the one
-   * place real jobs are declared). */
-  jobs?: JobDefinition[];
-  /** This instance's lease owner id (default: host, pid, random suffix). */
-  owner?: string;
-  /** Lease length per job (default: its timeout plus 10 s). */
-  leaseMs?: number;
-  /** How long past expiry another instance waits before taking a lease
-   * over (default 5 s), absorbing clock differences between instances. */
-  skewToleranceMs?: number;
-  now?: () => number;
-  random?: () => number;
-  /** Issue #263: database upkeep (backups, integrity checks). Only the
-   * long-lived process passes this; the serverless path never does. */
-  maintenance?: RunnerMaintenanceOptions;
+/** The Trustless Work seams the reconciler job depends on. Production code
+ * builds them in `composition.ts` from `config`. */
+export interface ReconcilerDependencies {
+  /** `true` only while every Trustless Work variable the reconciler needs
+   * is non-empty. While false the reconciler tick is skipped and logged
+   * once. */
+  configComplete: () => boolean;
+  /** Platform address every reconciler row is cross-checked against. */
+  platformAddress: string;
+  /** The escrow read. Tests inject a fake to exercise a real reconciler run
+   * without a live API key. */
+  listEscrows: (params: ListEscrowsParams) => Promise<ListEscrowsResponse>;
 }
 
 /** Issue #263: the database upkeep jobs. */
@@ -150,6 +57,58 @@ export interface RunnerMaintenanceOptions {
    * clear message and exiting the process: serving from a damaged file
    * would only spread the damage into new writes and backups. */
   onIntegrityFailure?: (error: IntegrityCheckError) => void;
+}
+
+/** Every dependency a runner needs. Production code builds this once in
+ * `composition.ts`; tests use `test/appHelper.ts`. Fields that were
+ * optional overrides choosing a production default are now required. */
+export interface RunnerDependencies {
+  db: Db;
+  log: (message: string) => void;
+  reconciler: ReconcilerDependencies;
+  /** Registry interval override. Omitted means the registry default. */
+  reconcilerIntervalMs?: number;
+  /** Registry interval override. Omitted means the registry default. */
+  holdExpiryIntervalMs?: number;
+  anchorPollIntervalMs?: number;
+  anchorFetch: AnchorFetchLike | undefined;
+  ttlKeeperIntervalMs?: number;
+  /** Whether the booking TTL keeper has what it needs. */
+  ttlKeeperEnabled: () => boolean;
+  /** One keeper pass (`chain/ttl-keeper.ts`). */
+  runTtlKeeper: () => Promise<void>;
+  /** When set, reconcile only this booking instead of every open booking. */
+  bookingId?: string;
+  /** Skip the Trustless Work reconcile (breaker open, or min interval). */
+  skipReconcile?: boolean;
+  eventWorkerIntervalMs?: number;
+  nativeReconcilerIntervalMs?: number;
+  /** The native escrow contract; empty leaves both chain jobs idle. */
+  nativeContractId: string;
+  /** The native chain passes. Tests replace them. */
+  runEventWorker: () => Promise<void>;
+  runNativeReconciler: () => Promise<void>;
+  /** Issue #278: replaces the notification transport (tests). */
+  notificationTransport?: NotificationTransport;
+  notificationIntervalMs?: number;
+  paymentReconcilerIntervalMs?: number;
+  paymentReconcilerDeps?: import("./services/paymentReconciler.js").PaymentReconcilerDeps;
+  runPaymentReconciler?: () => Promise<void>;
+  /** Replaces the registry's jobs (tests only: the registry is the one
+   * place real jobs are declared). */
+  jobs: JobDefinition[] | undefined;
+  /** This instance's lease owner id. */
+  owner: string;
+  /** Lease length per job. Omitted means its timeout plus 10 s. */
+  leaseMs?: number;
+  /** How long past expiry another instance waits before taking a lease
+   * over. Omitted means 5 s. */
+  skewToleranceMs?: number;
+  now: () => number;
+  random: () => number;
+  /** Issue #263: database upkeep (backups, integrity checks). Only the
+   * long-lived process passes this; the serverless path never does. */
+  maintenance: RunnerMaintenanceOptions | undefined;
 }
 
 const BACKUP_INTERVAL_MS = 60 * 60_000;
@@ -216,58 +175,60 @@ export interface RunnerHandle {
   stop: () => Promise<void>;
 }
 
-function resolveJobs(db: Db, options: StartRunnerOptions, log: (message: string) => void): JobDefinition[] {
-  return [...resolveRegistryJobs(db, options, log), ...maintenanceJobs(options.maintenance, log)];
+function resolveJobs(dependencies: RunnerDependencies): JobDefinition[] {
+  return [...resolveRegistryJobs(dependencies), ...maintenanceJobs(dependencies.maintenance, dependencies.log)];
 }
 
-function resolveRegistryJobs(db: Db, options: StartRunnerOptions, log: (message: string) => void): JobDefinition[] {
+function resolveRegistryJobs(dependencies: RunnerDependencies): JobDefinition[] {
+  const { db, log } = dependencies;
   return (
-    options.jobs ??
+    dependencies.jobs ??
     buildJobRegistry({
       db,
       log,
-      listEscrows: options.listEscrows ?? realListEscrows(),
-      reconcilerConfigComplete: options.reconcilerConfigComplete ?? defaultTrustlessWorkConfigComplete,
-      ...(options.reconcilerPlatformAddress !== undefined ? { reconcilerPlatformAddress: options.reconcilerPlatformAddress } : {}),
-      ...(options.reconcilerIntervalMs !== undefined ? { reconcilerIntervalMs: options.reconcilerIntervalMs } : {}),
-      ...(options.holdExpiryIntervalMs !== undefined ? { holdExpiryIntervalMs: options.holdExpiryIntervalMs } : {}),
-      ...(options.anchorPollIntervalMs !== undefined ? { anchorPollIntervalMs: options.anchorPollIntervalMs } : {}),
-      ...(options.anchorFetch !== undefined ? { anchorFetch: options.anchorFetch } : {}),
-      ...(options.now !== undefined ? { now: options.now } : {}),
-      ...(options.ttlKeeperIntervalMs !== undefined ? { ttlKeeperIntervalMs: options.ttlKeeperIntervalMs } : {}),
-      ttlKeeperEnabled: options.ttlKeeperEnabled ?? defaultTtlKeeperEnabled,
-      runTtlKeeper: options.runTtlKeeper ?? (() => runLiveTtlKeeper(db, log)),
-      ...(options.bookingId !== undefined ? { bookingId: options.bookingId } : {}),
-      ...(options.skipReconcile !== undefined ? { skipReconcile: options.skipReconcile } : {}),
-      ...(options.eventWorkerIntervalMs !== undefined ? { eventWorkerIntervalMs: options.eventWorkerIntervalMs } : {}),
-      ...(options.nativeReconcilerIntervalMs !== undefined ? { nativeReconcilerIntervalMs: options.nativeReconcilerIntervalMs } : {}),
-      // Only the native adapter has a Pactly contract to read.
-      nativeContractId: config.escrowProvider === "native" ? config.escrowContractId : "",
-      runEventWorker: options.runEventWorker ?? (() => runLiveEventWorker(db, log)),
-      runNativeReconciler: options.runNativeReconciler ?? (() => runLiveNativeReconciler(db, log)),
-      ...(options.notificationTransport !== undefined ? { notificationTransport: options.notificationTransport } : {}),
-      ...(options.notificationIntervalMs !== undefined ? { notificationIntervalMs: options.notificationIntervalMs } : {}),
-      ...(options.paymentReconcilerIntervalMs !== undefined
-        ? { paymentReconcilerIntervalMs: options.paymentReconcilerIntervalMs }
+      listEscrows: dependencies.reconciler.listEscrows,
+      reconcilerConfigComplete: dependencies.reconciler.configComplete,
+      reconcilerPlatformAddress: dependencies.reconciler.platformAddress,
+      ...(dependencies.reconcilerIntervalMs !== undefined ? { reconcilerIntervalMs: dependencies.reconcilerIntervalMs } : {}),
+      ...(dependencies.holdExpiryIntervalMs !== undefined ? { holdExpiryIntervalMs: dependencies.holdExpiryIntervalMs } : {}),
+      ...(dependencies.anchorPollIntervalMs !== undefined ? { anchorPollIntervalMs: dependencies.anchorPollIntervalMs } : {}),
+      ...(dependencies.anchorFetch !== undefined ? { anchorFetch: dependencies.anchorFetch } : {}),
+      now: dependencies.now,
+      ...(dependencies.ttlKeeperIntervalMs !== undefined ? { ttlKeeperIntervalMs: dependencies.ttlKeeperIntervalMs } : {}),
+      ttlKeeperEnabled: dependencies.ttlKeeperEnabled,
+      runTtlKeeper: dependencies.runTtlKeeper,
+      ...(dependencies.bookingId !== undefined ? { bookingId: dependencies.bookingId } : {}),
+      ...(dependencies.skipReconcile !== undefined ? { skipReconcile: dependencies.skipReconcile } : {}),
+      ...(dependencies.eventWorkerIntervalMs !== undefined ? { eventWorkerIntervalMs: dependencies.eventWorkerIntervalMs } : {}),
+      ...(dependencies.nativeReconcilerIntervalMs !== undefined
+        ? { nativeReconcilerIntervalMs: dependencies.nativeReconcilerIntervalMs }
         : {}),
-      ...(options.paymentReconcilerDeps !== undefined
-        ? { paymentReconcilerDeps: options.paymentReconcilerDeps }
+      nativeContractId: dependencies.nativeContractId,
+      runEventWorker: dependencies.runEventWorker,
+      runNativeReconciler: dependencies.runNativeReconciler,
+      ...(dependencies.notificationTransport !== undefined ? { notificationTransport: dependencies.notificationTransport } : {}),
+      ...(dependencies.notificationIntervalMs !== undefined ? { notificationIntervalMs: dependencies.notificationIntervalMs } : {}),
+      ...(dependencies.paymentReconcilerIntervalMs !== undefined
+        ? { paymentReconcilerIntervalMs: dependencies.paymentReconcilerIntervalMs }
         : {}),
-      ...(options.runPaymentReconciler !== undefined
-        ? { runPaymentReconciler: options.runPaymentReconciler }
+      ...(dependencies.paymentReconcilerDeps !== undefined
+        ? { paymentReconcilerDeps: dependencies.paymentReconcilerDeps }
+        : {}),
+      ...(dependencies.runPaymentReconciler !== undefined
+        ? { runPaymentReconciler: dependencies.runPaymentReconciler }
         : {}),
     })
   );
 }
 
-function schedulerOptions(options: StartRunnerOptions, log: (message: string) => void): SchedulerOptions {
+function schedulerOptions(dependencies: RunnerDependencies): SchedulerOptions {
   return {
-    owner: options.owner ?? newOwnerId(),
-    log,
-    ...(options.now ? { now: options.now } : {}),
-    ...(options.random ? { random: options.random } : {}),
-    ...(options.leaseMs !== undefined ? { leaseMs: () => options.leaseMs! } : {}),
-    ...(options.skewToleranceMs !== undefined ? { skewToleranceMs: options.skewToleranceMs } : {}),
+    owner: dependencies.owner,
+    log: dependencies.log,
+    now: dependencies.now,
+    random: dependencies.random,
+    ...(dependencies.leaseMs !== undefined ? { leaseMs: () => dependencies.leaseMs! } : {}),
+    ...(dependencies.skewToleranceMs !== undefined ? { skewToleranceMs: dependencies.skewToleranceMs } : {}),
   };
 }
 
@@ -278,11 +239,11 @@ function schedulerOptions(options: StartRunnerOptions, log: (message: string) =>
  * instances made. If the database itself fails (so not even the lease can
  * be taken), the failure is logged and this instance backs off on its own.
  */
-export function startRunner(db: Db, options: StartRunnerOptions = {}): RunnerHandle {
-  const log = options.log ?? defaultLog;
-  const jobs = resolveJobs(db, options, log);
+export function startRunner(dependencies: RunnerDependencies): RunnerHandle {
+  const { db, log } = dependencies;
+  const jobs = resolveJobs(dependencies);
   let stopped = false;
-  const scheduler: SchedulerOptions = { ...schedulerOptions(options, log), isStopping: () => stopped };
+  const scheduler: SchedulerOptions = { ...schedulerOptions(dependencies), isStopping: () => stopped };
   const timers = new Map<string, NodeJS.Timeout>();
   const running = new Set<Promise<void>>();
 
@@ -333,7 +294,7 @@ export function startRunner(db: Db, options: StartRunnerOptions = {}): RunnerHan
   };
 }
 
-export interface RunJobsOnceOptions extends StartRunnerOptions {
+export interface RunJobsOnceOptions extends RunnerDependencies {
   /** Total time this call may spend on jobs (default 10 s). A job only
    * starts if some budget is left, and its timeout is cut to what is. */
   budgetMs?: number;
@@ -352,11 +313,11 @@ export interface RunJobsOnceResult {
  * lease, within `budgetMs`. Overlapping requests therefore never run the
  * same job twice, and a request whose budget is already spent runs none.
  */
-export async function runRunnerTicksOnce(db: Db, options: RunJobsOnceOptions = {}): Promise<RunJobsOnceResult> {
-  const log = options.log ?? defaultLog;
-  const jobs = resolveJobs(db, options, log);
-  const scheduler = schedulerOptions(options, log);
-  const clock = options.now ?? Date.now;
+export async function runRunnerTicksOnce(options: RunJobsOnceOptions): Promise<RunJobsOnceResult> {
+  const { db, log } = options;
+  const jobs = resolveJobs(options);
+  const scheduler = schedulerOptions(options);
+  const clock = options.now;
   const deadline = clock() + (options.budgetMs ?? 10_000);
   const result: RunJobsOnceResult = { ran: [], skipped: [] };
   for (const job of jobs) {

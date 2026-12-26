@@ -20,6 +20,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Hono } from "hono";
 
 import { createApp } from "../backend/src/app.js";
+import { productionAppDependencies, productionRunnerDependencies } from "../backend/src/composition.js";
 import { AnchorCacheStore } from "../backend/src/cache/store.js";
 import { closeDatabase, openDatabase } from "../backend/src/db/client.js";
 import { listCategories } from "../backend/src/db/categories.js";
@@ -148,7 +149,8 @@ async function handle(store: ObjectStore, req: IncomingMessage, res: ServerRespo
           bindTrustlessWorkCircuit(database.db);
           if (rewritten.pathname.includes("/bookings") || rewritten.pathname === "/api/health") {
             const decision = await decideServerlessReconcile(database.db, rewritten.pathname);
-            await runRunnerTicksOnce(database.db, {
+            await runRunnerTicksOnce({
+              ...productionRunnerDependencies(database.db),
               bookingId: decision.bookingId,
               skipReconcile: !decision.runReconcile,
             });
@@ -156,7 +158,8 @@ async function handle(store: ObjectStore, req: IncomingMessage, res: ServerRespo
           const root = new Hono();
           root.route(
             "/api",
-            createApp(database.db, {
+            createApp({
+              ...productionAppDependencies(database.db),
               passkeySponsorAvailable: false,
               walletLoginAvailable: false,
               cacheStore: new AnchorCacheStore(database.sqlite),

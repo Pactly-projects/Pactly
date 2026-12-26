@@ -4,12 +4,12 @@ import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
 import { closeDatabase, openTestDatabase, seedBooking, seedProviderProfile, sessionJwt } from "./helpers.js";
 import { bookings, availabilitySlots } from "../src/db/schema.js";
 import { recordReconcilerAnomalySync } from "../src/db/reconcilerAnomalies.js";
 import { listAdminDecisionAudit } from "../src/db/adminDecisionAudit.js";
 import { DISPUTE_RESOLVER_ADMIN_WALLET } from "./testConfigEnvAdmin.js";
+import { createTestApp } from "./appHelper.js";
 
 const NOW = Math.floor(Date.now() / 1000);
 
@@ -66,7 +66,7 @@ test("admin operations groups causes, paginates, filters, audits actions, and re
       now: NOW * 1000,
     });
 
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       reconcilerListEscrows: async () => ({ data: [], hasMore: false, nextCursor: null }),
       reconcilerPlatformAddress: Keypair.random().publicKey(),
     });
