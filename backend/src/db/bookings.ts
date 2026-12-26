@@ -58,6 +58,8 @@ export interface NewBooking {
   /** Issue #359: the staff member the slot belongs to; null/absent for the
    * shop's default calendar. */
   staffId?: string | null;
+  /** Issue #347: links an occurrence to its booking series. */
+  seriesId?: string;
   createdAt: number;
 }
 
@@ -88,6 +90,7 @@ export async function insertBooking(db: Db, values: NewBooking): Promise<void> {
     slotId: values.slotId,
     holdExpiresAt: values.holdExpiresAt,
     intakeAnswers: values.intakeAnswers ?? "[]",
+    seriesId: values.seriesId ?? null,
     createdAt: values.createdAt,
   });
 }
@@ -251,10 +254,18 @@ export async function listOpenHoldsForClient(
 
 export async function countPendingHoldsForWallet(db: Db, clientWalletAddress: string, now: number): Promise<number> {
   const rows = await db
-    .select({ id: bookings.id })
+    .select({ id: bookings.id, seriesId: bookings.seriesId })
     .from(bookings)
     .where(and(eq(bookings.clientWalletAddress, clientWalletAddress), isNull(bookings.escrowState), gte(bookings.holdExpiresAt, now)));
-  return rows.length;
+  // Issue #347: every occurrence of one series counts as that series's one
+  // hold, while a normal booking row still counts one each.
+  let singleHolds = 0;
+  const seriesIds = new Set<string>();
+  for (const row of rows) {
+    if (row.seriesId === null) singleHolds += 1;
+    else seriesIds.add(row.seriesId);
+  }
+  return singleHolds + seriesIds.size;
 }
 
 /** One booking touched by a shop closing a whole date -- either a hold

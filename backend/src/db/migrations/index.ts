@@ -34,6 +34,7 @@ import { migration as emailAndProviderSearchMigration, EMAIL_INDEXES, ensureEmai
 import { migration as shopEmbedOriginsMigration } from "./0009_shop_embed_origins.js";
 import { migration as cacheEntriesMigration } from "./0010_cache_entries.js";
 import { migration as splitResolutionMigration, ANOMALY_INDEXES, ensureAnomalyIndexes } from "./0011_split_resolution_dispute_confirmation_anomalies.js";
+import { migration as bookingSeriesMigration } from "./0012_booking_series.js";
 
 export interface Migration {
   /** Monotonically increasing version number. Applied in ascending order. */
@@ -64,6 +65,7 @@ export const MIGRATIONS: readonly Migration[] = [
   shopEmbedOriginsMigration,
   cacheEntriesMigration,
   splitResolutionMigration,
+  bookingSeriesMigration,
 ];
 export const LATEST = MIGRATIONS[MIGRATIONS.length - 1]!.version;
 

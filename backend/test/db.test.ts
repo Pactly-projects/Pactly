@@ -1186,6 +1186,8 @@ test("an old-fixture database already stamped at version 1 is self-healed, not r
     assert.ok(hasColumn(sqlite, "bookings", "swap_expires_at"));
     assert.ok(hasColumn(sqlite, "bookings", "swap_built_hash"));
     assert.ok(tableNames(sqlite).has("cache_entries"), "pending cache migration created its table");
+    assert.ok(hasColumn(sqlite, "bookings", "series_id"));
+    assert.ok(tableNames(sqlite).has("booking_series"), "booking_series table is created by its migration");
   } finally {
     sqlite.close();
   }
