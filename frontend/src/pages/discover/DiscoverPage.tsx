@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
-import { motion, useReducedMotion } from "motion/react";
+import { motion } from "motion/react";
 import { FunnelSimpleIcon, PulseIcon, ScrollIcon, ShieldCheckIcon } from "@phosphor-icons/react";
 
 import { useCategories, useDiscoverProviders, useProviderSuggestions } from "../../api/hooks";
+import { usePrefersReducedMotion } from "../../lib/motionPreference";
 import type { DiscoverAvailability, DiscoverSuggestion } from "../../api/types";
 import { CategoryTabs } from "../../components/CategoryTabs";
 import { EmptyResults } from "../../components/EmptyResults";
@@ -38,7 +39,7 @@ const SKELETON_COUNT = 6;
  * error" rule to whatever actually reaches it.
  */
 export function DiscoverPage() {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const [searchParams, setSearchParams] = useSearchParams();
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const categoriesQuery = useCategories();

@@ -16,9 +16,13 @@
   --color-card: #fffdf8;
   --color-ink: #1c1a15;
   --color-body: #2b271f;
-  --color-muted: #7a7160;
+  /* Adjusted from #7a7160 (4.47:1 on paper, 3.99:1 on canvas) to #6e6555 so
+   * muted copy clears 4.5:1 across card (5.65:1), paper (5.33:1) and canvas (4.76:1). */
+  --color-muted: #6e6555;
   --color-rule: #e7dcc2;
   --color-rule-strong: #d8c99f;
+  /* Interactive control border token (>= 3:1 non-text contrast on card/paper/canvas). */
+  --color-control-border: #8c8065;
   --color-lane: #fffdf8;
 
   --color-accent: #1f4bff;
@@ -33,7 +37,9 @@
    * highlights) — never used for money-path/trust elements; those stay on
    * `--color-accent`/`--color-escrow` so the deposit vocabulary doesn't
    * compete with decoration. */
-  --color-warm: #b1502a;
+  /* Adjusted from #b1502a (4.30:1 on canvas) to #a84a26 so warm eyebrows on
+   * canvas (4.74:1) and white badge text over warm fills (5.72:1) clear 4.5:1. */
+  --color-warm: #a84a26;
   --color-warm-soft: #f5e3d4;
   --color-warm-ink: #7c3417;
 
@@ -41,10 +47,18 @@
   --color-escrow-text: #faf6ee;
   --color-escrow-muted: #9a8f78;
   --color-escrow-line: #332c20;
-  --color-ok: #1a7a4c;
+  /* Adjusted from #1a7a4c (4.43:1 on canvas) to #187247 (4.92:1 on canvas). */
+  --color-ok: #187247;
   --color-alert: #9a3412;
   --color-alert-soft: #fbeae0;
+  /* Disabled controls are exempt from WCAG 1.4.3 4.5:1 text contrast, but kept
+   * >= 2.0:1 against paper/card (2.48:1 / 2.63:1) so disabled labels stay distinguishable. */
   --color-disabled-text: #a89d89;
+  --color-focus-ring: var(--color-ink);
+  --color-focus-ring-on-dark: var(--color-escrow-text);
+  --color-image-scrim: rgba(23, 20, 14, 0.8);
+  --color-image-text: #ffffff;
+  --target-min-size: 44px;
 
   --font-display: "Newsreader", Georgia, serif;
   --font-heading: "Instrument Sans", system-ui, sans-serif;
@@ -94,4 +108,17 @@
   --space-gutter: 22px;
   --space-gutter-mobile: 20px;
   --space-card-pad: 16px;
+}
+
+/* Increased-contrast user preference: boost muted copy, control borders and
+ * dark-lane muted copy to >= 7:1 text and >= 4.5:1 non-text thresholds. */
+@media (prefers-contrast: more) {
+  :root {
+    --color-muted: #4a4337;
+    --color-control-border: #595040;
+    --color-warm: #7e3418;
+    --color-ok: #115836;
+    --color-escrow-muted: #cdc3ae;
+    --color-image-scrim: rgba(23, 20, 14, 0.9);
+  }
 }

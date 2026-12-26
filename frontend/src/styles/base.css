@@ -35,11 +35,20 @@ body {
 }
 
 /* DESIGN.md Accessibility Floor: the focus ring is always visible and
- * never suppressed. The mockup's own ink ring, ported. */
+ * never suppressed across both light paper/card surfaces and the dark escrow lane. */
 :focus-visible {
-  outline: 2px solid var(--color-ink);
+  outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
+}
+
+.escrow-lane :focus-visible,
+.escrow-lane:focus-visible,
+.deposit-pill :focus-visible,
+.button-escrow:focus-visible,
+.category-tab--selected:focus-visible,
+.availability-cell--selected:focus-visible {
+  outline-color: var(--color-focus-ring-on-dark);
 }
 
 a {
@@ -50,11 +59,35 @@ button {
   font-family: inherit;
 }
 
+/* Single shared reduced-motion CSS rule: disable CSS transitions and smooth
+ * scrolling when reduced motion is requested; keyframe animations are declared
+ * exclusively inside `@media (prefers-reduced-motion: no-preference)`. */
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
-    animation: none !important;
+    scroll-behavior: auto !important;
   }
+}
+
+/* Shared minimum target size rule (44x44 CSS px) for all interactive controls:
+ * buttons, links styled as buttons, icon buttons, tabs and filter triggers. */
+button,
+[role="button"],
+.button-primary,
+.button-secondary,
+.button-ghost,
+.button-escrow,
+.icon-button,
+[data-icon-button],
+.editorial-cta,
+.editorial-filters-trigger,
+.category-tab,
+.top-bar__nav a,
+.editorial-masthead__actions a {
+  min-width: var(--target-min-size);
+  min-height: var(--target-min-size);
 }
 
 /* Money and times always use tabular-nums (DESIGN.md Typography) so
@@ -230,13 +263,16 @@ button {
  * --------------------------------------------------------------------- */
 
 .button-primary,
+.button-secondary,
 .button-ghost,
-.button-escrow {
+.button-escrow,
+.icon-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  min-height: 44px;
+  min-width: var(--target-min-size);
+  min-height: var(--target-min-size);
   padding: 12px 20px;
   border-radius: var(--radius-full);
   font-family: var(--font-body);
@@ -265,13 +301,27 @@ button {
   box-shadow: none;
 }
 
-.button-ghost {
+.button-ghost,
+.button-secondary {
   background: transparent;
   color: var(--color-body);
-  border: 1px solid var(--color-rule-strong);
+  border: 1px solid var(--color-control-border);
 }
 
-.button-ghost:hover:not(:disabled) {
+.button-secondary {
+  background: var(--color-card);
+}
+
+.icon-button {
+  padding: 10px;
+  background: transparent;
+  color: var(--color-ink);
+  border: 1px solid var(--color-control-border);
+}
+
+.button-ghost:hover:not(:disabled),
+.button-secondary:hover:not(:disabled),
+.icon-button:hover:not(:disabled) {
   border-color: var(--color-ink);
   color: var(--color-ink);
 }
@@ -1137,7 +1187,14 @@ button {
 .skeleton-block {
   background: var(--color-rule);
   border-radius: var(--radius-sm);
-  animation: skeleton-pulse 1.4s ease-in-out infinite;
+  opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton-block {
+    opacity: 1;
+    animation: skeleton-pulse 1.4s ease-in-out infinite;
+  }
 }
 
 @keyframes skeleton-pulse {
@@ -1147,13 +1204,6 @@ button {
   }
   50% {
     opacity: 0.5;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .skeleton-block {
-    animation: none;
-    opacity: 0.7;
   }
 }
 
@@ -2464,7 +2514,7 @@ button {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(17, 19, 24, 0) 42%, rgba(17, 19, 24, 0.78) 100%);
+  background: linear-gradient(180deg, rgba(23, 20, 14, 0) 38%, var(--color-image-scrim) 100%);
 }
 
 .landing__category-label {
@@ -2473,7 +2523,7 @@ button {
   left: 14px;
   right: 14px;
   bottom: 12px;
-  color: #fff;
+  color: var(--color-image-text);
   font-weight: 700;
   font-size: var(--text-14);
   letter-spacing: -0.005em;

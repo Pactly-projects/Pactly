@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "../../session/SessionProvider";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { usePrefersReducedMotion } from "../../lib/motionPreference";
 
 import {
   cancelHold,
@@ -356,10 +357,7 @@ export function BookingPage() {
     await booking.refetch();
   }
 
-  const prefersReducedMotion = useMemo(
-    () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
-    [],
-  );
+  const prefersReducedMotion = usePrefersReducedMotion();
 
   // The amount the quote prices is always the authoritative deposit amount:
   // the hold's own once one exists, otherwise the profile's advertised one.
