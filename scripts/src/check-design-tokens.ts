@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   evaluateTokenContrast,
   type ContrastManifest,
-} from "../../frontend/src/lib/tokenContrast.ts";
+} from "../../frontend/src/lib/tokenContrast.js";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "..", "..");
