@@ -32,7 +32,7 @@
     "demo:reset": "npm run demo:reset -w backend"
   },
   "devDependencies": {
-    "concurrently": "10.0.5"
+    "concurrently": "10.1.0"
   },
   "dependencies": {
     "@vercel/blob": "^2.8.0"
