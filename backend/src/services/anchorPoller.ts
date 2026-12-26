@@ -21,8 +21,9 @@ import { getCashOutById, updateCashOutSync, type CashOutRow } from "../db/cashOu
 import type { Db } from "../db/client.js";
 import { recordEscrowEventForBothParties } from "../db/escrowEvents.js";
 import { getProviderProfileById } from "../db/providerProfiles.js";
-import type { HoldReleaseReason } from "../db/schema.js";
+import { bookings, type HoldReleaseReason } from "../db/schema.js";
 import { getFreshAnchorJwt } from "./auth.js";
+import { insertFundLedgerSync } from "../db/fundLedger.js";
 import { HOLD_DURATION_SECONDS } from "./booking.js";
 
 export const ANCHOR_POLL_CALL_CAP = 8;
@@ -138,6 +139,19 @@ async function applyDepositStatus(
       if (fresh.holdExpiresAt === null || nextExpiry > fresh.holdExpiresAt) {
         await extendHoldExpiresAt(db, fresh.id, nextExpiry);
       }
+    } else {
+      await db.update(bookings).set({ holdTransferCompleted: true }).where(eq(bookings.id, fresh.id));
+      const lapsedProfile = await getProviderProfileById(db, fresh.providerProfileId);
+      if (lapsedProfile) {
+        await recordEscrowEventForBothParties(
+          db,
+          fresh.id,
+          fresh.clientWalletAddress,
+          lapsedProfile.walletAddress,
+          "funds-available",
+          nowSeconds,
+        );
+      }
     }
     return;
   }
@@ -170,6 +184,16 @@ async function applyCashOutStatus(db: Db, row: CashOutRow, anchorStatus: string,
       moreInfoUrl: row.moreInfoUrl,
       updatedAt: nowSeconds,
     });
+    if (status === "failed") {
+      insertFundLedgerSync(tx, {
+        walletAddress: row.providerWalletAddress,
+        kind: "withdrawal-failed",
+        amount: row.amount,
+        bookingId: null,
+        withdrawalId: row.id,
+        createdAt: nowSeconds,
+      });
+    }
     if (status !== row.status && (status === "paid_out" || status === "failed")) {
       appendAuditEntrySync(tx, {
         actorWallet: null,

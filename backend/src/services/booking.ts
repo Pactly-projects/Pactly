@@ -170,6 +170,7 @@ import {
   type SwapQuote,
 } from "../payments/swap.js";
 import { appendAuditEntrySync, auditedTransaction, type AuditAction, type AuditDetail } from "../db/auditLog.js";
+import { getBookingAllocation, insertFundLedgerSync } from "../db/fundLedger.js";
 import type { Db, DbOrTx } from "../db/client.js";
 import { BALANCE_STATES, type BalanceState, type DisputeOpenerRole, type DisputeOutcome, type DisputeReason } from "../db/schema.js";
 
@@ -1238,8 +1239,19 @@ export async function lockDeposit(
     throw error;
   }
   try {
+    const existingAllocation = await getBookingAllocation(db, booking.clientWalletAddress, bookingId);
     auditedTransaction(db, (tx) => {
       updateEscrowContractIdSync(tx, bookingId, deployResult.contractId, deployResult.unsignedXdr, deployResult.txHash, deps.anchorQuoteId);
+      if (!existingAllocation) {
+        insertFundLedgerSync(tx, {
+          walletAddress: booking.clientWalletAddress,
+          kind: "booking-allocation",
+          amount: booking.depositAmount,
+          bookingId,
+          withdrawalId: null,
+          createdAt: now,
+        });
+      }
       auditBookingStep(tx, bookingId, { wallet: booking.clientWalletAddress, role: "client" }, "build.deploy", {
         txHash: deployResult.txHash,
         detail: { contractId: deployResult.contractId, amount: booking.depositAmount, asset: DEPOSIT_ASSET_SYMBOL },
@@ -3661,6 +3673,8 @@ export async function getBookingView(
     conflictedAt: booking.conflictedAt ?? null,
     pendingAction: derivePendingAction(booking, lifecycle.action),
     holdExpiresAt: booking.holdExpiresAt,
+    holdTransferCompleted: booking.holdTransferCompleted,
+    unallocatedFundsAvailable: booking.holdTransferCompleted,
     holdReleasedReason: booking.holdReleaseReason,
     declinedAt: booking.declinedAt,
     contractId: booking.escrowContractId,
@@ -3990,6 +4004,10 @@ export interface BookingListItemBase {
   serverTime: number;
   contractId: string | null;
   holdExpiresAt: number | null;
+  /** A completed anchor transfer survived this hold ending, so its USDC is
+   * available to reuse or return instead of remaining unexplained. */
+  holdTransferCompleted: boolean;
+  unallocatedFundsAvailable: boolean;
   /** Set when a shop's close-date action released this unpaid hold early;
    * the client's card says so instead of showing a bare expiry. */
   holdReleasedReason: BookingRow["holdReleaseReason"];
@@ -4113,6 +4131,8 @@ function toBookingListItemBase(
     serverTime: now,
     contractId: booking.escrowContractId,
     holdExpiresAt: booking.holdExpiresAt,
+    holdTransferCompleted: booking.holdTransferCompleted,
+    unallocatedFundsAvailable: booking.holdTransferCompleted,
     holdReleasedReason: booking.holdReleaseReason,
     isExpiredHold: isExpiredHoldRow(booking, now),
     arrivedAt: booking.arrivedAt,

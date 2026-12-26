@@ -43,6 +43,8 @@ interface ListItem {
   serverTime?: number;
   provider?: { id: string; displayName: string; title: string };
   clientWalletAddress?: string;
+  holdTransferCompleted: boolean;
+  unallocatedFundsAvailable: boolean;
 }
 
 test("GET /me/bookings gives 401 with no token", async () => {
@@ -110,6 +112,8 @@ test("GET /me/bookings returns only the caller's own bookings, across providers,
     assert.equal(first.escrowState, null);
     assert.equal(first.balanceState, "unpaid");
     assert.equal(first.isExpiredHold, false);
+    assert.equal(first.holdTransferCompleted, false);
+    assert.equal(first.unallocatedFundsAvailable, false);
     assert.equal(typeof first.cancelDeadline, "number");
     assert.equal(typeof first.serverTime, "number");
     assert.ok(first.provider);

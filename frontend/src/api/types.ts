@@ -838,6 +838,27 @@ export interface AnchorChallengeResponse {
 }
 
 // ---------------------------------------------------------------------------
+// Issue #255: unallocated account funds.
+// ---------------------------------------------------------------------------
+
+export interface AccountResponse {
+  walletAddress: string;
+  displayName: string;
+  funded: boolean;
+  usdcTrustline: boolean;
+  unallocatedBalance: string;
+  unallocated: {
+    balance: string;
+    unallocated: string;
+    unallocatedBalance: string;
+    asset: string;
+    hasTrustline: boolean;
+    belowWithdrawalMinimum: boolean;
+    withdrawalMinimum?: string;
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Issue #1 (Story 2.3): provider cash-out. Mirrors
 // `backend/src/services/cashOut.ts`'s view shapes.
 // ---------------------------------------------------------------------------
