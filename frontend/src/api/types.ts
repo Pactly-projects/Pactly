@@ -654,15 +654,18 @@ export interface CashOutLimits {
 }
 
 export interface CashOutBalance {
-  /** Integer string, USDC smallest units; `"0"` without a trustline. */
+  /** Integer string, USDC smallest units; `"0"` without a trustline.
+   * Issue #256: available balance after subtracting active reservations. */
   balance: string;
+  /** Issue #256: total reserved by open cash-outs. */
+  reserved: string;
   asset: string;
   /** Whether the wallet can hold the anchor's USDC at all. */
   hasTrustline: boolean;
   limits?: CashOutLimits;
 }
 
-export type CashOutStatus = "awaiting_signature" | "waiting" | "sent" | "paid_out" | "failed";
+export type CashOutStatus = "awaiting_signature" | "waiting" | "sent" | "paid_out" | "failed" | "expired";
 
 export interface CashOutView {
   id: string;
@@ -677,6 +680,15 @@ export interface CashOutView {
   sentAt?: number;
   reason?: string;
   stale?: boolean;
+  needsReauth?: boolean;
+  /** Issue #256: amount currently reserved by this row, if still open. */
+  reservedAmount?: string;
+  /** Issue #256: UTC epoch seconds when the built envelope expires. */
+  paymentExpiresAt?: number;
+  /** Issue #256: the panel can offer a resume when the envelope expired. */
+  canResume?: boolean;
+  /** Issue #256: the panel can offer cancel until the transfer is sent. */
+  canCancel?: boolean;
 }
 
 export interface CashOutsResponse {

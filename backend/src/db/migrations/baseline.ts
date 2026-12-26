@@ -714,6 +714,18 @@ function addMissingColumns(sqlite: Database): void {
   if (!hasColumn(sqlite, "cash_outs", "needs_reauth")) {
     sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN needs_reauth INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!hasColumn(sqlite, "cash_outs", "payment_built_xdr")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN payment_built_xdr TEXT`);
+  }
+  if (!hasColumn(sqlite, "cash_outs", "payment_built_expires_at")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN payment_built_expires_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "cash_outs", "reserved_amount")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN reserved_amount TEXT`);
+  }
+  if (!hasColumn(sqlite, "cash_outs", "cancelled_at")) {
+    sqlite.exec(`ALTER TABLE cash_outs ADD COLUMN cancelled_at INTEGER`);
+  }
   if (!hasColumn(sqlite, "webauthn_challenges", "wallet_contract")) {
     sqlite.exec(`ALTER TABLE webauthn_challenges ADD COLUMN wallet_contract TEXT`);
   }

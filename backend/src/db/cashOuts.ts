@@ -4,7 +4,7 @@
  * provider can never address another provider's row -- the service turns a
  * missing row into the same `404 CASH_OUT_NOT_FOUND` either way.
  */
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, notInArray } from "drizzle-orm";
 
 import type { Db, DbOrTx } from "./client.js";
 import { cashOuts, type CashOutState } from "./schema.js";
@@ -25,9 +25,15 @@ export interface NewCashOut {
   status: CashOutState;
   moreInfoUrl?: string | null;
   paymentBuiltHash?: string | null;
+  paymentBuiltXdr?: string | null;
+  paymentBuiltExpiresAt?: number | null;
+  reservedAmount?: string | null;
   createdAt: number;
   updatedAt: number;
 }
+
+/** Issue #256: states after which a cash-out no longer counts as open. */
+export const FINAL_CASH_OUT_STATUSES: readonly CashOutState[] = ["paid_out", "failed", "expired"];
 
 export function insertCashOutSync(db: DbOrTx, values: NewCashOut): void {
   db.insert(cashOuts).values(values).run();
@@ -51,14 +57,78 @@ export async function getCashOutForProvider(
   return rows[0];
 }
 
+/** Issue #256: synchronous read for use inside a write transaction. */
+export function getCashOutForProviderSync(
+  db: DbOrTx,
+  id: string,
+  providerWalletAddress: string,
+): CashOutRow | undefined {
+  return db
+    .select()
+    .from(cashOuts)
+    .where(and(eq(cashOuts.id, id), eq(cashOuts.providerWalletAddress, providerWalletAddress)))
+    .limit(1)
+    .get();
+}
+
+/** Issue #256: the provider's one open cash-out, if any (not paid_out,
+ * failed or expired). */
+export async function getOpenCashOutForProvider(db: Db, providerWalletAddress: string): Promise<CashOutRow | undefined> {
+  const rows = await db
+    .select()
+    .from(cashOuts)
+    .where(
+      and(
+        eq(cashOuts.providerWalletAddress, providerWalletAddress),
+        notInArray(cashOuts.status, [...FINAL_CASH_OUT_STATUSES]),
+      ),
+    )
+    .orderBy(desc(cashOuts.createdAt), desc(cashOuts.id))
+    .limit(1);
+  return rows[0];
+}
+
+export function getOpenCashOutForProviderSync(db: DbOrTx, providerWalletAddress: string): CashOutRow | undefined {
+  return db
+    .select()
+    .from(cashOuts)
+    .where(
+      and(
+        eq(cashOuts.providerWalletAddress, providerWalletAddress),
+        notInArray(cashOuts.status, [...FINAL_CASH_OUT_STATUSES]),
+      ),
+    )
+    .orderBy(desc(cashOuts.createdAt), desc(cashOuts.id))
+    .limit(1)
+    .get();
+}
+
+/** Issue #256: rows whose amount still reserves part of the wallet balance
+ * (waiting for a signature or transfer, not yet sent or final). */
+export async function listReservingCashOutsForProvider(db: Db, providerWalletAddress: string): Promise<CashOutRow[]> {
+  return db
+    .select()
+    .from(cashOuts)
+    .where(
+      and(
+        eq(cashOuts.providerWalletAddress, providerWalletAddress),
+        inArray(cashOuts.status, ["awaiting_signature", "waiting"]),
+      ),
+    );
+}
+
 export interface CashOutPatch {
   anchorStatus?: string;
   status?: CashOutState;
   reason?: string | null;
   moreInfoUrl?: string | null;
   paymentBuiltHash?: string | null;
+  paymentBuiltXdr?: string | null;
+  paymentBuiltExpiresAt?: number | null;
+  reservedAmount?: string | null;
   paymentTxHash?: string | null;
   sentAt?: number | null;
+  cancelledAt?: number | null;
   updatedAt: number;
 }
 

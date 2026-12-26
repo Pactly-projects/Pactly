@@ -33,7 +33,7 @@ const SMALLEST_UNIT_DECIMALS = 7;
 /** The unsigned payment's own timeout -- 5 minutes, per the spec's own
  * "Always" rule ("a `TransactionBuilder` with a base fee and a 5-minute
  * timeout"). */
-const PAYMENT_TIMEOUT_SECONDS = 5 * 60;
+export const PAYMENT_TIMEOUT_SECONDS = 5 * 60;
 
 /** Stellar's own ceiling for any classic-asset amount: `i64::MAX` stroops
  * (2^63 - 1). `Operation.payment` would otherwise let the SDK itself throw
@@ -93,6 +93,9 @@ export interface BuildPaymentDeps {
   /** Overrides how the source account (and its sequence number) is loaded
    * -- defaults to the real Soroban RPC call. */
   getAccount?: (publicKey: string) => Promise<Account>;
+  /** Issue #256: injectable clock so a rebuilt envelope gets new time
+   * bounds in tests and deterministic composition. */
+  clockMs?: () => number;
 }
 
 function defaultGetAccount(publicKey: string): Promise<Account> {
@@ -114,9 +117,17 @@ export async function buildBalancePaymentTransaction(
   const amount = smallestUnitToStellarAmount(input.amount);
   const sourceAccount = await getAccount(input.sourceAddress);
   const asset = new Asset(input.assetCode, input.assetIssuer);
-  const builder = new TransactionBuilder(sourceAccount, { fee: BASE_FEE, networkPassphrase: config.stellarNetworkPassphrase })
-    .addOperation(Operation.payment({ destination: input.destinationAddress, asset, amount }))
-    .setTimeout(PAYMENT_TIMEOUT_SECONDS);
+  const builder = new TransactionBuilder(sourceAccount, {
+    fee: BASE_FEE,
+    networkPassphrase: config.stellarNetworkPassphrase,
+    ...(deps.clockMs
+      ? { timebounds: { minTime: 0, maxTime: Math.floor(deps.clockMs() / 1000) + PAYMENT_TIMEOUT_SECONDS } }
+      : {}),
+  })
+    .addOperation(Operation.payment({ destination: input.destinationAddress, asset, amount }));
+  if (!deps.clockMs) {
+    builder.setTimeout(PAYMENT_TIMEOUT_SECONDS);
+  }
   if (input.memo && input.memo.value !== "") {
     builder.addMemo(input.memo.type === "text" ? Memo.text(input.memo.value) : Memo.id(input.memo.value));
   }
