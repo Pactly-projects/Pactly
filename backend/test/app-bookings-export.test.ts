@@ -9,7 +9,7 @@ import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { insertBooking } from "../src/db/bookings.js";
 import { getSlotByProviderAndStart, replaceFutureSlots } from "../src/db/availabilitySlots.js";
@@ -61,7 +61,7 @@ test("exports two bookings and never another shop's row", async () => {
     const { csv, fileName } = await exportProviderBookings(result.db, shopWallet, { from: 1000, to: 2000 });
 
     const lines = csv.trim().split("\r\n");
-    assert.equal(lines[0], "booking_id,start,status,deposit_amount,currency,contract_id");
+    assert.equal(lines[0], "booking_id,start,status,deposit_amount,currency,contract_id,staff");
     assert.equal(lines.length, 3);
     assert.ok(lines[1]!.startsWith(`${"a".repeat(32)},`));
     assert.ok(lines[2]!.startsWith(`${"b".repeat(32)},`));
@@ -89,7 +89,7 @@ test("GET /me/provider/bookings/export is CSV, and an inverted range is a 400", 
     const walletAddress = "GEXPORTROUTEWALLET";
     const providerProfileId = await seedProviderProfile(result, { walletAddress, isApproved: true });
     await seedBookingAtSlot(result, providerProfileId, 1200, "d".repeat(32), "GEXPORTCLIENT4");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(walletAddress);
     const headers = { authorization: `Bearer ${token}` };
 

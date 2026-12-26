@@ -27,7 +27,7 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
       escrow: ${{ steps.diff.outputs.escrow }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - id: diff
@@ -43,7 +43,7 @@ jobs:
           matches() { grep -qE "$@" <<< "$files" && echo true || echo false; }
           {
             # Everything but a docs-only change.
-            echo "code=$(matches -v '(\.md$|^_bmad-output/|^\.claude/|^LICENSE$)')"
+            echo "code=$(matches -v '(\.md$|^docs/bmad-output/|^\.claude/|^LICENSE$)')"
             # What the end-to-end suite runs through.
             echo "escrow=$(matches '(^|/)contracts/|^backend/(e2e|src/chain|src/escrow)/|^rust-toolchain\.toml$|^\.github/workflows/ci\.yml$|^unknown ')"
           } | tee -a "$GITHUB_OUTPUT"
@@ -55,8 +55,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: package.json
           cache: npm
@@ -76,7 +76,7 @@ jobs:
       # with placeholder values, so a real credential can never be read here.
       - run: npm run -w backend test 2>&1 | tee backend-test.log
       - run: npm run -w backend build
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: backend-test-output
@@ -90,8 +90,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: package.json
           cache: npm
@@ -100,7 +100,7 @@ jobs:
       - run: npm run -w frontend typecheck
       - run: npm run -w frontend test 2>&1 | tee frontend-test.log
       - run: npm run -w frontend build
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: frontend-test-output
@@ -114,16 +114,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: package.json
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run -w scripts typecheck
+      - name: Environment file parity
+        run: npm run -w scripts check:env
+      - name: Dependency guard
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: npm run -w scripts check:deps
       - run: npm run -w scripts test 2>&1 | tee scripts-test.log
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: scripts-test-output
@@ -137,12 +145,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install the toolchain named in rust-toolchain.toml
         run: |
           rustup toolchain install
           rustup show active-toolchain
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -162,7 +170,7 @@ jobs:
           fi
       # The snapshots the test run wrote, so a stale set can be replaced
       # with the CI-generated files.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
           name: contracts-test-snapshots
@@ -178,7 +186,7 @@ jobs:
             echo "sha256: $(sha256sum "$wasm" | cut -d' ' -f1)"
           } | tee wasm-info.txt
           { echo '### Escrow wasm'; echo '```'; cat wasm-info.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: contracts-output
@@ -195,15 +203,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: package.json
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: rustup toolchain install
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -212,7 +220,7 @@ jobs:
           key: cargo-e2e-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'contracts/escrow/Cargo.lock') }}
       # `--require`: a runner without Docker is a failure here, not a skip.
       - run: npm run e2e -- --require 2>&1 | tee e2e.log
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: e2e-output

@@ -1,8 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { FingerprintSimpleIcon } from "@phosphor-icons/react";
 
 import { ApiError } from "../api/client";
-import { SignInCancelledError, signIn, type Session } from "../wallet";
+import { useAnnouncer } from "./Announcer";
+import { SignInCancelledError, type Session } from "../wallet";
+import { useSession } from "../session/SessionProvider";
 
 export interface SignInPanelProps {
   onSignedIn: (session: Session) => void;
@@ -32,8 +34,14 @@ export function SignInPanel({
   intro,
   onRateLimited,
 }: SignInPanelProps) {
+  const { signIn } = useSession();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const { announce } = useAnnouncer();
+
+  useEffect(() => {
+    if (error) announce(error, "assertive");
+  }, [error, announce]);
 
   async function handleSignIn(): Promise<void> {
     setPending(true);
@@ -63,12 +71,12 @@ export function SignInPanel({
       <p className="sign-in-panel__intro">
         {intro ?? "Sign in with a passkey — Face ID, fingerprint or device PIN. No wallet app."}
       </p>
-      <button type="button" className="button-primary" onClick={() => void handleSignIn()} disabled={pending} aria-live="polite">
+      <button type="button" className="button-primary" onClick={() => void handleSignIn()} disabled={pending}>
         <FingerprintSimpleIcon size={18} weight="bold" aria-hidden="true" />
         {pending ? "Check your device…" : "Continue with passkey"}
       </button>
       {error && (
-        <p className="field__error" role="alert">
+        <p className="field__error" data-notice="alert">
           {error}
         </p>
       )}

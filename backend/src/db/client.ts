@@ -137,7 +137,3 @@ export function closeDatabase(result: { sqlite: Database.Database; db?: Db }): v
   }
   sqlite.close();
 }
-
-/** Db instance exported for convenience. Used by passkey auth module when
- * a full openDatabase call isn't desired. */
-export const db = openDatabase(":memory:").db;

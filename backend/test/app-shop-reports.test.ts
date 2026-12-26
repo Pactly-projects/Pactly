@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import {
   closeDatabase,
@@ -35,7 +35,7 @@ async function seedApprovedProvider(
 }
 
 async function report(
-  app: ReturnType<typeof createApp>,
+  app: ReturnType<typeof createTestApp>,
   providerProfileId: string,
   token: string,
   reason: string,
@@ -53,7 +53,7 @@ async function report(
 test("Submit report successfully, and an admin can list it", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const providerId = await seedApprovedProvider(result, { displayName: "Test Shop", title: "Test Service" });
     const clientWallet = Keypair.random().publicKey();
     const clientToken = await sessionJwt(clientWallet);
@@ -90,7 +90,7 @@ test("Submit report successfully, and an admin can list it", async () => {
 test("Empty or whitespace-only reason is rejected", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const providerId = await seedApprovedProvider(result);
     const clientToken = await sessionJwt(Keypair.random().publicKey());
 
@@ -108,7 +108,7 @@ test("Empty or whitespace-only reason is rejected", async () => {
 test("Reason over 500 chars is rejected", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const providerId = await seedApprovedProvider(result);
     const clientToken = await sessionJwt(Keypair.random().publicKey());
 
@@ -124,7 +124,7 @@ test("Reason over 500 chars is rejected", async () => {
 test("Report against missing shop returns 404", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const clientToken = await sessionJwt(Keypair.random().publicKey());
 
     const res = await report(app, "nonexistent-shop-id", clientToken, "This shop looks suspicious");
@@ -139,7 +139,7 @@ test("Report against missing shop returns 404", async () => {
 test("Report against unapproved shop returns 404", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const categoryId = await seedCategory(result);
     const providerId = await seedProviderProfile(result, {
       categoryId,
@@ -160,7 +160,7 @@ test("Report against unapproved shop returns 404", async () => {
 test("Same client cannot report same shop within 24 hours (rate limit)", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const providerId = await seedApprovedProvider(result);
     const clientToken = await sessionJwt(Keypair.random().publicKey());
 
@@ -179,7 +179,7 @@ test("Same client cannot report same shop within 24 hours (rate limit)", async (
 test("Admin can list reports, newest first", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const categoryId = await seedCategory(result);
     const provider1Id = await seedProviderProfile(result, {
       categoryId,
@@ -226,7 +226,7 @@ test("Admin can list reports, newest first", async () => {
 test("Shop status unchanged after report", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const providerId = await seedApprovedProvider(result, { displayName: "Test Shop" });
 
     const beforeRes = await app.request(`/providers/${providerId}`);
@@ -260,7 +260,7 @@ test("Shop status unchanged after report", async () => {
 test("Non-admin cannot access admin endpoint", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const userToken = await sessionJwt(Keypair.random().publicKey());
 
     const res = await app.request("/admin/shop-reports", {
@@ -277,7 +277,7 @@ test("Non-admin cannot access admin endpoint", async () => {
 test("Unauthenticated user cannot submit report", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const providerId = await seedApprovedProvider(result);
 
     const res = await app.request(`/providers/${providerId}/report`, {

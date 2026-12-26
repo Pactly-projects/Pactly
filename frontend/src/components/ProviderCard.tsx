@@ -7,6 +7,7 @@ import { usePrefersReducedMotion } from "../lib/motionPreference";
 import { providerPhotoSrc } from "../lib/providerPhotos";
 import { formatSessionFormat } from "../lib/sessionFormat";
 import { providerCardDetails } from "../lib/providerCardDetails";
+import { summaryLabel } from "../lib/reviews";
 import { DepositPill } from "./DepositPill";
 import { TryAmount } from "./TryAmount";
 
@@ -124,6 +125,7 @@ export function ProviderCard({ provider, variant = "compact", index = 0 }: Provi
               <SealCheckIcon size={15} weight="fill" aria-hidden="true" />
               {provider.verifiedSessionCount} verified · {provider.providerCancellationCount} cancelled
             </span>
+            {provider.rating ? <span>★ {summaryLabel(provider.rating)}</span> : null}
           </div>
           {publicHours}
         </div>

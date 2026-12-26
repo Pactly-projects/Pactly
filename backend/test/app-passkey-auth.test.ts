@@ -12,7 +12,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 
-import { createApp, type App } from "../src/app.js";
+import type { App } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt, verifyPactlyJwt } from "../src/auth/challenge.js";
 import { createPactlySession } from "../src/auth/sessions.js";
 import { getPasskeyCredentialById, getUserByWalletAddress, insertWebauthnChallenge } from "../src/db/users.js";
@@ -24,7 +25,7 @@ const NETWORK = Networks.TESTNET;
 test("session routes rotate, list, revoke and reject pre-change access tokens", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random().publicKey();
     const first = await createPactlySession(result.db, wallet, "First browser");
     const second = await createPactlySession(result.db, wallet, "Second browser");
@@ -94,7 +95,7 @@ async function registerWithPasskey(app: App, displayName = "Ada"): Promise<Regis
 test("POST /auth/passkey/register/options returns a ceremony id and discoverable-credential creation options", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await postJson(app, "/auth/passkey/register/options", { displayName: "Ada" });
     assert.equal(response.status, 200);
     const body = (await response.json()) as {
@@ -120,7 +121,7 @@ test("POST /auth/passkey/register/options returns a ceremony id and discoverable
 test("register/verify: an expired or unknown challenge is 410 CHALLENGE_EXPIRED; a live one with a bad response is 401 PASSKEY_INVALID", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const expiredId = randomUUID();
     await insertWebauthnChallenge(result.db, {
@@ -162,7 +163,7 @@ test("a full registration creates the user with a custodial wallet, signs them i
   const result = openTestDatabase();
   try {
     const friendbotCalls: string[] = [];
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       accountReadyDeps: {
         fetchImpl: async (url) => {
           friendbotCalls.push(url);
@@ -198,7 +199,7 @@ test("a full registration creates the user with a custodial wallet, signs them i
 test("POST /auth/passkey/login/options returns a ceremony id and username-less request options", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await postJson(app, "/auth/passkey/login/options", {});
     assert.equal(response.status, 200);
     const body = (await response.json()) as {
@@ -219,7 +220,7 @@ test("login/verify: unknown credential is 404 PASSKEY_UNKNOWN; a registered pass
   const result = openTestDatabase();
   try {
     let now = Date.now();
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       passkeyDeps: { now: () => now },
       accountReadyDeps: { fetchImpl: async () => { throw new Error("offline"); } },
     });
@@ -282,7 +283,7 @@ test("login/verify: unknown credential is 404 PASSKEY_UNKNOWN; a registered pass
 test("GET /me/account and POST /me/sign: 401 without a JWT, 404 NO_CUSTODIAL_ACCOUNT for a legacy wallet JWT", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     assert.equal((await app.request("/me/account")).status, 401);
     assert.equal((await postJson(app, "/me/sign", { unsignedXdr: "AAAA" })).status, 401);
 
@@ -302,7 +303,7 @@ test("GET /me/account and POST /me/sign: 401 without a JWT, 404 NO_CUSTODIAL_ACC
 test("POST /me/sign refuses a transaction outside the signing policy with 403 and bad XDR with 400", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       accountReadyDeps: { fetchImpl: async () => { throw new Error("offline"); } },
     });
     const { token, walletAddress } = await registerWithPasskey(app);

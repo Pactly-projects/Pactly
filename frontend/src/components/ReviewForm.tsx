@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useAnnouncer } from "./Announcer";
 
 import { ApiError } from "../api/client";
 import { createBookingReview } from "../api/hooks";
 import type { ProviderReview } from "../api/types";
-import { signOut, type Session } from "../wallet";
+import { type Session } from "../wallet";
+import { useSession } from "../session/SessionProvider";
 
 /** Mirrors the backend's own cap (`services/reviews.ts`) so the counter and
  * the error sentence agree. */
@@ -22,10 +24,15 @@ export interface ReviewFormProps {
  * Plain language only, no wallet vocabulary; the second-submit refusal comes
  * from the backend (`REVIEW_EXISTS`) rather than being guessed here. */
 export function ReviewForm({ bookingId, session, onReviewed, onUnauthorized }: ReviewFormProps) {
+  const { signOut } = useSession();
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; alert?: boolean } | undefined>();
+  const { announce } = useAnnouncer();
+  useEffect(() => {
+    if (notice) announce(notice.text, notice.alert ? "assertive" : "polite");
+  }, [notice, announce]);
 
   async function submit(): Promise<void> {
     if (busy) return;
@@ -80,7 +87,7 @@ export function ReviewForm({ bookingId, session, onReviewed, onUnauthorized }: R
         {busy ? "Saving…" : "Leave a review"}
       </button>
       {notice && (
-        <p className={`booking-card__notice${notice.alert ? " booking-card__notice--alert" : ""}`} aria-live="polite">
+        <p className={`booking-card__notice${notice.alert ? " booking-card__notice--alert" : ""}`}>
           {notice.text}
         </p>
       )}

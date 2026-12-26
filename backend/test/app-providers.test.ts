@@ -10,7 +10,7 @@ import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { closeDatabase, openTestDatabase, seedCategory, seedProviderProfile } from "./helpers.js";
@@ -31,7 +31,7 @@ test("GET /categories returns every category", async () => {
   try {
     await seedCategory(result, "cat-1");
     await seedCategory(result, "cat-2");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/categories");
     assert.equal(response.status, 200);
     const body = (await response.json()) as { categories: Array<{ id: string }> };
@@ -47,7 +47,7 @@ test("GET /categories includes providerCount, approved providers only (Story 3.2
     const categoryId = await seedCategory(result, "cat-counted");
     await seedProviderProfile(result, { categoryId, isApproved: true });
     await seedProviderProfile(result, { categoryId, isApproved: false });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/categories");
     assert.equal(response.status, 200);
     const body = (await response.json()) as { categories: Array<{ id: string; providerCount: number }> };
@@ -71,7 +71,7 @@ test("GET /providers lists only approved providers as card objects, with the dep
     });
     await replaceFutureSlots(result.db, approvedId, [now + 900, now + 1800], now);
     await seedProviderProfile(result, { isApproved: false });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/providers");
     assert.equal(response.status, 200);
     const body = (await response.json()) as {
@@ -96,7 +96,7 @@ test("GET /providers?category=<slug> filters to that category's approved provide
     const other = await seedProviderProfile(result, { isApproved: true });
     await makeBookable(result, inCategory);
     await makeBookable(result, other);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/providers?category=consulting-cat-filter");
     assert.equal(response.status, 200);
     const body = (await response.json()) as { providers: Array<{ id: string }> };
@@ -113,7 +113,7 @@ test("GET /providers?category=<unknown-slug> gives 200 with an empty list, never
   const result = openTestDatabase();
   try {
     await seedProviderProfile(result, { isApproved: true });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/providers?category=does-not-exist");
     assert.equal(response.status, 200);
     const body = (await response.json()) as { providers: unknown[] };
@@ -134,7 +134,7 @@ test("GET /providers?q= filters by text search", async () => {
     const other = await seedProviderProfile(result, { isApproved: true, displayName: "Northside Barber" });
     await makeBookable(result, match);
     await makeBookable(result, other);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/providers?q=hair");
     assert.equal(response.status, 200);
     const body = (await response.json()) as { providers: Array<{ id: string }> };
@@ -156,7 +156,7 @@ test("GET /providers?format=a&format=b matches either format (repeated query par
     await makeBookable(result, inPerson);
     await makeBookable(result, video);
     await makeBookable(result, phone);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/providers?format=in_person&format=video");
     assert.equal(response.status, 200);
     const body = (await response.json()) as { providers: Array<{ id: string }> };
@@ -178,7 +178,7 @@ test("GET /providers?minPrice=&maxPrice= filters the price range", async () => {
     await makeBookable(result, mid);
     await makeBookable(result, low);
     await makeBookable(result, high);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/providers?minPrice=10000000&maxPrice=100000000");
     assert.equal(response.status, 200);
     const body = (await response.json()) as { providers: Array<{ id: string }> };
@@ -196,7 +196,7 @@ test("GET /providers?minPrice=not-a-number ignores the invalid param rather than
   try {
     const id = await seedProviderProfile(result, { isApproved: true, priceAmount: "5000000" });
     await makeBookable(result, id);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/providers?minPrice=not-a-number");
     assert.equal(response.status, 200);
     const body = (await response.json()) as { providers: Array<{ id: string }> };
@@ -216,7 +216,7 @@ test("GET /providers?maxDepositBps= filters the deposit cap, ignoring an out-of-
     const high = await seedProviderProfile(result, { isApproved: true, depositRateBps: 5000 });
     await makeBookable(result, low);
     await makeBookable(result, high);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const filtered = await app.request("/providers?maxDepositBps=3000");
     const filteredBody = (await filtered.json()) as { providers: Array<{ id: string }> };
@@ -245,7 +245,7 @@ test("GET /providers?when=24h / ?when=week filter availability; an unknown value
     const now = Math.floor(Date.now() / 1000);
     await replaceFutureSlots(result.db, soon, [now + 3600], now);
     await replaceFutureSlots(result.db, farOut, [now + 20 * 24 * 60 * 60], now);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const dayResponse = await app.request("/providers?when=24h");
     const dayBody = (await dayResponse.json()) as { providers: Array<{ id: string }> };
@@ -269,7 +269,7 @@ test("GET /providers/suggest?q= gives suggestions with counts; a short q gives a
   const result = openTestDatabase();
   try {
     await seedProviderProfile(result, { isApproved: true, displayName: "Marmara Hair Clinic", title: "Hair transplant" });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const short = await app.request("/providers/suggest?q=h");
     assert.equal(short.status, 200);
@@ -289,7 +289,7 @@ test("GET /providers/suggest?q= gives suggestions with counts; a short q gives a
 test("GET /providers/suggest is not captured by /providers/:id", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/providers/suggest?q=hair");
     assert.equal(response.status, 200);
     const body = (await response.json()) as Record<string, unknown>;
@@ -310,7 +310,7 @@ test("GET /providers/:id returns the public view for an approved provider, with 
       depositRateBps: 2000,
       cancellationWindowHours: 24,
     });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/providers/${id}`);
     assert.equal(response.status, 200);
     const body = (await response.json()) as Record<string, unknown>;
@@ -326,7 +326,7 @@ test("GET /providers/:id gives 404 PROVIDER_NOT_FOUND for an unapproved profile"
   const result = openTestDatabase();
   try {
     const id = await seedProviderProfile(result, { isApproved: false });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/providers/${id}`);
     assert.equal(response.status, 404);
     const body = (await response.json()) as { code: string };
@@ -339,7 +339,7 @@ test("GET /providers/:id gives 404 PROVIDER_NOT_FOUND for an unapproved profile"
 test("GET /providers/:id gives 404 PROVIDER_NOT_FOUND for an unknown id (same shape as unapproved)", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/providers/does-not-exist");
     assert.equal(response.status, 404);
     const body = (await response.json()) as { code: string };
@@ -361,7 +361,7 @@ test("GET /providers/:id only returns slots starting after now", async () => {
     // of its own) accepts both -- planting a genuinely past-relative-to-now
     // row without a second write path.
     await replaceFutureSlots(result.db, id, [past, future], now - 7200);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request(`/providers/${id}`);
     const body = (await response.json()) as { slots: number[] };
     assert.deepEqual(body.slots, [future]);
@@ -375,7 +375,7 @@ test("GET /me/provider returns the caller's own profile including while unapprov
   try {
     const walletAddress = "GHTTPPROVIDER1";
     await seedProviderProfile(result, { walletAddress, isApproved: false });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(walletAddress);
     const response = await app.request("/me/provider", { headers: { authorization: `Bearer ${token}` } });
     assert.equal(response.status, 200);
@@ -389,7 +389,7 @@ test("GET /me/provider returns the caller's own profile including while unapprov
 test("GET /me/provider gives 404 NOT_A_PROVIDER for a wallet with no profile", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt("GNOPROFILEWALLET");
     const response = await app.request("/me/provider", { headers: { authorization: `Bearer ${token}` } });
     assert.equal(response.status, 404);
@@ -403,7 +403,7 @@ test("GET /me/provider gives 404 NOT_A_PROVIDER for a wallet with no profile", a
 test("GET /me/provider gives 401 with no token", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/provider");
     assert.equal(response.status, 401);
   } finally {
@@ -415,7 +415,7 @@ test("GET /me/provider gives 401 for a tampered token, even for a wallet that ow
   const result = openTestDatabase();
   try {
     await seedProviderProfile(result, { walletAddress: "GHTTPTAMPERED1" });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/provider", { headers: { authorization: "Bearer not.a.realtoken" } });
     assert.equal(response.status, 401);
     const body = (await response.json()) as { code: string };
@@ -430,7 +430,7 @@ test("GET /me/provider gives 401 for an expired token, even for a wallet that ow
   try {
     const walletAddress = "GHTTPEXPIRED1";
     await seedProviderProfile(result, { walletAddress });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     // Issued as if two hours ago -- past the token's own one-hour TTL, so
     // it verifies as expired against the real, current clock below.
     const expiredToken = await sessionJwt(walletAddress, { now: () => new Date(Date.now() - 2 * 60 * 60 * 1000) });
@@ -448,7 +448,7 @@ test("PUT /me/provider/rules saves and returns the updated profile with the reco
   try {
     const walletAddress = "GHTTPRULES1";
     await seedProviderProfile(result, { walletAddress, priceAmount: "10000000", depositRateBps: 2000, cancellationWindowHours: 24 });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(walletAddress);
     const response = await app.request("/me/provider/rules", {
       method: "PUT",
@@ -469,7 +469,7 @@ test("PUT /me/provider/rules gives 400 INVALID_RULES with details, saving nothin
   try {
     const walletAddress = "GHTTPRULES2";
     await seedProviderProfile(result, { walletAddress, priceAmount: "10000000", depositRateBps: 2000, cancellationWindowHours: 24 });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(walletAddress);
     const response = await app.request("/me/provider/rules", {
       method: "PUT",
@@ -492,7 +492,7 @@ test("PUT /me/provider/rules gives 400 INVALID_RULES with details, saving nothin
 test("PUT /me/provider/rules gives 404 NOT_A_PROVIDER for a wallet with no profile", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt("GNOPROFILEWALLET2");
     const response = await app.request("/me/provider/rules", {
       method: "PUT",
@@ -512,7 +512,7 @@ test("PUT /me/provider/availability saves a valid set and returns it on the upda
   try {
     const walletAddress = "GHTTPAVAIL1";
     await seedProviderProfile(result, { walletAddress, sessionLengthMinutes: 50 });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(walletAddress);
     const now = Math.floor(Date.now() / 1000) + 3600;
     const boundarySlot = now - (now % 900) + 900; // next 15-minute boundary after now
@@ -534,7 +534,7 @@ test("PUT /me/provider/availability gives 400 INVALID_SLOTS with the offending v
   try {
     const walletAddress = "GHTTPAVAIL2";
     await seedProviderProfile(result, { walletAddress, sessionLengthMinutes: 50 });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(walletAddress);
     const pastSlot = Math.floor(Date.now() / 1000) - 3600;
     const response = await app.request("/me/provider/availability", {
@@ -558,7 +558,7 @@ test("PUT /me/provider/availability gives 400 INVALID_SLOTS with the offending v
 test("PUT /me/provider/availability gives 404 NOT_A_PROVIDER for a wallet with no profile", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt("GNOPROFILEWALLET3");
     const response = await app.request("/me/provider/availability", {
       method: "PUT",

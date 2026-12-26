@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { Account, Asset, Keypair, Networks, Operation, StrKey, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { resetUsdcAssetCacheForTests } from "../src/anchor/usdc.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { processEvent } from "../src/chain/event-worker.js";
@@ -303,7 +303,7 @@ test("a passkey confirmation and a server-side signature are recorded, under the
     const usdcIssuer = Keypair.random().publicKey();
     resetUsdcAssetCacheForTests();
     const tomlFetch = async () => new Response(`[[CURRENCIES]]\ncode="USDC"\nissuer="${usdcIssuer}"\n`);
-    const app = createApp(result.db, { escrowAdapter: adapter, localDepositDeps: { tomlFetch } });
+    const app = createTestApp(result.db, { escrowAdapter: adapter, localDepositDeps: { tomlFetch } });
     const auth = headers(await sessionJwt(wallet));
 
     const options = (await (await app.request("/auth/assertion/options", { method: "POST", headers: auth, body: "{}" })).json()) as {
@@ -339,7 +339,7 @@ test("a passkey confirmation and a server-side signature are recorded, under the
 test("every admin action is recorded", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db, { escrowAdapter: adapter, usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
+    const app = createTestApp(result.db, { escrowAdapter: adapter, usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
     const admin = headers(await sessionJwt(DISPUTE_RESOLVER_ADMIN_WALLET));
     const call = async (method: string, path: string, body: unknown = {}) => {
       const response = await app.request(path, { method, headers: admin, body: JSON.stringify(body) });
@@ -519,7 +519,7 @@ test("admins read a booking's full trail and the head; a party gets a reduced on
       appendAuditEntrySync(tx, { actorWallet: client, role: "server", action: "sign.server", txHash: "another" });
     });
 
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createTestApp(result.db, { escrowAdapter: adapter });
     const get = async (path: string, wallet: string) => {
       const response = await app.request(path, { headers: headers(await sessionJwt(wallet)) });
       return { status: response.status, body: (await response.json()) as { entries: Record<string, unknown>[]; head: unknown } };

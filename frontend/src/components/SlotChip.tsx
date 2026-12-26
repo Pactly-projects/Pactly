@@ -1,4 +1,6 @@
-import { formatSlotDayShort, formatSlotTime, formatSlotWithZone } from "../lib/time";
+import * as React from "react";
+import { formatSlotDayShort, formatSlotFullDay, formatSlotTime, formatSlotWithZone } from "../lib/time";
+import { useI18n } from "../i18n/I18nProvider";
 
 export interface SlotChipProps {
   startsAt: number;
@@ -24,6 +26,7 @@ export interface SlotChipProps {
  * Floor. This story only ever renders open slots -- nothing here is
  * "taken" yet (no booking exists that could hold one). */
 export function SlotChip({ startsAt, selected, onSelect, showDay, timeZone, reason, unbookableReason }: SlotChipProps) {
+  const { t } = useI18n();
   const activeReason = reason ?? unbookableReason ?? null;
   const isDisabled = Boolean(activeReason);
 
@@ -33,9 +36,12 @@ export function SlotChip({ startsAt, selected, onSelect, showDay, timeZone, reas
       ? `${formatSlotDayShort(startsAt)} ${formatSlotTime(startsAt)}`
       : formatSlotTime(startsAt);
 
+  const accessibleLabel = `${timeZone ? `${formatSlotFullDay(startsAt, timeZone)} · ${formatSlotWithZone(startsAt, timeZone)}` : `${showDay ? `${formatSlotDayShort(startsAt)} ` : ""}${formatSlotTime(startsAt)}`}${selected ? ", selected" : ""}${activeReason ? `, unavailable: ${activeReason}` : ""}`;
+
   return (
     <button
       type="button"
+      aria-label={accessibleLabel}
       className={`slot-chip tabular-nums${selected ? " slot-chip--selected" : ""}${isDisabled ? " slot-chip--unbookable" : ""}`}
       aria-pressed={selected ?? false}
       aria-disabled={isDisabled}
@@ -46,7 +52,7 @@ export function SlotChip({ startsAt, selected, onSelect, showDay, timeZone, reas
         }
       }}
     >
-      {activeReason ? `${formattedTime} (${activeReason})` : formattedTime}
+      {activeReason ? t("slot.unavailable", { time: formattedTime, reason: activeReason }) : formattedTime}
     </button>
   );
 }

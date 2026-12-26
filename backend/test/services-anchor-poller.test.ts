@@ -393,12 +393,12 @@ test("the runner polls an open anchor deposit", async () => {
   resetUsdcAssetCacheForTests();
   const result = openTestDatabase();
   try {
-    const { runRunnerTicksOnce } = await import("../src/runner.js");
+    const { runTestRunnerTicksOnce } = await import("./appHelper.js");
     const client = Keypair.random().publicKey();
     const state = { txStatus: "pending_anchor", calls: 0 };
     const fetchImpl = router(state);
     await openDeposit(result, client, fetchImpl);
-    await runRunnerTicksOnce(result.db, {
+    await runTestRunnerTicksOnce(result.db, {
       log: () => undefined,
       now: () => Date.now() + 20_000,
       anchorFetch: fetchImpl,
@@ -416,7 +416,7 @@ test("a second runner skips the anchor poll while the job lease is held", async 
   const result = openTestDatabase();
   try {
     const { tryAcquireJobLease } = await import("../src/db/jobs.js");
-    const { runRunnerTicksOnce } = await import("../src/runner.js");
+    const { runTestRunnerTicksOnce } = await import("./appHelper.js");
     const nowMs = Date.now();
     assert.equal(
       tryAcquireJobLease(result.db, {
@@ -433,7 +433,7 @@ test("a second runner skips the anchor poll while the job lease is held", async 
     const state = { txStatus: "pending_anchor", calls: 0 };
     await openDeposit(result, client, router(state));
     const before = state.calls;
-    await runRunnerTicksOnce(result.db, {
+    await runTestRunnerTicksOnce(result.db, {
       log: () => undefined,
       now: () => nowMs + 20_000,
       anchorFetch: router(state),
