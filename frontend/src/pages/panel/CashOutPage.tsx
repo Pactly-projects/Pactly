@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { BankIcon, StorefrontIcon } from "@phosphor-icons/react";
 
 import { ApiError } from "../../api/client";
+import { useAnnouncer } from "../../components/Announcer";
 import {
   getCashOut,
   requestCashOutAnchorChallenge,
@@ -56,10 +57,15 @@ function cashOutErrorMessage(error: unknown): string {
 }
 
 export function CashOutPage() {
+  const [signInError, setSignInError] = useState<string | undefined>(undefined);
   const { session, setSession, signOut } = useSession();
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; alert?: boolean } | undefined>();
+  const { announce } = useAnnouncer();
+  useEffect(() => {
+    if (notice) announce(notice.text, notice.alert ? "assertive" : "polite");
+  }, [notice, announce]);
   const [identity, setIdentity] = useState<{
     fields: Sep12Field[];
     existing: Record<string, unknown>;
@@ -297,7 +303,7 @@ export function CashOutPage() {
           )}
 
           {notice && (
-            <p className={`banner${notice.alert ? " banner--alert" : ""}`} role="status" aria-live="polite">
+            <p className={`banner${notice.alert ? " banner--alert" : ""}`} data-notice={notice.alert ? "alert" : "status"}>
               {notice.text}
             </p>
           )}

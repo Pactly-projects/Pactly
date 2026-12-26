@@ -12,6 +12,7 @@ import { TryAmount } from "../../components/TryAmount";
 import { shortenStellarId } from "../../lib/stellar";
 import { formatSlotDay, formatSlotTime } from "../../lib/time";
 import { SignInPanel } from "../../components/SignInPanel";
+import { useAnnouncer } from "../../components/Announcer";
 import { assertMoneyAction, signXdr, type Session } from "../../wallet";
 import { runTxPipeline } from "../../lib/txPipeline";
 import type { AdminDisputeListItem, DisputeOutcome } from "../../api/types";
@@ -53,6 +54,7 @@ function DisputeRow({
   onResolved: () => void;
   onUnauthorized: () => void;
 }) {
+  const { announce } = useAnnouncer();
   const [busy, setBusy] = useState<DisputeOutcome | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [hashCopied, setHashCopied] = useState(false);
@@ -61,6 +63,10 @@ function DisputeRow({
   const [providerTry, setProviderTry] = useState("");
   const { rate } = useTryRate();
   const resolvePending = dispute.pendingAction === "resolve";
+
+  useEffect(() => {
+    if (error) announce(error, "assertive");
+  }, [error, announce]);
 
   // Issue #131: an evidence hash is a stored value, never fetched or
   // interpreted as a URL (even one shaped like "https://...") -- it is only
@@ -91,6 +97,13 @@ function DisputeRow({
         submit: (signedXdr) => submitSignedTransaction(dispute.bookingId, signedXdr, session),
       });
       if (result.status === "done") {
+        announce(
+          outcome === "refund-client"
+            ? "Resolved. The client is refunded."
+            : outcome === "pay-provider"
+              ? "Resolved. The provider is paid."
+              : "Resolved. The deposit is split between both sides.",
+        );
         onResolved();
       } else if (result.failure.failureClass === "session-expired") {
         onUnauthorized();
@@ -164,7 +177,7 @@ function DisputeRow({
         )}
       </div>
       {resolvePending ? (
-        <p className="booking-card__notice" aria-live="polite">
+        <p className="booking-card__notice" data-notice="status">
           Waiting for the network to confirm.
         </p>
       ) : (
@@ -220,7 +233,7 @@ function DisputeRow({
         </div>
       )}
       {error && (
-        <p className="booking-card__notice booking-card__notice--alert" role="alert">
+        <p className="booking-card__notice booking-card__notice--alert" data-notice="alert">
           {error}
         </p>
       )}

@@ -4,6 +4,8 @@ import { ApiError } from "../api/client";
 import type { LocalDepositView } from "../api/types";
 import { TryAmount } from "./TryAmount";
 import { useTryRate } from "../api/hooks";
+import { useEffect } from "react";
+import { useAnnouncer } from "./Announcer";
 import { Sep12IdentityForm } from "../lib/sep12Identity";
 
 export interface LocalCurrencyPanelProps {
@@ -65,7 +67,15 @@ export function LocalCurrencyPanel({
   const { bankDetails, needsIdentity, fields, existing } = deposit;
   const interactive = deposit.rail === "sep24";
   const { currency, isFallback } = useTryRate();
+  const { announce } = useAnnouncer();
   const currencyLabel = isFallback ? "local currency" : currency;
+  useEffect(() => {
+    if (deposit.status === "failed") {
+      announce(deposit.reason ?? "The transfer did not go through. Nothing was taken -- try again.", "assertive");
+    } else {
+      announce(`${deposit.statusLabel}${deposit.stale ? " · last known status" : ""}`);
+    }
+  }, [deposit.status, deposit.statusLabel, deposit.stale, deposit.reason, announce]);
 
   // When the anchor needs identity information, show the generated form
   // instead of bank details. Once the fields are approved, the deposit
@@ -88,7 +98,7 @@ export function LocalCurrencyPanel({
 
   return (
     <div className="local-deposit">
-      <p className="local-deposit__status" aria-live="polite">
+      <p className="local-deposit__status" data-notice="status">
         {deposit.statusLabel}
         {deposit.stale ? " · last known status" : ""}
       </p>
@@ -107,7 +117,7 @@ export function LocalCurrencyPanel({
         {!interactive && bankDetails.reference && <CopyRow label="Reference" value={bankDetails.reference} />}
       </dl>
       {deposit.status === "failed" && (
-        <p className="local-deposit__reason" role="alert">
+        <p className="local-deposit__reason" data-notice="alert">
           {deposit.reason ?? "The transfer did not go through. Nothing was taken -- try again."}
         </p>
       )}
@@ -158,5 +168,5 @@ export function localDepositErrorMessage(error: unknown): string {
     }
     return error.message;
   }
-  return "Connection dropped. Your deposit is untouched.";
+  return "Connection dropped. Try again.";
 }

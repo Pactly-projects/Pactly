@@ -72,7 +72,7 @@ type VerifiedSessionsResponse = T.VerifiedSessionsResponse;
 export function useCashOutBalance(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.cashOutBalance(session?.walletAddress),
-    queryFn: () => apiGet<CashOutBalance>("/me/provider/cash-out/balance", session?.token),
+    queryFn: ({ signal }) => apiGet<CashOutBalance>("/me/provider/cash-out/balance", session?.token, { signal }),
     enabled: Boolean(session),
   });
 }
@@ -80,7 +80,7 @@ export function useCashOutBalance(session: Session | undefined) {
 export function useCashOuts(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.cashOuts(session?.walletAddress),
-    queryFn: () => apiGet<CashOutsResponse>("/me/provider/cash-outs", session?.token),
+    queryFn: ({ signal }) => apiGet<CashOutsResponse>("/me/provider/cash-outs", session?.token, { signal }),
     enabled: Boolean(session),
   });
 }

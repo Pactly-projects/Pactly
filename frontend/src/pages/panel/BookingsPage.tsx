@@ -6,7 +6,8 @@ import { StorefrontIcon } from "@phosphor-icons/react";
 import { ApiError } from "../../api/client";
 import { useDepositWeekTotals, useOwnProviderProfile, useProviderBookings } from "../../api/hooks";
 import { BookingActions } from "../../components/BookingActions";
-import { BookingCard, BALANCE_STATE_LABEL } from "../../components/BookingCard";
+import { BookingCard, getBalanceStateLabel } from "../../components/BookingCard";
+import { useI18n } from "../../i18n/I18nProvider";
 import { Countdown } from "../../components/Countdown";
 import { DeclineHoldButton } from "../../components/DeclineHoldButton";
 import { PageMasthead } from "../../components/PageMasthead";
@@ -77,6 +78,7 @@ function canDeclineHold(booking: ProviderBookingListItem): boolean {
  * so there is exactly one source of truth for the list itself.
  */
 export function BookingsPage() {
+  const { t } = useI18n();
   const { session, setSession, signOut } = useSession();
 
   const bookingsQuery = useProviderBookings(session);
@@ -226,7 +228,7 @@ export function BookingsPage() {
                       )}
                     </td>
                     <td className="tabular-nums">
-                      <TryAmount amount={booking.balance.amount} /> · {BALANCE_STATE_LABEL[booking.balanceState]}
+                      <TryAmount amount={booking.balance.amount} /> · {getBalanceStateLabel(booking.balanceState, t)}
                       {/* Review follow-up: lives in this cell, not
                        * `BookingActions`'s own Actions column, which renders
                        * nothing once the booking leaves `locked` -- exactly

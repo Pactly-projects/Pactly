@@ -41,6 +41,8 @@ import { ProviderHeader } from "../../components/ProviderHeader";
 import { Seal } from "../../components/Seal";
 import { TryAmount, useFormatTry } from "../../components/TryAmount";
 import { WalletAddressConfirm } from "../../components/WalletAddressConfirm";
+import { useAnnouncer } from "../../components/Announcer";
+import { useI18n } from "../../i18n/I18nProvider";
 import { ESCROW_UNAVAILABLE_CODE } from "../../lib/escrowConfirmation";
 import { formatFiatAmount, formatMoney } from "../../lib/money";
 import { providerPhotoSrc } from "../../lib/providerPhotos";
@@ -160,6 +162,11 @@ function identityDepositView(
 }
 
 export function BookingPage() {
+  const { t } = useI18n();
+  const { announce } = useAnnouncer();
+  const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const previousHoldRef = useRef(false);
+  const previousPhaseRef = useRef<string>("idle");
   const { providerId: routeProviderId, bookingId: resumeBookingId } = useParams<{
     providerId: string;
     bookingId: string;
@@ -254,8 +261,50 @@ export function BookingPage() {
     if (flowFatalError) flowFatalErrorRef.current?.focus();
   }, [flowFatalError]);
   useEffect(() => {
-    if (quoteError) quoteErrorRef.current?.focus();
-  }, [quoteError]);
+    if (quoteError) {
+      quoteErrorRef.current?.focus();
+      announce(quoteError, "assertive");
+    }
+  }, [quoteError, announce]);
+
+  useEffect(() => {
+    const hasHold = Boolean(hold);
+    if (hasHold && !previousHoldRef.current) {
+      announce("Slot held. Next step, pay the deposit by bank transfer.");
+      stepHeadingRef.current?.focus();
+    }
+    previousHoldRef.current = hasHold;
+  }, [hold, announce]);
+
+  useEffect(() => {
+    if (previousPhaseRef.current === phase) return;
+    previousPhaseRef.current = phase;
+    if (phase !== "idle") {
+      announce(escrowStateLabel(phase));
+    }
+    if (phase === "confirming-escrow" || phase === "deployed" || phase === "locked") {
+      stepHeadingRef.current?.focus();
+    }
+  }, [phase, announce]);
+
+  useEffect(() => {
+    if (flowNotice) announce(flowNotice);
+  }, [flowNotice, announce]);
+  useEffect(() => {
+    if (flowFatalError) announce(flowFatalError, "assertive");
+  }, [flowFatalError, announce]);
+  useEffect(() => {
+    if (localNotice) announce(localNotice);
+  }, [localNotice, announce]);
+  useEffect(() => {
+    if (holdError) announce(holdError.message, "assertive");
+  }, [holdError, announce]);
+  useEffect(() => {
+    if (holdEndedWhileIdle) announce("Your hold ended. Hold this slot again.", "assertive");
+  }, [holdEndedWhileIdle, announce]);
+  useEffect(() => {
+    if (holdCancelled) announce("Hold cancelled. The slot is free again.");
+  }, [holdCancelled, announce]);
 
   const titleShopName = hold?.provider.displayName ?? profile?.displayName ?? "Pactly";
   useEffect(() => {
@@ -690,10 +739,10 @@ export function BookingPage() {
           });
           return;
         }
-        setHoldError({ message: error.message || "Connection dropped. Your deposit is untouched." });
+        setHoldError({ message: error.message || t("common.connectionDropped") });
         return;
       }
-      setHoldError({ message: "Connection dropped. Your deposit is untouched." });
+      setHoldError({ message: t("common.connectionDropped") });
     }
   }
 
@@ -725,7 +774,7 @@ export function BookingPage() {
         return;
       }
       setHoldError({
-        message: error instanceof ApiError && error.message ? error.message : "Connection dropped. Your deposit is untouched.",
+        message: error instanceof ApiError && error.message ? error.message : t("common.connectionDropped"),
       });
     } finally {
       setCancellingHold(false);
@@ -761,9 +810,9 @@ export function BookingPage() {
         }
         return { fatal: false, message: error.message || "The wallet does not hold enough USDC for this deposit." };
       }
-      return { fatal: true, message: error.message || "Connection dropped. Your deposit is untouched." };
+      return { fatal: true, message: error.message || t("common.connectionDropped") };
     }
-    return { fatal: true, message: "Connection dropped. Your deposit is untouched." };
+    return { fatal: true, message: t("common.connectionDropped") };
   }
 
   function handleFlowError(error: unknown): void {
@@ -1389,7 +1438,7 @@ export function BookingPage() {
       {lockWalletConfirm && (
         <WalletAddressConfirm
           address={lockWalletConfirm.address}
-          confirmLabel={lockWalletConfirm.kind === "retry" ? "Confirm and continue signing" : "Confirm and lock"}
+          confirmLabel={lockWalletConfirm.kind === "retry" ? t("wallet.confirmAndContinueSigning") : t("wallet.confirmAndLock")}
           busy={busy}
           onConfirm={confirmLockWallet}
           onCancel={() => setLockWalletConfirm(undefined)}
@@ -1428,7 +1477,7 @@ export function BookingPage() {
               </div>
             )}
             {quoteError && (
-              <p ref={quoteErrorRef} className="banner banner--alert" role="alert" tabIndex={-1} style={{ marginTop: "var(--space-3)" }}>
+              <p ref={quoteErrorRef} className="banner banner--alert" data-notice="alert" tabIndex={-1} style={{ marginTop: "var(--space-3)" }}>
                 {quoteError}
               </p>
             )}
@@ -1466,13 +1515,13 @@ export function BookingPage() {
           </div>
 
           {needsSignIn && (
-            <div className="banner banner--alert" role="alert">
+            <div className="banner banner--alert" data-notice="alert">
               <p>Your session ended. Sign in again to continue.</p>
             </div>
           )}
 
           {holdError && (
-            <div className="banner banner--alert" role="alert">
+            <div className="banner banner--alert" data-notice="alert">
               <p>{holdError.message}</p>
               {holdError.message.includes("My bookings") && (
                 <p style={{ marginTop: "var(--space-3)" }}>
@@ -1493,7 +1542,7 @@ export function BookingPage() {
 
           {!hold && (
             <div className="booking-pay">
-              <p className="booking-step">Step 1 · Hold the slot</p>
+              <h2 className="booking-step">Step 1 · Hold the slot</h2>
               {holdEndedWhileIdle && (
                 <div className="banner" role="status">
                   <p>Your hold ended. Hold this slot again.</p>
@@ -1523,8 +1572,8 @@ export function BookingPage() {
 
           {hold && !isLocked && (
             <div className="booking-pay">
-              <p className="booking-step">Step 1 · Slot held{holdSecondsLeft !== undefined ? ` · ${formatCountdown(holdSecondsLeft)} left` : ""}</p>
-              <p className="booking-step">Step 2 · Pay the deposit by bank transfer</p>
+              <h2 ref={stepHeadingRef} tabIndex={-1} className="booking-step">Step 1 · Slot held{holdSecondsLeft !== undefined ? ` · ${formatCountdown(holdSecondsLeft)} left` : ""}</h2>
+              <h2 className="booking-step">Step 2 · Pay the deposit by bank transfer</h2>
               <p className="local-deposit__how">
                 Send the deposit in {currencyUnavailable ? "your anchor currency" : anchorCurrency} to the bank details below. Trustless Work holds it in escrow — not Pactly, not the provider.
               </p>
@@ -1556,7 +1605,7 @@ export function BookingPage() {
                 )}
                 {localReceived && (
                   <>
-                    <p className="booking-step">Step 3 · Lock the deposit</p>
+                    <h2 className="booking-step">Step 3 · Lock the deposit</h2>
                     {phase === "deploy-failed" ? (
                       <button type="button" className="button-primary" onClick={tryAgainAfterFailedDeploy} aria-label="Try again">
                         Try again
@@ -1578,7 +1627,7 @@ export function BookingPage() {
                   </>
                 )}
                 {localNotice && (
-                  <p className="escrow-lane__notice" aria-live="polite">
+                  <p className="escrow-lane__notice" data-notice="status">
                     {localNotice}
                   </p>
                 )}
@@ -1624,7 +1673,7 @@ export function BookingPage() {
                 {chainRefreshBusy ? "Checking chain…" : "Refresh status"}
               </button>
               {chainRefreshError && (
-                <p className="escrow-lane__notice--alert" role="alert">
+                <p className="escrow-lane__notice--alert" data-notice="alert">
                   {chainRefreshError}
                 </p>
               )}
@@ -1656,18 +1705,18 @@ export function BookingPage() {
                 />
               )}
               {phase === "reconciling-slow" && (
-                <p className="escrow-lane__notice" aria-live="polite">
+                <p className="escrow-lane__notice" data-notice="status">
                   This is taking longer than usual. Your deposit is safe; check My bookings shortly.
                 </p>
               )}
               {flowNotice && (
-                <p className="escrow-lane__notice" aria-live="polite">
+                <p className="escrow-lane__notice" data-notice="status">
                   {flowNotice}
                 </p>
               )}
               {escrowUnavailable && <EscrowConfirmation unavailableMessage={flowFatalError} />}
               {flowFatalError && !escrowUnavailable && (
-                <p ref={flowFatalErrorRef} className="escrow-lane__notice escrow-lane__notice--alert" role="alert" tabIndex={-1}>
+                <p ref={flowFatalErrorRef} className="escrow-lane__notice escrow-lane__notice--alert" data-notice="alert" tabIndex={-1}>
                   {flowFatalError}
                 </p>
               )}
@@ -1714,12 +1763,12 @@ export function BookingPage() {
                 </div>
               )}
               {rescheduleNotice && (
-                <p className="escrow-lane__notice" role="status">
+                <p className="escrow-lane__notice" data-notice="status">
                   {rescheduleNotice}
                 </p>
               )}
               {rescheduleError && (
-                <p className="escrow-lane__notice escrow-lane__notice--alert" role="alert">
+                <p className="escrow-lane__notice escrow-lane__notice--alert" data-notice="alert">
                   {rescheduleError}
                 </p>
               )}

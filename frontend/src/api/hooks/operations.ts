@@ -82,7 +82,7 @@ export function useAdminOperations(
   const query = params.toString();
   return useQuery({
     queryKey: ["admin", "operations", session?.walletAddress, query],
-    queryFn: () => apiGet<AdminOperationsResponse>(`/admin/operations${query ? `?${query}` : ""}`, session?.token),
+    queryFn: ({ signal }) => apiGet<AdminOperationsResponse>(`/admin/operations${query ? `?${query}` : ""}`, session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });

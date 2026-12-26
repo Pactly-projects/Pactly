@@ -10,7 +10,7 @@ const OWN_STAFF_KEY = (wallet: string | undefined) => ["own-staff", wallet] as c
 export function useOwnStaff(session: Session | undefined) {
   return useQuery({
     queryKey: OWN_STAFF_KEY(session?.walletAddress),
-    queryFn: () => apiGet<{ staff: OwnStaff[] }>("/me/provider/staff", session?.token),
+    queryFn: ({ signal }) => apiGet<{ staff: OwnStaff[] }>("/me/provider/staff", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });

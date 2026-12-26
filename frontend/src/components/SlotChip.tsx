@@ -1,5 +1,6 @@
 import * as React from "react";
 import { formatSlotDayShort, formatSlotFullDay, formatSlotTime, formatSlotWithZone } from "../lib/time";
+import { useI18n } from "../i18n/I18nProvider";
 
 export interface SlotChipProps {
   startsAt: number;
@@ -25,6 +26,7 @@ export interface SlotChipProps {
  * Floor. This story only ever renders open slots -- nothing here is
  * "taken" yet (no booking exists that could hold one). */
 export function SlotChip({ startsAt, selected, onSelect, showDay, timeZone, reason, unbookableReason }: SlotChipProps) {
+  const { t } = useI18n();
   const activeReason = reason ?? unbookableReason ?? null;
   const isDisabled = Boolean(activeReason);
 
@@ -50,7 +52,7 @@ export function SlotChip({ startsAt, selected, onSelect, showDay, timeZone, reas
         }
       }}
     >
-      {activeReason ? `${formattedTime} (${activeReason})` : formattedTime}
+      {activeReason ? t("slot.unavailable", { time: formattedTime, reason: activeReason }) : formattedTime}
     </button>
   );
 }

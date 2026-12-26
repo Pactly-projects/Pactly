@@ -71,9 +71,9 @@ type VerifiedSessionsResponse = T.VerifiedSessionsResponse;
 export function useOwnProviderApplication(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.application(session?.walletAddress),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       try {
-        const response = await apiGet<OwnProviderApplicationResponse>("/me/provider/application", session?.token);
+        const response = await apiGet<OwnProviderApplicationResponse>("/me/provider/application", session?.token, { signal });
         return response.application;
       } catch (error) {
         if (error instanceof ApiError && error.code === "NO_APPLICATION") {
@@ -132,7 +132,7 @@ export function useApplicationDepositPreview(
 export function useAdminApplications(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.admin.applications(session?.walletAddress),
-    queryFn: () => apiGet<AdminApplicationsResponse>("/admin/applications", session?.token),
+    queryFn: ({ signal }) => apiGet<AdminApplicationsResponse>("/admin/applications", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });

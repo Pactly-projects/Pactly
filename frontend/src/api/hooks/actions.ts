@@ -127,7 +127,7 @@ export function resolveDispute(
 export function useAdminDisputes(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.admin.disputes(session?.walletAddress),
-    queryFn: () => apiGet<AdminDisputesResponse>("/admin/disputes", session?.token),
+    queryFn: ({ signal }) => apiGet<AdminDisputesResponse>("/admin/disputes", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });
