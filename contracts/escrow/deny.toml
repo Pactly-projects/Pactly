@@ -21,3 +21,8 @@ allow = [
   "0BSD",
   "CDLA-Permissive-2.0",
 ]
+
+# The contract crate itself is `publish = false` and carries the repository
+# licence (MIT, see /LICENSE); only its dependencies are checked.
+[licenses.private]
+ignore = true
