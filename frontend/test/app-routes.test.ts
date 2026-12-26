@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { APP_ROUTES, matchAppRoute } from "../src/routes";
 import { NOT_FOUND_TITLE, NotFoundPage } from "../src/pages/not-found/NotFoundPage";
 import { MySavedShopsPage } from "../src/pages/my-saved-shops/MySavedShopsPage";
+import { SessionProvider } from "../src/session/SessionProvider";
 
 test("an unknown path matches the catch-all and renders the not-found page", () => {
   assert.equal(matchAppRoute("/definitely-not-a-page").path, "*");
@@ -47,7 +48,7 @@ test("the saved-shops path matches its route and renders the signed-out state", 
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(MemoryRouter, { initialEntries: ["/me/saved"] }, createElement(MySavedShopsPage)),
+        createElement(MemoryRouter, { initialEntries: ["/me/saved"] }, createElement(SessionProvider, null, createElement(MySavedShopsPage))),
       ),
     );
     assert.ok(html.includes("Saved shops"));
@@ -65,7 +66,7 @@ test("the saved-shops empty state links to discovery", () => {
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(MemoryRouter, { initialEntries: ["/me/saved"] }, createElement(MySavedShopsPage)),
+        createElement(MemoryRouter, { initialEntries: ["/me/saved"] }, createElement(SessionProvider, null, createElement(MySavedShopsPage))),
       ),
     );
     assert.ok(html.includes("No saved shops yet"));

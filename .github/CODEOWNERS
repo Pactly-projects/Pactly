@@ -1,11 +1,2 @@
-# Review ownership by area. Keep owners current when teams change.
-*                       @Pactly-projects/maintainers
-
-/contracts/             @Pactly-projects/contract
-/backend/               @Pactly-projects/backend
-/frontend/              @Pactly-projects/frontend
-/scripts/               @Pactly-projects/scripts
-/docs/                  @Pactly-projects/docs
-/.github/               @Pactly-projects/maintainers
-/CONTRIBUTING.md        @Pactly-projects/docs
-/README.md              @Pactly-projects/docs
+# Review ownership by area. The organisation has no teams yet, so no owners
+# are listed. Add `<path> @Pactly-projects/<team>` lines once teams exist.

@@ -15,6 +15,7 @@ export const APP_ROUTES: readonly AppRouteMeta[] = [
   { path: "/providers/apply", title: "List your shop · Pactly" },
   { path: "/providers/:id", title: "Shop · Pactly" },
   { path: "/book/:providerId", title: "Book · Pactly" },
+  { path: "/bookings/:bookingId/resume", title: "Book · Pactly", requiresSession: true },
   { path: "/proof/:id", title: "Escrow proof · Pactly" },
   { path: "/me/bookings", title: "My bookings · Pactly" },
   { path: "/me/events", title: "My events · Pactly" },
@@ -24,8 +25,11 @@ export const APP_ROUTES: readonly AppRouteMeta[] = [
   { path: "/panel/availability", title: "Availability · Pactly", requiresSession: true },
   { path: "/panel/bookings", title: "Provider bookings · Pactly", requiresSession: true },
   { path: "/panel/cash-out", title: "Cash out · Pactly", requiresSession: true },
+  { path: "/panel/staff", title: "Staff · Pactly", requiresSession: true },
   { path: "/admin/resolutions", title: "Resolutions · Pactly", requiresSession: true },
   { path: "/admin/applications", title: "Applications · Pactly", requiresSession: true },
+  { path: "/admin/review-reports", title: "Review reports · Pactly", requiresSession: true },
+  { path: "/admin/operations", title: "Operations · Pactly", requiresSession: true },
   { path: "*", title: "Page not found · Pactly" },
 ];
 

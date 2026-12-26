@@ -11,6 +11,7 @@
  * stops the ticks, checkpoints the write-ahead log and releases the lock.
  */
 import { createApp, type App } from "./app.js";
+import { AnchorCacheStore } from "./cache/store.js";
 import { config } from "./config.js";
 import { productionAppDependencies, productionRunnerDependencies } from "./composition.js";
 import { closeDatabase, openDatabase, type Db, type OpenDatabaseResult } from "./db/client.js";
@@ -75,10 +76,12 @@ export function boot(): Promise<BootedServer> {
             integrityIntervalMs: config.integrityCheckIntervalMinutes * 60_000,
           },
         });
+        console.info("[runner] started; see docs/runbooks/workers.md for scheduled-job checks");
         let shuttingDown = false;
         const app = createApp({
           ...productionAppDependencies(db),
           isShuttingDown: () => shuttingDown,
+          cacheStore: new AnchorCacheStore(sqlite),
         });
         const shutdown = createShutdown({
           runner,

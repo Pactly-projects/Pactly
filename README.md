@@ -10,7 +10,7 @@ A 14:00 consult at a hair clinic in Istanbul is a real hour. If the client does 
 
 Pactly is the booking marketplace for that appointment. You find the clinic, you pick the slot, you lock a deposit. The deposit is not sitting in Pactly and it is not sitting in the shop. [Trustless Work](https://www.trustlesswork.com/) deploys a single-release escrow on Stellar for that exact booking: the client funds and later approves, the shop is the receiver, Pactly is only the resolver if they open a dispute. The shop cannot pull early. We cannot siphon it. It moves when the appointment is marked complete and the client says yes, or it comes back if they cancel inside the window. Every booking links the contract on Stellar Expert and Trustless Work's own Escrow Viewer, so the proof is not a screenshot we made.
 
-The person doing this is not installing Freighter. They tap Continue with passkey. Face ID, through Stellar's [Passkey Kit](https://github.com/stellar/passkey-kit), creates a smart wallet and signs. No seed phrase, no wallet app. Every price on screen is in Turkish lira and the deposit is paid by a TRY bank transfer through the anchor (SEP-6); the USDC that actually sits in escrow is an implementation detail the client never sees.
+The person doing this is not installing Freighter. They tap Continue with passkey. Face ID, through Stellar's [Passkey Kit](https://github.com/stellar/passkey-kit), creates a smart wallet and signs. No seed phrase, no wallet app. Every price on screen is in Turkish lira and the deposit is paid by a TRY bank transfer through the anchor (SEP-6, with the interactive SEP-24 flow as a second rail); the USDC that actually sits in escrow is an implementation detail the client never sees.
 
 **Live:** [pactly-phi.vercel.app](https://pactly-phi.vercel.app) · **Code:** [github.com/CemAyyildiz/Pactly](https://github.com/CemAyyildiz/Pactly)  
 Genesis Track · Stellar testnet · USDC · Trustless Work · `tr-mock-anchor.fly.dev`
@@ -234,13 +234,13 @@ Seven steps a presenter can run through in about five minutes. Reset first (`npm
 
 1. **Discover** (no wallet) — open <http://localhost:5173> (the landing page) and tap **Explore providers**, or go straight to <http://localhost:5173/discover>. Browse categories (therapy, education, consulting, fitness and beauty); each provider card shows the deposit pill (amount + free-cancellation window) and its next open slots.
 2. **Provider profile** (no wallet) — open Marmara Hair Clinic's profile (`/providers/demo-marmara-hair-clinic`), the hero scenario. Pick a slot.
-3. **Hold → pay by bank transfer → Lock with Pactly** (**client passkey**) — on the booking screen (`/book/:providerId?slot=...`), review the summary in lira, then **Sign in and hold this slot** (Face ID / fingerprint). The first sign-in deploys a [Passkey Kit](https://github.com/stellar/passkey-kit) smart wallet (~20 s). **Pay the deposit by bank transfer** opens a SEP-6 deposit against the hackathon sandbox (`tr-mock-anchor.fly.dev`); once the transfer is received, **Lock with Pactly** deploys and funds the escrow. Every prompt is a passkey assertion, not Freighter.
+3. **Hold → pay by bank transfer → Lock with Pactly** (**client passkey**) — on the booking screen (`/book/:providerId?slot=...`), review the summary in lira, then **Sign in and hold this slot** (Face ID / fingerprint). The first sign-in deploys a [Passkey Kit](https://github.com/stellar/passkey-kit) smart wallet (~20 s). **Pay the deposit by bank transfer** opens a SEP-6 deposit against the hackathon sandbox (`tr-mock-anchor.fly.dev`), or a SEP-24 interactive deposit when the anchor only advertises the interactive server; once the transfer is received, **Lock with Pactly** deploys and funds the escrow. Every prompt is a passkey assertion, not Freighter.
 4. **My bookings** (**client wallet**) — <http://localhost:5173/me/bookings> shows the booking's escrow state (Funded) and balance state (unpaid) as two separate lines, plus the free-cancellation countdown.
 5. **Pay the balance** (**client wallet**) — still on `/me/bookings`, tap **Pay balance**. This signs a plain Stellar USDC payment straight to the provider (not an escrow action), independent of the deposit; the balance line moves to "paid through Pactly". As the provider at `/panel/bookings`, **Mark paid in person** is the alternative when a client pays in cash instead.
 6. **Complete → approve → release** (**provider wallet**, then **client wallet**, then **provider wallet**) — sign in as the provider at `/panel/bookings` and tap **Mark appointment complete**; sign in as the client at `/me/bookings` and tap **Approve**; back as the provider, tap **Release deposit**. Both sides read **Released** once the reconciler confirms it.
 7. **Resolution (optional branch)** (**either wallet**, then **Pactly's resolver wallet**) — before releasing, either side can tap **Open a dispute** on their own booking row; the screen states the booking-policy outcome in words first. Sign in with the wallet that is both listed in `PACTLY_ADMIN_WALLETS` and equal to `TRUSTLESS_WORK_PLATFORM_ADDRESS`, open `/admin/resolutions`, and resolve it. Both sides then read **Resolved**.
 
-The client never needs a wallet before step 3; the whole flow avoids implementation vocabulary (Soroban, trustline, SEP-6, milestone, hash and smart contract never appear on screen).
+The client never needs a wallet before step 3; the whole flow avoids implementation vocabulary (Soroban, trustline, SEP-6, SEP-24, milestone, hash and smart contract never appear on screen).
 
 ## Technical documentation
 
@@ -295,7 +295,7 @@ graph TD
 | Booking service | `backend/src/services/booking.ts` | Slot hold, persist predicted `contractId`, keep `escrow_state` and `balance_state` apart. |
 | Trustless Work adapter | `backend/src/escrow/trustless-work/` | Build unsigned XDR only. Role map: client = funder + approver, shop = receiver + release signer, Pactly = platform + dispute resolver. |
 | Reconciler | `backend/src/escrow/trustless-work/reconciler.ts` | Poll only contract ids we persisted. Derive funded / approved / disputed / released / resolved from TW's read model. |
-| Anchor client | `backend/src/anchor/` | `stellar.toml`, SEP-10, SEP-12, SEP-6 deposit, SEP-38 quote. USDC issuer comes from the toml, not a hardcoded constant. |
+| Anchor client | `backend/src/anchor/` | `stellar.toml`, SEP-10, SEP-12, SEP-6 deposit, SEP-24 interactive deposit, SEP-38 quote. USDC issuer comes from the toml, not a hardcoded constant. |
 | Balance payment | `backend/src/payments/stellar.ts` | Plain USDC payment shop-ward, separate from escrow, submitted on Soroban RPC. |
 | SQLite | `backend/src/db/` | Marketplace rows. Never invents escrow money state. |
 
@@ -305,11 +305,11 @@ graph TD
 |---|---|---|
 | [Passkey Kit](https://github.com/stellar/passkey-kit) | WebAuthn smart wallet on Soroban | Identity and every escrow signature. WASM `97ce0478…764e`. No Freighter. |
 | [Trustless Work](https://www.trustlesswork.com/) Core v2 | Soroban single-release escrow, `@trustless-work/escrow-js` | The deposit. One contract per booking, deployed at lock. |
-| Anchor `tr-mock-anchor.fly.dev` | SEP-1, SEP-10, SEP-12, SEP-6, SEP-38 | TRY in, USDC out, then the same Trustless Work lock. SEP-38 also feeds `GET /rate`, the TRY-per-USDC price every screen converts with. |
+| Anchor `tr-mock-anchor.fly.dev` | SEP-1, SEP-10, SEP-12, SEP-6, SEP-24, SEP-38 | TRY in, USDC out, then the same Trustless Work lock. SEP-38 also feeds `GET /rate`, the TRY-per-USDC price every screen converts with. |
 | Circle testnet USDC | Stellar Asset Contract | Escrow token. Issuer `GBBD47IF…FLA5`, SAC `CBIELTK6…DAMA`. |
 | Soroban RPC | `https://soroban-testnet.stellar.org` | Passkey submit / fee-bump, and the independent balance payment. |
 
-SEP-6 is the local-currency rail. SEP-10/12/38 exist to open that deposit honestly (auth, KYC auto-approve on the sandbox, a quote so TRY 2 dp and USDC 7 dp do not collide). We do not pretend SEP-24/31 are in the product.
+SEP-6 and SEP-24 are the local-currency rails. The backend chooses from what the anchor advertises (`TRANSFER_SERVER` and `TRANSFER_SERVER_SEP0024` in `stellar.toml`, plus the interactive `/info` document), preferring SEP-6 when both exist; `ANCHOR_DEPOSIT_RAIL=sep6|sep24` overrides that choice. SEP-24 opens the anchor-hosted page in a popup whose origin is checked against `ANCHOR_HOME_DOMAIN`, with status polling as the fallback. SEP-10/12/38 exist to open that deposit honestly (auth, KYC auto-approve on the sandbox, a quote so TRY 2 dp and USDC 7 dp do not collide). We do not pretend SEP-31 is in the product.
 
 ### Key design decisions and trade-offs
 
@@ -360,6 +360,32 @@ The client's response is held back until the upload succeeds. A short lease (`pa
 
 The long-form AD log is [`ARCHITECTURE-SPINE.md`](docs/bmad-output/planning-artifacts/architecture/architecture-Pactly-2026-09-16/ARCHITECTURE-SPINE.md). Escrow-runtime pages there predate the Trustless Work pivot; the diagram and tables above are the runtime.
 
+### Frontend tests: components, flows and the DOM harness
+
+`npm run -w frontend test` runs the unit tests, the i18n catalogue tests and the DOM component/flow tests. The DOM tests run with Node's test runner plus `jsdom` and React Testing Library; no browser is required. `npm test` at the repo root calls the same frontend tests after the contract tests.
+
+- `frontend/test/harness/register-dom.ts` installs `window`, `document`, `sessionStorage`, `navigator` and the other browser globals. It is preloaded by the test script (`--import ./test/harness/register-dom.ts`).
+- `frontend/test/harness/fakeApi.ts` replaces `fetch` at the network boundary. Register a route with `api.on("GET", "/bookings/:id", () => ({ body: fixture }))`; it records every request for assertions. Routes can return a status, headers (including `Retry-After`), a delay or a network error.
+- `frontend/test/harness/fixtures.ts` builds typed fixtures from `src/api/types.ts` (`makeProviderProfile`, `makeBookingView`, `makeAdminDispute`, ...).
+- `frontend/test/harness/fakeWallet.ts` swaps the passkey kit for a fake that can succeed, be cancelled or fail on each call (`createFakeWallet({ signXdr: "cancel" })`). The production seam is `setWalletAdapterForTests` in `src/wallet/index.ts`.
+- `frontend/test/harness/render.tsx` renders a page with the router, query client, language and announcer already wrapped (`renderWithProviders(<BookingPage />, { route, path, session, locale })`). Call `cleanupTestClients()` in `afterEach` so query timers do not keep the process alive.
+- `frontend/test/harness/timers.ts` provides controlled timers (`enableFakeTimers`, `advanceTimers`, `disableFakeTimers`) for countdown tests.
+- `frontend/test/harness/a11y.ts` contains the small accessibility audit used by the page tests (`auditAccessibility(container)`, `formatViolations`).
+
+A flow test looks like this:
+
+```tsx
+const api = setupApi() // api.on(...) routes
+const wallet = createFakeWallet({ signXdr: "ok" })
+renderWithProviders(<BookingPage />, { route: `/book/p1?slot=${FUTURE_SLOT}`, path: "/book/:providerId", session: TEST_SESSION })
+await screen.findByText(/Step 1 · Slot held/)
+fireEvent.click(await screen.findByRole("button", { name: "Get bank details" }))
+// assert the requests, focus and the text in the announcer's polite/assertive region
+assert.equal(document.querySelector('[data-announcer="polite"]')?.textContent, "Slot held. Next step, pay the deposit by bank transfer.")
+```
+
+The existing DOM suites are `frontend/test/dom/components.test.tsx` (lock button, state labels, deposit pill, countdown, language switch), `frontend/test/dom/flows.test.tsx` (hold and lock, cancelled passkey, expired hold, open and withdraw a dispute, provider release, admin resolve) and `frontend/test/dom/pages-a11y.test.tsx` (accessibility audit for the booking, my-bookings, panel bookings, apply and admin resolutions pages, plus the filter sheet focus trap). Request-layer behaviour (timeouts, aborts, failure classes, retries, `Retry-After`, idempotency keys, duplicate POST collapsing, the offline GET queue) is covered in `frontend/test/api-client.test.ts`. The bilingual catalogue tests are in `frontend/src/i18n/i18n.test.ts`, and `frontend/src/i18n/bare-literals.test.ts` guards the migrated components against new hard-coded copy.
+
 ### The pre-pivot Soroban contract
 
 `contracts/escrow/` is a hand-written Soroban escrow from before we switched to Trustless Work. **It is not deployed and nothing in the running app calls it.** Tests still run under `npm run contracts:test`. `backend/src/chain/` and `ESCROW_CONTRACT_ID` are the same leftover. `SOROBAN_RPC_URL` is live: balance payments and passkey fee-bumps use it.
@@ -386,7 +412,7 @@ Built against [`sprint-status.yaml`](docs/bmad-output/implementation-artifacts/s
 | Two-sided status panel, countdown, explorer link (Story 3.5) | **Built** | `escrow_state`/`balance_state` always shown separately; every proof point also links Trustless Work's own [Escrow Viewer](https://viewer.trustlesswork.com/) |
 | Complete → approve → release, dispute → resolve (Story 3.6) | **Built** | `backend/src/app.ts`'s `/bookings/:id/{complete,approve,release,dispute}` and `/admin/bookings/:id/resolve`, wired to `frontend/src/components/BookingActions.tsx` |
 | Paying the balance before the session (Story 3.7) | **Built** | The client pays the balance in USDC directly to the provider (`POST /bookings/:id/balance/pay`+`/submit`, a plain Stellar payment independent of the escrow — `backend/src/payments/stellar.ts`); the provider can mark it paid in person (`/bookings/:id/balance/mark-cash`); both panels show unpaid / paid through Pactly / paid in person |
-| Local-currency pay-in / cash-out via SEP-6 (Stories 2.2–2.4) | **Pay-in built; cash-out not built** | A client on the booking screen can pay the deposit in TRY via the hackathon sandbox (`tr-mock-anchor.fly.dev`): SEP-10 in their wallet, SEP-12 (auto-approved), SEP-6 deposit, then Lock with Pactly once the USDC lands. Provider cash-out (Story 2.3) is not built yet. |
+| Local-currency pay-in / cash-out via SEP-6 / SEP-24 (Stories 2.2–2.4) | **Pay-in built; cash-out not built** | A client on the booking screen can pay the deposit in TRY via the hackathon sandbox (`tr-mock-anchor.fly.dev`): SEP-10 in their wallet, SEP-12 (auto-approved), SEP-6 deposit or the SEP-24 interactive page, then Lock with Pactly once the USDC lands. Provider cash-out (Story 2.3) is not built yet. |
 | Trustless Work live compatibility, real operator key (Story 1.8) | **In progress** | The adapter and reconciler are built and unit-tested against a fake Trustless Work server; the API host is now verified reachable (see [Live status](#live-status)), but no lock, release or resolve has yet run against a real, accepted operator key on testnet |
 | Provider application + admin approval queue (Stories 4.1–4.2) | **Built** | "List your shop" (`/providers/apply`) collects the shop, session, TRY price, deposit rate and cancellation window; the applicant's panel opens at once with a pending banner; admins approve or reject with a reason at `/admin/applications` (`backend/src/services/providerApplications.ts`, 4 HTTP tests) |
 | Reviews, verified-session counter (Epic 4) | **Not built** | Vision-scoped, not started |
@@ -404,6 +430,8 @@ Do not auto-yield every lock. A 6-hour barber hold is not worth the risk; a 72-h
 
 ## Other commands
 
+If a booking, partner, worker, or database needs operator attention, start with the [operator runbooks](docs/runbooks/README.md).
+
 ```bash
 npm run -w backend seed:demo   # same seed data as demo:reset, without deleting the database first
 npm run build                  # type-check and build backend and frontend
@@ -411,8 +439,16 @@ npm test                       # contract tests, then any workspace tests
 npm run -w backend typecheck   # backend type-check only
 npm run contracts:test         # cargo test in contracts/escrow (the pre-pivot contract)
 npm run contracts:build        # release wasm build of the pre-pivot contract
+npm run contracts:fmt          # cargo fmt --check for contracts/escrow
+npm run contracts:clippy       # cargo clippy --all-targets -- -D warnings for contracts/escrow
+npm run contracts:gate         # build release wasm twice, check digest + size budget, write build report
+npm run contracts:quality      # fmt, clippy and the wasm gate in order
 npm run --silent setup:testnet # fund demo accounts/trustlines -- see scripts/README.md
 ```
+
+See [`contracts/escrow/README.md`](contracts/escrow/README.md) for the exact
+contract check commands, the wasm size budget, and how to regenerate the golden
+encoding fixtures.
 
 ## Stack
 
@@ -492,3 +528,11 @@ when deploying a different approved wallet build. The API checks the Wasm
 and live signer against the configured network. Use the Node backend with
 persistent SQLite so every instance sees challenges consumed by other
 requests. The Vercel snapshot adapter returns 503 for these two routes.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Booking lifecycle](docs/booking-lifecycle.md)
+- [Money and amounts](docs/money.md)
+- [Escrow contract boundary](docs/contract.md)
+- [Project summary](docs/PROJECT-SUMMARY.md)

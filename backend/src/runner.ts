@@ -24,10 +24,11 @@ import type { AnchorFetchLike } from "./anchor/http.js";
 import type { Db } from "./db/client.js";
 import { releaseJobLease } from "./db/jobs.js";
 import { buildJobRegistry, type JobDefinition } from "./jobs/registry.js";
+import type { NotificationTransport } from "./notifications/types.js";
 import { checkIntegrity, IntegrityCheckError, writeRotatingBackup } from "./db/maintenance.js";
 import { delayUntilNextAttempt, nextRunDelay, runJobUnderLease, type SchedulerOptions } from "./jobs/scheduler.js";
 
-export { ANCHOR_POLL_INTERVAL_MS, HOLD_EXPIRY_INTERVAL_MS, RECONCILER_INTERVAL_MS, TTL_KEEPER_INTERVAL_MS } from "./jobs/registry.js";
+export { ANCHOR_POLL_INTERVAL_MS, HOLD_EXPIRY_INTERVAL_MS, PAYMENT_RECONCILER_INTERVAL_MS, RECONCILER_INTERVAL_MS, TTL_KEEPER_INTERVAL_MS } from "./jobs/registry.js";
 
 /** The Trustless Work seams the reconciler job depends on. Production code
  * builds them in `composition.ts` from `config`. */
@@ -87,6 +88,12 @@ export interface RunnerDependencies {
   /** The native chain passes. Tests replace them. */
   runEventWorker: () => Promise<void>;
   runNativeReconciler: () => Promise<void>;
+  /** Issue #278: replaces the notification transport (tests). */
+  notificationTransport?: NotificationTransport;
+  notificationIntervalMs?: number;
+  paymentReconcilerIntervalMs?: number;
+  paymentReconcilerDeps?: import("./services/paymentReconciler.js").PaymentReconcilerDeps;
+  runPaymentReconciler?: () => Promise<void>;
   /** Replaces the registry's jobs (tests only: the registry is the one
    * place real jobs are declared). */
   jobs: JobDefinition[] | undefined;
@@ -199,6 +206,17 @@ function resolveRegistryJobs(dependencies: RunnerDependencies): JobDefinition[] 
       nativeContractId: dependencies.nativeContractId,
       runEventWorker: dependencies.runEventWorker,
       runNativeReconciler: dependencies.runNativeReconciler,
+      ...(dependencies.notificationTransport !== undefined ? { notificationTransport: dependencies.notificationTransport } : {}),
+      ...(dependencies.notificationIntervalMs !== undefined ? { notificationIntervalMs: dependencies.notificationIntervalMs } : {}),
+      ...(dependencies.paymentReconcilerIntervalMs !== undefined
+        ? { paymentReconcilerIntervalMs: dependencies.paymentReconcilerIntervalMs }
+        : {}),
+      ...(dependencies.paymentReconcilerDeps !== undefined
+        ? { paymentReconcilerDeps: dependencies.paymentReconcilerDeps }
+        : {}),
+      ...(dependencies.runPaymentReconciler !== undefined
+        ? { runPaymentReconciler: dependencies.runPaymentReconciler }
+        : {}),
     })
   );
 }

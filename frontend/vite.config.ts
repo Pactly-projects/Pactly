@@ -33,14 +33,21 @@ export default defineConfig({
     // provided type"). Dedupe onto this workspace's own 16.x install.
     dedupe: ["@stellar/stellar-sdk"],
   },
-  optimizeDeps: {
-    include: ["passkey-kit", "passkey-kit/storage"],
-  },
   build: {
+    // Issue #360: the embeddable widget is its own small entry next to the app.
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        embed: fileURLToPath(new URL("./embed.html", import.meta.url)),
+      },
+    },
     // Every lazy page becomes its own chunk; keep the size report in the
     // build output so a growing bundle is visible in CI logs.
     reportCompressedSize: true,
     chunkSizeWarningLimit: 500,
+  },
+  optimizeDeps: {
+    include: ["passkey-kit", "passkey-kit/storage"],
   },
   server: {
     port: 5173,

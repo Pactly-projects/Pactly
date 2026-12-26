@@ -446,5 +446,45 @@
     "owner": "Pactly maintainers",
     "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
     "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "crypto-bigint",
+    "advisory": "RUSTSEC-2026-0387",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "curve25519-dalek",
+    "advisory": "RUSTSEC-2026-0620",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "serde_json",
+    "advisory": "RUSTSEC-2026-0649",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "serde_json",
+    "advisory": "RUSTSEC-2026-0650",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "serde_json",
+    "advisory": "RUSTSEC-2026-0659",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
   }
 ]

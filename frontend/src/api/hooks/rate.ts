@@ -90,7 +90,7 @@ const FALLBACK_TRY_RATE: TryRate = {
 export function useTryRate(): TryRate {
   const query = useQuery({
     queryKey: queryKeys.rate(),
-    queryFn: () => apiGet<RateResponse>("/rate"),
+    queryFn: ({ signal }) => apiGet<RateResponse>("/rate", undefined, { signal }),
     staleTime: 60_000,
     retry: 1,
     select: (data): TryRate => {
@@ -117,4 +117,3 @@ export function useTryRate(): TryRate {
   });
   return query.data ?? FALLBACK_TRY_RATE;
 }
-

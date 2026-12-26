@@ -93,7 +93,7 @@ export function joinWaitlist(
 export function useIsShopSaved(providerProfileId: string | undefined, session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.isShopSaved(providerProfileId, session?.walletAddress),
-    queryFn: () => apiGet<IsShopSavedResponse>(`/providers/${providerProfileId}/saved`, session?.token),
+    queryFn: ({ signal }) => apiGet<IsShopSavedResponse>(`/providers/${providerProfileId}/saved`, session?.token, { signal }),
     enabled: Boolean(providerProfileId && session),
     retry: false,
   });
@@ -103,7 +103,7 @@ export function useIsShopSaved(providerProfileId: string | undefined, session: S
 export function useSavedShops(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.savedShops(session?.walletAddress),
-    queryFn: () => apiGet<SavedShopsResponse>("/me/saved-shops", session?.token),
+    queryFn: ({ signal }) => apiGet<SavedShopsResponse>("/me/saved-shops", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });

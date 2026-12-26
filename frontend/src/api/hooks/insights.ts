@@ -70,7 +70,7 @@ type VerifiedSessionsResponse = T.VerifiedSessionsResponse;
 export function useDepositWeekTotals(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.weekTotals(session?.walletAddress),
-    queryFn: () => apiGet<DepositWeekTotals>("/me/provider/deposit-week-totals", session?.token),
+    queryFn: ({ signal }) => apiGet<DepositWeekTotals>("/me/provider/deposit-week-totals", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });
@@ -81,9 +81,8 @@ export function useDepositWeekTotals(session: Session | undefined) {
 export function useVerifiedSessionBookings(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.verifiedSessions(session?.walletAddress),
-    queryFn: () => apiGet<VerifiedSessionsResponse>("/me/provider/verified-sessions", session?.token),
+    queryFn: ({ signal }) => apiGet<VerifiedSessionsResponse>("/me/provider/verified-sessions", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });
 }
-

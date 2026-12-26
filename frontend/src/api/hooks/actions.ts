@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiDelete, apiGet, apiPost, apiPut, ApiError } from "../client";
+import { apiDelete, apiGet, apiPost, apiPostNeedsIdentity, apiPut, ApiError } from "../client";
 import { queryKeys, STALE_TIMES, pollWhile } from "../keys";
 import { applyMutationInvalidations } from "../mutations";
 import type * as T from "../types";
@@ -11,6 +11,9 @@ type IntakeAnswer = T.IntakeAnswer;
 type AdminDisputesResponse = T.AdminDisputesResponse;
 type BalancePaymentBuildResponse = T.BalancePaymentBuildResponse;
 type BalancePaymentSubmitResponse = T.BalancePaymentSubmitResponse;
+type BalanceSwapBuildResponse = T.BalanceSwapBuildResponse;
+type BalanceSwapConvertibleAssetsResponse = T.BalanceSwapConvertibleAssetsResponse;
+type BalanceSwapSubmitResponse = T.BalanceSwapSubmitResponse;
 type BookingView = T.BookingView;
 type CategoriesResponse = T.CategoriesResponse;
 type CloseProviderDateResponse = T.CloseProviderDateResponse;
@@ -34,8 +37,10 @@ type ResolveDisputeResponse = T.ResolveDisputeResponse;
 type SubmitResponse = T.SubmitResponse;
 type SuggestResponse = T.SuggestResponse;
 type AnchorChallengeResponse = T.AnchorChallengeResponse;
+type CustomerIdentityResult = T.CustomerIdentityResult;
 type LocalDepositView = T.LocalDepositView;
 type OpenLocalDepositResponse = T.OpenLocalDepositResponse;
+type NeedsIdentityResult = T.NeedsIdentityResult;
 type AdminApplicationsResponse = T.AdminApplicationsResponse;
 type AdminProviderApplication = T.AdminProviderApplication;
 type DepositPreviewInput = T.DepositPreviewInput;
@@ -106,10 +111,12 @@ export function resolveDispute(
   outcome: DisputeOutcome,
   session: Session,
   assertionToken: string,
+  /** Issue #245: the two sides of a split, as smallest-unit integer strings. */
+  split?: { clientAmount: string; providerAmount: string },
 ): Promise<ResolveDisputeResponse> {
   return apiPost<ResolveDisputeResponse>(
     `/admin/bookings/${bookingId}/resolve`,
-    { outcome },
+    split === undefined ? { outcome } : { outcome, ...split },
     session.token,
     { assertionToken },
   );
@@ -120,7 +127,7 @@ export function resolveDispute(
 export function useAdminDisputes(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.admin.disputes(session?.walletAddress),
-    queryFn: () => apiGet<AdminDisputesResponse>("/admin/disputes", session?.token),
+    queryFn: ({ signal }) => apiGet<AdminDisputesResponse>("/admin/disputes", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });
@@ -142,6 +149,27 @@ export function buildBalancePayment(bookingId: string, session: Session): Promis
 
 export function submitBalancePayment(bookingId: string, signedXdr: string, session: Session): Promise<BalancePaymentSubmitResponse> {
   return apiPost<BalancePaymentSubmitResponse>(`/bookings/${bookingId}/balance/submit`, { signedXdr }, session.token);
+}
+
+/** Issue #257: quotes a strict-receive path payment that converts an asset
+ * the client holds into USDC equal to the booking's missing balance. The
+ * caller drives this build -> sign -> submit pair, just like
+ * `buildBalancePayment`/`submitBalancePayment`. */
+export function listBalanceSwapAssets(bookingId: string, session: Session): Promise<BalanceSwapConvertibleAssetsResponse> {
+  return apiGet<BalanceSwapConvertibleAssetsResponse>(`/bookings/${bookingId}/balance/swap/convertible-assets`, session.token);
+}
+
+export function buildBalanceSwap(
+  bookingId: string,
+  sourceAssets: Array<{ code: string; issuer: string }>,
+  session: Session,
+  assertionToken: string,
+): Promise<BalanceSwapBuildResponse> {
+  return apiPost<BalanceSwapBuildResponse>(`/bookings/${bookingId}/balance/swap`, { sourceAssets }, session.token, { assertionToken });
+}
+
+export function submitBalanceSwap(bookingId: string, signedXdr: string, session: Session): Promise<BalanceSwapSubmitResponse> {
+  return apiPost<BalanceSwapSubmitResponse>(`/bookings/${bookingId}/balance/swap/submit`, { signedXdr }, session.token);
 }
 
 /** The shop declines an unlocked hold on its own slot. */
@@ -241,7 +269,11 @@ export function openLocalDeposit(
   session: Session,
   quote?: QuoteResponse,
 ): Promise<OpenLocalDepositResponse> {
-  return apiPost<OpenLocalDepositResponse>(`/bookings/${bookingId}/deposit/local`, quote ? { quote } : {}, session.token);
+  return apiPostNeedsIdentity<OpenLocalDepositResponse>(
+    `/bookings/${bookingId}/deposit/local`,
+    quote ? { quote } : {},
+    session.token,
+  );
 }
 
 export function submitLocalDepositTrustline(
@@ -250,7 +282,31 @@ export function submitLocalDepositTrustline(
   session: Session,
   quote?: QuoteResponse,
 ): Promise<OpenLocalDepositResponse> {
-  return apiPost<OpenLocalDepositResponse>(`/bookings/${bookingId}/deposit/local/trustline`, { signedXdr, quote }, session.token);
+  return apiPostNeedsIdentity<OpenLocalDepositResponse>(
+    `/bookings/${bookingId}/deposit/local/trustline`,
+    { signedXdr, quote },
+    session.token,
+  );
+}
+
+export function openInteractiveLocalDeposit(
+  bookingId: string,
+  session: Session,
+  quote?: QuoteResponse,
+): Promise<OpenLocalDepositResponse> {
+  return apiPostNeedsIdentity<OpenLocalDepositResponse>(
+    `/bookings/${bookingId}/deposit/local/interactive`,
+    quote ? { quote } : {},
+    session.token,
+  );
+}
+
+export function retryLocalDeposit(bookingId: string, session: Session): Promise<OpenLocalDepositResponse> {
+  return apiPostNeedsIdentity<OpenLocalDepositResponse>(
+    `/bookings/${bookingId}/deposit/local/retry`,
+    {},
+    session.token,
+  );
 }
 
 export function getLocalDeposit(bookingId: string, session: Session): Promise<LocalDepositView> {
@@ -261,3 +317,25 @@ export function simulateLocalDeposit(bookingId: string, session: Session): Promi
   return apiPost<LocalDepositView>(`/bookings/${bookingId}/deposit/local/simulate`, {}, session.token);
 }
 
+// ---------------------------------------------------------------------------
+// Issue #258: SEP-12 customer identity fields for local-currency deposits.
+// ---------------------------------------------------------------------------
+
+export function getLocalDepositIdentity(
+  bookingId: string,
+  session: Session,
+): Promise<CustomerIdentityResult> {
+  return apiGet<CustomerIdentityResult>(`/bookings/${bookingId}/deposit/local/identity`, session.token);
+}
+
+export function submitLocalDepositIdentity(
+  bookingId: string,
+  fields: Record<string, string>,
+  session: Session,
+): Promise<NeedsIdentityResult | LocalDepositView | OpenLocalDepositResponse> {
+  return apiPostNeedsIdentity<NeedsIdentityResult | LocalDepositView | OpenLocalDepositResponse>(
+    `/bookings/${bookingId}/deposit/local/identity`,
+    { fields },
+    session.token,
+  );
+}

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useAnnouncer } from "./Announcer";
 
 import { ApiError } from "../api/client";
 import { createBookingReview } from "../api/hooks";
@@ -28,6 +29,10 @@ export function ReviewForm({ bookingId, session, onReviewed, onUnauthorized }: R
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; alert?: boolean } | undefined>();
+  const { announce } = useAnnouncer();
+  useEffect(() => {
+    if (notice) announce(notice.text, notice.alert ? "assertive" : "polite");
+  }, [notice, announce]);
 
   async function submit(): Promise<void> {
     if (busy) return;
@@ -82,7 +87,7 @@ export function ReviewForm({ bookingId, session, onReviewed, onUnauthorized }: R
         {busy ? "Saving…" : "Leave a review"}
       </button>
       {notice && (
-        <p className={`booking-card__notice${notice.alert ? " booking-card__notice--alert" : ""}`} aria-live="polite">
+        <p className={`booking-card__notice${notice.alert ? " booking-card__notice--alert" : ""}`}>
           {notice.text}
         </p>
       )}
