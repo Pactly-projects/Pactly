@@ -14,6 +14,7 @@ import { parse } from "smol-toml";
 
 import { outboundFetch } from "../http/outbound.js";
 import { AnchorDiscoveryError } from "./errors.js";
+import { systemClock } from "../clock.js";
 import type { AnchorCacheStore } from "../cache/store.js";
 
 const STELLAR_TOML_PATH = "/.well-known/stellar.toml";
@@ -154,7 +155,7 @@ export async function discoverAnchorSepEndpoints(
   store?: AnchorCacheStore,
 ): Promise<AnchorSepEndpoints> {
   const tomlKey = `stellar-toml:${homeDomain}`;
-  const nowMs = Date.now();
+  const nowMs = systemClock.nowMs();
 
   if (store) {
     const lookup = store.lookup(tomlKey, nowMs);

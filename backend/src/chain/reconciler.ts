@@ -7,6 +7,7 @@
  * idempotency record, so a state learned from storage is not applied again
  * when the event arrives, and the reverse order is a duplicate.
  */
+import { systemClock, type Clock } from "../clock.js";
 import {
   getBookingById,
   getReconcilableBookings,
@@ -46,6 +47,7 @@ export interface NativeReconcilerDeps {
   /** Native bookings are those whose persisted contract id equals this. */
   nativeContractId: string;
   batchSize?: number;
+  clock?: Clock;
   now?: number;
   log?: (message: string) => void;
 }
@@ -122,8 +124,9 @@ async function candidatesFor(deps: NativeReconcilerDeps): Promise<ReconcilableBo
 
 export async function runNativeReconcilerOnce(deps: NativeReconcilerDeps): Promise<NativeReconcilerResult> {
   const log = deps.log ?? defaultLog;
+  const clock = deps.clock ?? systemClock;
   const batchSize = Math.min(deps.batchSize ?? MAX_GET_BOOKINGS, MAX_GET_BOOKINGS);
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const now = deps.now ?? clock.nowSeconds();
   const result: NativeReconcilerResult = { applied: 0, unchanged: 0, anomalies: 0, failed: 0 };
   const candidates = await candidatesFor(deps);
 
@@ -172,6 +175,7 @@ export async function runNativeReconcilerOnce(deps: NativeReconcilerDeps): Promi
           amount: read.booking.amount,
         },
         log,
+        { clock },
       );
       recordEscrowReconciledAtSync(deps.db, bookingId, deps.nativeContractId, now);
       if (outcome === "applied") result.applied += 1;

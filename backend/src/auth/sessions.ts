@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, eq, inArray, isNotNull, isNull, lte } from "drizzle-orm";
+import { systemClock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { pactlySessions, rotatedRenewals } from "../db/schema.js";
 import { issuePactlyJwt, JWT_TTL_SECONDS } from "./challenge.js";
@@ -40,7 +41,7 @@ export async function createPactlySession(
   db: Db,
   walletAddress: string,
   userAgent?: string,
-  now = Date.now(),
+  now: number = systemClock.nowMs(),
 ): Promise<{ token: string; renewalToken: string; sessionId: string; walletAddress: string; expiresAt: number }> {
   const sessionId = randomUUID();
   const renewalToken = newRenewalToken();
@@ -62,7 +63,7 @@ export async function createPactlySession(
 }
 
 /** The active row is checked for every protected request, including money actions. */
-export function touchPactlySession(db: Db, sessionId: string, walletAddress: string, now = Date.now()): boolean {
+export function touchPactlySession(db: Db, sessionId: string, walletAddress: string, now: number = systemClock.nowMs()): boolean {
   const row = db.select().from(pactlySessions).where(and(eq(pactlySessions.id, sessionId), eq(pactlySessions.walletAddress, walletAddress))).get();
   if (!row || row.revokedAt !== null) return false;
   if (now - row.lastSeenAt >= SESSION_IDLE_SECONDS * 1000) {
@@ -74,7 +75,7 @@ export function touchPactlySession(db: Db, sessionId: string, walletAddress: str
   return updated.changes > 0;
 }
 
-export function revokePactlySession(db: Db, sessionId: string, walletAddress: string, now = Date.now()): boolean {
+export function revokePactlySession(db: Db, sessionId: string, walletAddress: string, now: number = systemClock.nowMs()): boolean {
   const result = db.update(pactlySessions).set({ revokedAt: now })
     .where(and(eq(pactlySessions.id, sessionId), eq(pactlySessions.walletAddress, walletAddress), isNull(pactlySessions.revokedAt))).run();
   return result.changes > 0;
@@ -88,7 +89,7 @@ export function listPactlySessions(db: Db, walletAddress: string, currentId: str
 }
 
 /** A spent token is retained so even an old retry after a lost response revokes the session. */
-export async function rotatePactlySession(db: Db, renewalToken: string, now = Date.now()) {
+export async function rotatePactlySession(db: Db, renewalToken: string, now: number = systemClock.nowMs()) {
   if (typeof renewalToken !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(renewalToken)) throw new RenewalError();
   const oldHash = hash(renewalToken);
   const nextToken = newRenewalToken();
@@ -116,7 +117,7 @@ export async function rotatePactlySession(db: Db, renewalToken: string, now = Da
     renewalToken: nextToken, expiresAt: now + JWT_TTL_SECONDS * 1000 };
 }
 
-export function revokeIdlePactlySessions(db: Db, now = Date.now()): number {
+export function revokeIdlePactlySessions(db: Db, now: number = systemClock.nowMs()): number {
   const result = db.update(pactlySessions).set({ revokedAt: now })
     .where(and(isNull(pactlySessions.revokedAt), lte(pactlySessions.lastSeenAt, now - SESSION_IDLE_SECONDS * 1000))).run();
   return result.changes;

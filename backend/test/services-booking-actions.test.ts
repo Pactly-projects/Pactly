@@ -15,6 +15,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Account, Keypair, Networks, Operation, StrKey, TransactionBuilder } from "@stellar/stellar-sdk";
 
+import { createFakeClock } from "../src/clock.js";
 import {
   BookingEscrowStateError,
   InvalidSplitResolutionError,
@@ -650,39 +651,72 @@ test("submitSignedTransaction refuses a dispute built in time but submitted afte
 test("openDispute: suggested outcome follows the cancellation policy (who cancels decides)", async () => {
   const result = openTestDatabase();
   try {
-    const now = Math.floor(Date.now() / 1000);
+    const clock = createFakeClock(1_700_000_000_000);
     const adapter: EscrowAdapter = {
       ...unreachableEscrowAdapter(),
       startDispute: async () => ({ unsignedXdr: "x", txHash: `h-${Math.random()}` }),
     };
 
-    const providerCancel = await seedLockedBooking(result, { lifecycleAction: "funded" });
-    const providerCancelResult = await openDispute(result.db, providerCancel.bookingId, providerCancel.providerWalletAddress, "provider-cancel", adapter, now);
+    const providerCancel = await seedLockedBooking(result, {
+      lifecycleAction: "funded",
+      slotStartsAt: clock.nowSeconds() - 3600,
+    });
+    const providerCancelResult = await openDispute(
+      result.db,
+      providerCancel.bookingId,
+      providerCancel.providerWalletAddress,
+      "provider-cancel",
+      adapter,
+      clock.nowSeconds(),
+    );
     assert.equal(providerCancelResult.suggestedOutcome, "refund-client");
 
-    const noShow = await seedLockedBooking(result, { lifecycleAction: "funded", cancelDeadline: now - 3600 });
-    const noShowResult = await openDispute(result.db, noShow.bookingId, noShow.providerWalletAddress, "client-no-show", adapter, now);
+    const noShow = await seedLockedBooking(result, {
+      lifecycleAction: "funded",
+      slotStartsAt: clock.nowSeconds() - 3600,
+      cancelDeadline: clock.nowSeconds() - 3600,
+    });
+    const noShowResult = await openDispute(
+      result.db,
+      noShow.bookingId,
+      noShow.providerWalletAddress,
+      "client-no-show",
+      adapter,
+      clock.nowSeconds(),
+    );
     assert.equal(noShowResult.suggestedOutcome, "pay-provider");
 
-    const clientCancelBeforeDeadline = await seedLockedBooking(result, { lifecycleAction: "funded", cancelDeadline: now + 3600 });
-    const beforeResult = await openDispute(
+    // Advance the fake clock across the exact cancelDeadline boundary.
+    const deadline = clock.nowSeconds() + 3600;
+    const clientCancelAtDeadline = await seedLockedBooking(result, {
+      lifecycleAction: "funded",
+      slotStartsAt: deadline + 24 * 3600,
+      cancelDeadline: deadline,
+    });
+    clock.setSeconds(deadline);
+    const atDeadlineResult = await openDispute(
       result.db,
-      clientCancelBeforeDeadline.bookingId,
-      clientCancelBeforeDeadline.clientWalletAddress,
+      clientCancelAtDeadline.bookingId,
+      clientCancelAtDeadline.clientWalletAddress,
       "client-cancel",
       adapter,
-      now,
+      clock.nowSeconds(),
     );
-    assert.equal(beforeResult.suggestedOutcome, "refund-client", "before the deadline, the client's cancellation refunds in full");
+    assert.equal(atDeadlineResult.suggestedOutcome, "refund-client", "at or before the deadline, the client's cancellation refunds in full");
 
-    const clientCancelAfterDeadline = await seedLockedBooking(result, { lifecycleAction: "funded", cancelDeadline: now - 3600 });
+    const clientCancelAfterDeadline = await seedLockedBooking(result, {
+      lifecycleAction: "funded",
+      slotStartsAt: deadline + 24 * 3600,
+      cancelDeadline: deadline,
+    });
+    clock.advanceSeconds(1);
     const afterResult = await openDispute(
       result.db,
       clientCancelAfterDeadline.bookingId,
       clientCancelAfterDeadline.clientWalletAddress,
       "client-cancel",
       adapter,
-      now,
+      clock.nowSeconds(),
     );
     assert.equal(afterResult.suggestedOutcome, "pay-provider", "after the deadline, the full deposit is suggested for the provider");
   } finally {

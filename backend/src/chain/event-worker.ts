@@ -9,6 +9,7 @@
  * `(booking_id, event_type)`), then advance the cursor -- so a restart
  * resumes from where it left off rather than from the first ledger.
  */
+import { systemClock, type Clock } from "../clock.js";
 import { logger } from "../observability/logger.js";
 import { getCursor, setCursor } from "../db/cursor.js";
 import { getBookingById, recordVerifiedSessionCountedSync, updateEscrowStateSync } from "../db/bookings.js";
@@ -64,6 +65,7 @@ export interface ProcessEventDeps {
    * insert and the escrow-state write (see event-worker.test.ts's atomic
    * transaction test); the real writer is always {@link updateEscrowStateSync}. */
   updateEscrowState?: (tx: DbOrTx, bookingId: string, escrowState: EscrowState) => void;
+  clock?: Clock;
 }
 
 /** Applies one event, at most once. Returns which of the three I/O-matrix
@@ -85,12 +87,14 @@ export async function processEvent(
   deps: ProcessEventDeps = {},
 ): Promise<ProcessEventOutcome> {
   const updateEscrowState = deps.updateEscrowState ?? updateEscrowStateSync;
+  const clock = deps.clock ?? systemClock;
   const booking = await getBookingById(db, event.bookingId);
 
   // Synchronous throughout, per better-sqlite3's transaction contract: an
   // `await` inside this callback would let the driver COMMIT before the
   // awaited write actually ran.
   const isNew = auditedTransaction(db, (tx) => {
+    const nowMs = clock.nowMs();
     const inserted = insertProcessedEventIfNewSync(tx, {
       bookingId: event.bookingId,
       eventType: event.eventType,
@@ -98,7 +102,7 @@ export async function processEvent(
       ledger: event.ledger,
       eventId: event.id,
       isAnomaly: booking === undefined,
-      processedAt: Date.now(),
+      processedAt: nowMs,
     });
     if (inserted && booking) {
       updateEscrowState(tx, event.bookingId, escrowStateForChainEvent(event));
@@ -107,7 +111,7 @@ export async function processEvent(
       // outcome, not a completed appointment. The booking-level marker keeps
       // a replay or a second reconciler from counting it twice.
       if (event.eventType === "released") {
-        recordVerifiedSessionCountedSync(tx, event.bookingId, booking.providerProfileId, Math.floor(Date.now() / 1000));
+        recordVerifiedSessionCountedSync(tx, event.bookingId, booking.providerProfileId, clock.nowSeconds());
       }
     }
     if (inserted) {
@@ -117,6 +121,7 @@ export async function processEvent(
         action: `chain.${event.eventType}`,
         target: { type: "booking", id: event.bookingId },
         detail: { amount: event.amount.toString(), ledgerSeq: String(event.ledger) },
+        createdAt: nowMs,
       });
     }
     return inserted;
@@ -147,15 +152,16 @@ export interface EventWorkerDeps {
   db: Db;
   fetchEvents: FetchEvents;
   log?: (message: string) => void;
+  clock?: Clock;
 }
 
-function recordAnomaly(db: Db, anomaly: ChainEventAnomaly, log: (message: string) => void): boolean {
+function recordAnomaly(db: Db, anomaly: ChainEventAnomaly, log: (message: string) => void, clock: Clock): boolean {
   const inserted = insertChainEventAnomalyIfNewSync(db, {
     eventId: anomaly.id,
     ledger: anomaly.ledger,
     reason: anomaly.reason,
     ...(anomaly.bookingId ? { bookingId: anomaly.bookingId } : {}),
-    firstSeenAt: Date.now(),
+    firstSeenAt: clock.nowMs(),
   });
   if (inserted) log(`[event-worker] anomaly: ${anomaly.reason} event at ledger ${anomaly.ledger} (event id ${anomaly.id})`);
   return inserted;
@@ -174,19 +180,20 @@ export interface RunEventWorkerResult {
  * a real temporary database. */
 export async function runEventWorkerOnce(deps: EventWorkerDeps): Promise<RunEventWorkerResult> {
   const { db, fetchEvents, log = defaultLog } = deps;
+  const clock = deps.clock ?? systemClock;
   const cursor = await getCursor(db);
   const { events, anomalies: decodeAnomalies = [], cursor: nextCursor } = await fetchEvents(cursor);
 
   let applied = 0;
   let duplicates = 0;
-  let anomalies = decodeAnomalies.reduce((count, anomaly) => count + (recordAnomaly(db, anomaly, log) ? 1 : 0), 0);
+  let anomalies = decodeAnomalies.reduce((count, anomaly) => count + (recordAnomaly(db, anomaly, log, clock) ? 1 : 0), 0);
   for (const event of events) {
-    const outcome = await processEvent(db, event, log);
+    const outcome = await processEvent(db, event, log, { clock });
     if (outcome === "applied") applied += 1;
     else if (outcome === "duplicate") duplicates += 1;
     else anomalies += 1;
   }
 
-  await setCursor(db, nextCursor);
+  await setCursor(db, nextCursor, clock.nowMs());
   return { applied, duplicates, anomalies, cursor: nextCursor };
 }

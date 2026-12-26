@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { StrKey } from "@stellar/stellar-sdk";
 
 import { createApp } from "../src/app.js";
+import { createFakeClock, type Clock } from "../src/clock.js";
 import { config } from "../src/config.js";
 import { issueMoneyAssertionToken } from "../src/auth/assertion.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
@@ -51,9 +52,9 @@ const FAKE_USDC_DEPS = { resolveUsdcAsset: async () => ({ contractId: "CUSDCFAKE
  * build route requires (issue #13) -- the route-level gate is exercised on
  * its own in `app-money-assertion.test.ts`; the rest of this file is about
  * what happens *after* the gate. */
-async function authHeader(walletAddress: string): Promise<Record<string, string>> {
-  const token = await sessionJwt(walletAddress);
-  const assertionToken = await sessionAssertion(walletAddress);
+async function authHeader(walletAddress: string, clock?: Clock): Promise<Record<string, string>> {
+  const token = await sessionJwt(walletAddress, clock ? { clock } : {});
+  const assertionToken = await sessionAssertion(walletAddress, clock ? { clock } : {});
   return { authorization: `Bearer ${token}`, "x-pactly-assertion": assertionToken };
 }
 
@@ -514,19 +515,18 @@ test("POST /bookings/:id/submit gives 409 XDR_MISMATCH for a well-formed but unr
 test("POST /bookings/:id/lock gives 409 HOLD_EXPIRED once the hold's own clock has passed", async () => {
   const result = openTestDatabase();
   try {
+    const clock = createFakeClock(1_700_000_000_000);
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
-    const now = Math.floor(Date.now() / 1000);
-    const slotStartsAt = now + 3600;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], now);
+    const slotStartsAt = clock.nowSeconds() + 3600;
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
     const clientWalletAddress = "GOWNERWALLETHOLDEXP";
-    const hold = await holdSlot(result.db, { providerProfileId, clientWalletAddress, slotStartsAt }, { ...FAKE_USDC_DEPS, now });
+    const hold = await holdSlot(result.db, { providerProfileId, clientWalletAddress, slotStartsAt }, { ...FAKE_USDC_DEPS, clock });
 
-    const { bookings } = await import("../src/db/schema.js");
-    const { eq } = await import("drizzle-orm");
-    await result.db.update(bookings).set({ holdExpiresAt: now - 1 }).where(eq(bookings.id, hold.bookingId));
+    // Advance the fake clock past the 10-minute hold window (still inside JWT TTL).
+    clock.advanceSeconds(601);
 
-    const app = createApp(result.db);
-    const headers = { ...(await authHeader(clientWalletAddress)), "content-type": "application/json" };
+    const app = createApp(result.db, { clock });
+    const headers = { ...(await authHeader(clientWalletAddress, clock)), "content-type": "application/json" };
 
     const lockResponse = await app.request(`/bookings/${hold.bookingId}/lock`, { method: "POST", headers });
     assert.equal(lockResponse.status, 409);
@@ -539,24 +539,29 @@ test("POST /bookings/:id/lock gives 409 HOLD_EXPIRED once the hold's own clock h
 test("POST /bookings/:id/fund does not expire when a deploy contract id is already persisted", async () => {
   const result = openTestDatabase();
   try {
+    const clock = createFakeClock(1_700_000_000_000);
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
-    const now = Math.floor(Date.now() / 1000);
-    const slotStartsAt = now + 7200;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], now);
+    const slotStartsAt = clock.nowSeconds() + 7200;
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
     const clientWalletAddress = "GOWNERWALLETHOLDEXP2";
-    const hold = await holdSlot(result.db, { providerProfileId, clientWalletAddress, slotStartsAt }, { ...FAKE_USDC_DEPS, now });
+    const hold = await holdSlot(result.db, { providerProfileId, clientWalletAddress, slotStartsAt }, { ...FAKE_USDC_DEPS, clock });
 
     const { updateEscrowContractId, recordDeploySubmission } = await import("../src/db/bookings.js");
     await updateEscrowContractId(result.db, hold.bookingId, "CFAKECONTRACT000000000000000000000000000000000000", "unsigned-xdr", "deploy-tx-hash");
     // A deploy was submitted, and the persisted contract id is the evidence
     // that this is no longer an uncommitted hold.
-    await recordDeploySubmission(result.db, hold.bookingId, "CFAKECONTRACT000000000000000000000000000000000000", "deploy-tx-hash", now + 600, now);
-    const { bookings } = await import("../src/db/schema.js");
-    const { eq } = await import("drizzle-orm");
-    await result.db.update(bookings).set({ holdExpiresAt: now - 1 }).where(eq(bookings.id, hold.bookingId));
+    await recordDeploySubmission(
+      result.db,
+      hold.bookingId,
+      "CFAKECONTRACT000000000000000000000000000000000000",
+      "deploy-tx-hash",
+      clock.nowSeconds() + 600,
+      clock.nowSeconds(),
+    );
+    clock.advanceSeconds(601);
 
-    const app = createApp(result.db);
-    const headers = { ...(await authHeader(clientWalletAddress)), "content-type": "application/json" };
+    const app = createApp(result.db, { clock });
+    const headers = { ...(await authHeader(clientWalletAddress, clock)), "content-type": "application/json" };
     const fundResponse = await app.request(`/bookings/${hold.bookingId}/fund`, { method: "POST", headers });
     assert.equal(fundResponse.status, 503);
     assert.equal(((await fundResponse.json()) as { code: string }).code, "ESCROW_UNAVAILABLE");

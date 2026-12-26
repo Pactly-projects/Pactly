@@ -3,6 +3,7 @@
  * for this request. Extracted so a unit test can drive the same rule
  * `api/index.ts` uses, without booting the serverless handler.
  */
+import { systemClock } from "../../clock.js";
 import { config } from "../../config.js";
 import {
   bindTrustlessWorkCircuit,
@@ -36,7 +37,7 @@ export function bookingIdFromApiPath(pathname: string): string | undefined {
 export async function decideServerlessReconcile(
   db: Db,
   pathname: string,
-  nowMs: number = Date.now(),
+  nowMs: number = systemClock.nowMs(),
 ): Promise<ServerlessReconcileDecision> {
   bindTrustlessWorkCircuit(db);
   const bookingPath = pathname.includes("/bookings") || pathname === "/api/health" || pathname === "/health";

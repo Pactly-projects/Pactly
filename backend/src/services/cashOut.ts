@@ -12,6 +12,7 @@
  */
 import { Horizon, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
 
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import {
   AmountOutOfRangeError,
@@ -188,9 +189,15 @@ function fiatToMinor(decimal: string): bigint | undefined {
   return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0").slice(0, 2));
 }
 
+function resolveCashOutClock(deps: CashOutDeps): Clock {
+  if (deps.now) return clockFromMsFn(deps.now);
+  if (deps.clock) return deps.clock;
+  return systemClock;
+}
+
 function authDeps(deps: CashOutDeps): GetOrRefreshAnchorJwtDeps {
   return {
-    now: deps.now,
+    clock: resolveCashOutClock(deps),
     tomlFetch: deps.tomlFetch ?? deps.fetchImpl,
     sep10Fetch: deps.sep10Fetch ?? deps.fetchImpl,
   };
@@ -210,7 +217,7 @@ function effectiveCashOutStatus(row: CashOutRow, nowSeconds: number): CashOutSta
 }
 
 function toView(row: CashOutRow, extras: { stale?: boolean; now?: number } = {}): CashOutView {
-  const nowSeconds = extras.now ?? Math.floor(Date.now() / 1000);
+  const nowSeconds = extras.now ?? systemClock.nowSeconds();
   const status = effectiveCashOutStatus(row, nowSeconds);
   return {
     id: row.id,
@@ -347,7 +354,8 @@ async function startCashOutAfterIdentity(
   nowSeconds: number,
   deps: CashOutDeps,
 ): Promise<StartCashOutResult> {
-  const quote = await fetchIndicativePrice({ amount }, { fetchImpl: deps.fetchImpl });
+  const clock = resolveCashOutClock(deps);
+  const quote = await fetchIndicativePrice({ amount }, { fetchImpl: deps.fetchImpl, clock });
   const limits = await fetchSep6WithdrawLimits({ fetchImpl: deps.fetchImpl });
   const fiatMinor = fiatToMinor(quote.fiat.amount);
   const minMinor = limits.minAmount ? fiatToMinor(limits.minAmount) : undefined;
@@ -436,8 +444,8 @@ export async function startCashOut(
     throw new InvalidCashOutAmountError("Enter an amount greater than zero.");
   }
 
-  const nowMs = deps.now?.() ?? Date.now();
-  const nowSeconds = Math.floor(nowMs / 1000);
+  const clock = resolveCashOutClock(deps);
+  const nowSeconds = clock.nowSeconds();
   await releaseStaleCashOutEnvelopes(db, walletAddress, nowSeconds);
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
 
@@ -477,7 +485,8 @@ export async function submitCashOutIdentity(
     throw new InvalidCashOutAmountError("Enter an amount greater than zero.");
   }
 
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const clock = resolveCashOutClock(deps);
+  const nowSeconds = clock.nowSeconds();
   await releaseStaleCashOutEnvelopes(db, walletAddress, nowSeconds);
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
   await submitCustomerFields({ token, account: walletAddress, fields }, { fetchImpl: deps.fetchImpl });
@@ -523,7 +532,8 @@ export async function submitCashOut(
     throw new XdrMismatchError();
   }
 
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const clock = resolveCashOutClock(deps);
+  const nowSeconds = clock.nowSeconds();
   recordCashOutPaymentSubmittedSync(db, id, nowSeconds);
   let submitted: Awaited<ReturnType<typeof submitBalancePaymentTransaction>>;
   try {
@@ -565,7 +575,7 @@ export async function reconcileCashOutPayment(
   id: string,
   deps: ReconcilePaymentDeps = {},
 ): Promise<PaymentReconcileOutcome> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const now = deps.now ?? (deps.clock ?? systemClock).nowSeconds();
   const log = deps.log ?? ((message: string) => console.error(message));
   const row = await getCashOutById(db, id);
   if (!row || !row.paymentBuiltHash || row.paymentTxHash || row.status === "paid_out") return "none";
@@ -660,15 +670,16 @@ export async function pollCashOut(
   if (!row) {
     throw new CashOutNotFoundError();
   }
+  const clock = resolveCashOutClock(deps);
   if (row.status === "paid_out" || row.status === "awaiting_signature") {
-    return toView(row, { now: Math.floor((deps.now?.() ?? Date.now()) / 1000) });
+    return toView(row, { now: clock.nowSeconds() });
   }
 
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
   try {
     const tx = await fetchSep6Transaction(row.anchorTransactionId, token, { fetchImpl: deps.fetchImpl });
     const status = mapAnchorStatus(row, tx.status);
-    const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+    const nowSeconds = clock.nowSeconds();
     auditedTransaction(db, (dbTx) => {
       updateCashOutSync(dbTx, id, {
         anchorStatus: tx.status,
@@ -694,7 +705,7 @@ export async function pollCashOut(
     if (error instanceof AnchorAuthRequiredError) {
       throw error;
     }
-    return toView(row, { stale: true, now: Math.floor((deps.now?.() ?? Date.now()) / 1000) });
+    return toView(row, { stale: true, now: clock.nowSeconds() });
   }
 }
 
@@ -709,13 +720,13 @@ export async function getCashOut(
   if (!row) {
     throw new CashOutNotFoundError();
   }
-  return toView(row, { now: Math.floor((deps.now?.() ?? Date.now()) / 1000) });
+  return toView(row, { now: resolveCashOutClock(deps).nowSeconds() });
 }
 
-export async function listCashOuts(db: Db, walletAddress: string): Promise<CashOutView[]> {
+export async function listCashOuts(db: Db, walletAddress: string, clock: Clock = systemClock): Promise<CashOutView[]> {
   await requireProvider(db, walletAddress);
   const rows = await listCashOutsForProvider(db, walletAddress);
-  const now = Math.floor(Date.now() / 1000);
+  const now = clock.nowSeconds();
   return rows.map((row) => toView(row, { now }));
 }
 

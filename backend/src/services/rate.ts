@@ -15,6 +15,7 @@
  * throw {@link RateUnavailableError}.
  */
 import { fetchIndicativePrice, type Sep38FetchLike } from "../anchor/sep38.js";
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import type { AnchorCacheStore } from "../cache/store.js";
 
 /** 1 USDC in smallest units (7 decimals). */
@@ -53,7 +54,9 @@ export interface GetTryRateResult {
 
 export interface GetTryRateOptions {
   fetchImpl?: Sep38FetchLike;
-  /** Epoch milliseconds -- defaults to `Date.now()`. */
+  /** Injectable wall clock -- defaults to the composition root's clock. */
+  clock?: Clock;
+  /** Legacy epoch-ms callback -- prefer `clock`. */
   now?: () => number;
   /** DB-backed cache store. When provided, lookups hit the `cache_entries`
    * table (mirrored in memory); when omitted, the module-level in-memory
@@ -69,7 +72,8 @@ function isValidRate(value: TryRate): boolean {
 }
 
 export async function getTryRate(options: GetTryRateOptions = {}): Promise<GetTryRateResult> {
-  const nowMs = options.now ? options.now() : Date.now();
+  const clock = options.now ? clockFromMsFn(options.now) : (options.clock ?? systemClock);
+  const nowMs = clock.nowMs();
   const store = options.store;
 
   // DB-backed cache path.
@@ -84,24 +88,24 @@ export async function getTryRate(options: GetTryRateOptions = {}): Promise<GetTr
       const value: TryRate = JSON.parse(lookup.value);
       if (!store.refreshing(key)) {
         store.beginRefresh(key);
-        void refreshRateBackground(key, options, store, nowMs);
+        void refreshRateBackground(key, options, store, clock, nowMs);
       }
       return { value, fetchedAtMs: nowMs - lookup.ageMs, stale: true };
     }
     // Expired or missing: block on refresh.
-    const fetched = await refreshRate(key, options, store, nowMs);
+    const fetched = await refreshRate(key, options, store, clock, nowMs);
     if (fetched) return fetched;
     // Refresh failed and no entry at all: fall through to module cache / error.
   }
 
   // Module-level in-memory cache (no store provided, or store had nothing).
-  if (cached && nowMs - cached.fetchedAtMs < RATE_CACHE_TTL_MS) {
+  if (cached && nowMs >= cached.fetchedAtMs && nowMs - cached.fetchedAtMs < RATE_CACHE_TTL_MS) {
     return { value: cached.value, fetchedAtMs: cached.fetchedAtMs, stale: false };
   }
   try {
     const price = await fetchIndicativePrice(
       { amount: ONE_USDC },
-      { fetchImpl: options.fetchImpl, now: options.now, forceRefresh: true },
+      { fetchImpl: options.fetchImpl, clock, forceRefresh: true },
     );
     const value: TryRate = {
       rate: price.fiat.amount,
@@ -129,12 +133,13 @@ async function refreshRate(
   key: string,
   options: GetTryRateOptions,
   store: AnchorCacheStore,
+  clock: Clock,
   nowMs: number,
 ): Promise<GetTryRateResult | undefined> {
   try {
     const price = await fetchIndicativePrice(
       { amount: ONE_USDC },
-      { fetchImpl: options.fetchImpl, now: options.now, forceRefresh: true },
+      { fetchImpl: options.fetchImpl, clock, forceRefresh: true },
     );
     const value: TryRate = {
       rate: price.fiat.amount,
@@ -156,9 +161,10 @@ function refreshRateBackground(
   key: string,
   options: GetTryRateOptions,
   store: AnchorCacheStore,
+  clock: Clock,
   nowMs: number,
 ): void {
-  void refreshRate(key, options, store, nowMs).catch(() => {
+  void refreshRate(key, options, store, clock, nowMs).catch(() => {
     store.endRefresh(key);
   });
 }

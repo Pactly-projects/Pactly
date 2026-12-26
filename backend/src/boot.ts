@@ -10,13 +10,17 @@
  * and `db:restore` refuse to replace it underneath us, and `shutdown()`
  * stops the ticks, checkpoints the write-ahead log and releases the lock.
  */
+import { inArray } from "drizzle-orm";
+
 import { createApp, type App } from "./app.js";
+import { systemClock, type Clock } from "./clock.js";
 import { AnchorCacheStore } from "./cache/store.js";
-import { config } from "./config.js";
+import { config, formatStartupSummary, shouldSeedDemoData, type Config } from "./config.js";
 import { closeDatabase, openDatabase, type Db, type OpenDatabaseResult } from "./db/client.js";
 import { listCategories } from "./db/categories.js";
 import { acquireServerLock, checkIntegrity, IntegrityCheckError } from "./db/maintenance.js";
-import { seedDemoData } from "./seed/demoData.js";
+import { providerProfiles } from "./db/schema.js";
+import { DEMO_PROVIDERS, seedDemoData } from "./seed/demoData.js";
 import { startRunner, type RunnerHandle } from "./runner.js";
 import { createShutdown, type Shutdown } from "./shutdown.js";
 
@@ -43,15 +47,47 @@ export class StartupIntegrityError extends Error {
 
 let booting: Promise<BootedServer> | undefined;
 
-async function seedIfEmpty(db: Db): Promise<void> {
+const DEMO_PROVIDER_WALLETS = DEMO_PROVIDERS.map((provider) => provider.walletAddress);
+
+/**
+ * Seeds the demo dataset only when the database has no categories yet AND the
+ * active deployment profile explicitly permits demo seeding (`PACTLY_ENV=development`
+ * or `PACTLY_SEED_DEMO=true`). Never seeds silently in `production` or `test`.
+ *
+ * When a production database already holds demo provider rows, those rows are
+ * left untouched and a clear warning is logged.
+ */
+export async function seedIfEmpty(
+  db: Db,
+  clock: Clock,
+  cfg: Pick<Config, "environment" | "seedDemoData"> = config,
+  log: (message: string) => void = console.warn,
+): Promise<boolean> {
   const existing = await listCategories(db);
   if (existing.length > 0) {
-    return;
+    if (cfg.environment === "production" && !shouldSeedDemoData(cfg)) {
+      const demoRows = await db
+        .select({ id: providerProfiles.id })
+        .from(providerProfiles)
+        .where(inArray(providerProfiles.walletAddress, DEMO_PROVIDER_WALLETS))
+        .limit(1);
+      if (demoRows.length > 0) {
+        log(
+          "[boot] warning: database already contains demo provider rows under production profile; " +
+            "leaving existing rows untouched",
+        );
+      }
+    }
+    return false;
   }
-  await seedDemoData(db, "[boot]");
+  if (!shouldSeedDemoData(cfg)) {
+    return false;
+  }
+  await seedDemoData(db, "[boot]", clock);
+  return true;
 }
 
-export function boot(): Promise<BootedServer> {
+export function boot(clock: Clock = systemClock): Promise<BootedServer> {
   if (!booting) {
     booting = (async () => {
       const lock = acquireServerLock(config.databasePath);
@@ -64,8 +100,10 @@ export function boot(): Promise<BootedServer> {
           throw error instanceof IntegrityCheckError ? new StartupIntegrityError(error) : error;
         }
         const { db, sqlite } = database;
-        await seedIfEmpty(db);
+        await seedIfEmpty(db, clock, config);
+        console.log(formatStartupSummary(config));
         const runner = startRunner(db, {
+          clock,
           maintenance: {
             sqlite,
             backupDir: config.backupDir,
@@ -76,7 +114,7 @@ export function boot(): Promise<BootedServer> {
         });
         console.info("[runner] started; see docs/runbooks/workers.md for scheduled-job checks");
         let shuttingDown = false;
-        const app = createApp(db, { isShuttingDown: () => shuttingDown, cacheStore: new AnchorCacheStore(sqlite) });
+        const app = createApp(db, { clock, isShuttingDown: () => shuttingDown, cacheStore: new AnchorCacheStore(sqlite) });
         const shutdown = createShutdown({
           runner,
           refuseRequests: () => {

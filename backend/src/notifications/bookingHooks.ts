@@ -3,6 +3,7 @@
  * same transaction as the write that causes them, and schedule reminders as
  * durable messages instead of computing them only at list time.
  */
+import { systemClock } from "../clock.js";
 import { and, eq, inArray } from "drizzle-orm";
 
 import type { Db, DbOrTx } from "../db/client.js";
@@ -207,7 +208,7 @@ export function enqueueSlotOffered(
   db: Db,
   input: { bookingId: string; walletAddress: string; date: string; now?: number },
 ): string | undefined {
-  const now = input.now ?? Math.floor(Date.now() / 1000);
+  const now = input.now ?? systemClock.nowSeconds();
   return enqueueNotificationSync(db, {
     recipientWallet: input.walletAddress,
     recipientAddress: null,

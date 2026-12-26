@@ -13,6 +13,7 @@ import { basename, dirname, join } from "node:path";
 
 import Database from "better-sqlite3";
 
+import { systemClock, toUtcDate } from "../clock.js";
 import { closeDatabase, openDatabase } from "./client.js";
 
 // ---------------------------------------------------------------------------
@@ -135,7 +136,7 @@ export async function writeRotatingBackup(
   sqlite: Database.Database,
   directory: string,
   keep: number,
-  now: Date = new Date(),
+  now: Date = toUtcDate(systemClock),
 ): Promise<{ path: string; pruned: string[] }> {
   const { path } = await backupDatabase(sqlite, join(directory, backupName(now)));
   const all = listBackups(directory);
@@ -280,7 +281,7 @@ export interface RestoreResult {
  * replaces is kept beside it as `<name>.before-restore-<time>`, not deleted.
  * Any failure leaves the live file exactly as it was.
  */
-export function restoreDatabase(backupPath: string, livePath: string, now: Date = new Date()): RestoreResult {
+export function restoreDatabase(backupPath: string, livePath: string, now: Date = toUtcDate(systemClock)): RestoreResult {
   const holder = findServerHoldingDatabase(livePath);
   if (holder !== null) throw new DatabaseInUseError(livePath, holder);
   if (!existsSync(backupPath)) throw new Error(`No backup at ${backupPath}`);

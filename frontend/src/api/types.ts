@@ -492,7 +492,12 @@ export interface InPersonBalance {
   correctedAt: number | null;
 }
 
-export interface MyBookingsResponse {
+export interface PaginatedResponse<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface MyBookingsResponse extends PaginatedResponse<ClientBookingListItem> {
   bookings: ClientBookingListItem[];
 }
 
@@ -502,7 +507,7 @@ export interface ProviderTrustlineStatus {
   hasTrustline: boolean | null;
 }
 
-export interface ProviderBookingsResponse {
+export interface ProviderBookingsResponse extends PaginatedResponse<ProviderBookingListItem> {
   bookings: ProviderBookingListItem[];
   trustline: ProviderTrustlineStatus;
 }
@@ -522,7 +527,7 @@ export interface EscrowEvent {
   createdAt: number;
 }
 
-export interface MyEventsResponse {
+export interface MyEventsResponse extends PaginatedResponse<EscrowEvent> {
   events: EscrowEvent[];
 }
 
@@ -628,7 +633,7 @@ export interface PendingDisputeListItem {
   pendingAction: PendingActionKind;
 }
 
-export interface AdminDisputesResponse {
+export interface AdminDisputesResponse extends PaginatedResponse<AdminDisputeListItem> {
   disputes: AdminDisputeListItem[];
   /** Issue #247: submitted but unconfirmed. */
   pending?: PendingDisputeListItem[];
@@ -954,7 +959,7 @@ export interface OwnProviderApplicationResponse {
   application: ProviderApplication;
 }
 
-export interface AdminApplicationsResponse {
+export interface AdminApplicationsResponse extends PaginatedResponse<AdminProviderApplication> {
   applications: AdminProviderApplication[];
 }
 
@@ -1020,8 +1025,8 @@ export interface ShopReport {
   };
 }
 
-export interface ShopReportsListResponse {
-  reports: ShopReport[];
+export interface ShopReportsListResponse extends PaginatedResponse<ShopReportListItem> {
+  reports: ShopReportListItem[];
 }
 
 // ---------------------------------------------------------------------------

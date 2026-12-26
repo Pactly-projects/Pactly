@@ -6,6 +6,7 @@
  * other route keeps `frame-ancestors 'none'`. Nothing here changes booking
  * state: the widget only reads the public profile.
  */
+import { systemClock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { addEmbedOrigin, listEmbedOrigins, removeEmbedOrigin } from "../db/embedOrigins.js";
 import { getProviderProfileById } from "../db/providerProfiles.js";
@@ -75,7 +76,7 @@ export async function addShopEmbedOrigin(
   db: Db,
   providerProfileId: string,
   input: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<EmbedOriginsResult> {
   const origin = normalizeEmbedOrigin(input);
   const existing = await listEmbedOrigins(db, providerProfileId);

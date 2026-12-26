@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, asc, eq, inArray, lte } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db, DbOrTx } from "../db/client.js";
 import {
   NOTIFICATION_KINDS,
@@ -52,7 +53,7 @@ export function enqueueNotificationSync(db: DbOrTx, input: EnqueueNotificationIn
   if (!isKindEnabledSync(db, input.recipientWallet, input.kind)) {
     return undefined;
   }
-  const now = input.createdAt ?? Date.now();
+  const now = input.createdAt ?? systemClock.nowMs();
   const nextAttemptAt = input.nextAttemptAt ?? now;
   if (input.coalesce) {
     const existing = db
@@ -166,7 +167,7 @@ export async function setNotificationPreference(
   walletAddress: string,
   kind: string,
   enabled: boolean,
-  now = Date.now(),
+  now: number = systemClock.nowMs(),
 ): Promise<NotificationPreferencesView> {
   if (!(NOTIFICATION_KINDS as readonly string[]).includes(kind)) {
     throw new TypeError(`Unknown notification kind "${kind}"`);

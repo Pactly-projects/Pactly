@@ -10,6 +10,7 @@
  */
 import { and, asc, eq, gte, isNotNull, lt, sql } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db } from "./client.js";
 import { availabilitySlots, bookings, providerClosedDates } from "./schema.js";
 
@@ -41,7 +42,7 @@ export async function insertClosedDate(
   db: Db,
   providerProfileId: string,
   date: string,
-  now: number = Date.now(),
+  now: number = systemClock.nowMs(),
 ): Promise<boolean> {
   const result = await db
     .insert(providerClosedDates)

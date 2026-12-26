@@ -283,7 +283,7 @@ export function ApplicationsPage() {
     );
   }
 
-  const applications = applicationsQuery.data?.applications ?? [];
+  const applications = applicationsQuery.items;
 
   return (
     <div className="page">
@@ -304,6 +304,19 @@ export function ApplicationsPage() {
               onUnauthorized={handleUnauthorized}
             />
           ))}
+        </div>
+      )}
+
+      {applicationsQuery.hasNextPage && (
+        <div style={{ marginTop: "var(--space-6)", display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="button-ghost"
+            disabled={applicationsQuery.isFetchingNextPage}
+            onClick={() => void applicationsQuery.fetchNextPage()}
+          >
+            {applicationsQuery.isFetchingNextPage ? "Loading more…" : "Load more"}
+          </button>
         </div>
       )}
     </div>

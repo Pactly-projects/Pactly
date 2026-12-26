@@ -25,6 +25,7 @@ export const idempotencyResponses = sqliteTable("idempotency_responses", {
   bodyHash: text("body_hash").notNull(),
   status: integer("status"),
   responseBody: text("response_body"),
+  /** UTC epoch seconds. */
   expiresAt: integer("expires_at").notNull(),
 }, (table) => [
   primaryKey({ columns: [table.walletAddress, table.key] }),
@@ -69,6 +70,7 @@ export const providerApplications = sqliteTable("provider_applications", {
   depositRateBps: integer("deposit_rate_bps").notNull(),
   cancellationWindowHours: integer("cancellation_window_hours").notNull(),
   state: text("state", { enum: PROVIDER_APPLICATION_STATES }).notNull().default("pending"),
+  /** UTC epoch milliseconds. */
   decisionAt: integer("decision_at"),
   decisionByWallet: text("decision_by_wallet"),
   rejectionReason: text("rejection_reason"),
@@ -76,6 +78,7 @@ export const providerApplications = sqliteTable("provider_applications", {
    * public profile -- the applicant-facing text is `rejectionReason`.
    * Null when no note is set (clearing a note stores null, not ""). */
   adminNote: text("admin_note"),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
 });
 
@@ -133,6 +136,7 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * not found, and `holdSlot` refuses it, so it cannot take new bookings.
    * `suspensionReason` is the latest reason an admin gave. Existing
    * bookings are never touched.
+   * UTC epoch milliseconds.
    */
   suspendedAt: integer("suspended_at"),
   suspensionReason: text("suspension_reason"),
@@ -159,6 +163,7 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * A client cancelling, a refund, or a dispute with any other reason never
    * touches it. */
   providerCancellationCount: integer("provider_cancellation_count").notNull().default(0),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
 }, (table) => [
   // Issue #261: discover reads approved, unsuspended shops only -- a
@@ -221,6 +226,7 @@ export const availabilitySlots = sqliteTable(
      * clears this back to `null` rather than inserting a second row for
      * it (the unique pair below still names one row per start time). */
     withdrawnAt: integer("withdrawn_at"),
+    /** UTC epoch milliseconds. */
     createdAt: integer("created_at").notNull(),
     /** Issue #359: whose calendar this slot is on; null is the shop's own
      * default calendar. At most one slot per (shop, calendar, start): see the
@@ -258,6 +264,7 @@ export const providerClosedDates = sqliteTable(
       .notNull()
       .references(() => providerProfiles.id),
     date: text("date").notNull(),
+    /** UTC epoch milliseconds. */
     createdAt: integer("created_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.providerProfileId, table.date] })],
@@ -661,6 +668,7 @@ export const bookings = sqliteTable("bookings", {
    * the submit route only relays that exact envelope. */
   swapBuiltHash: text("swap_built_hash"),
 
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
 }, (table) => [
   // Issue #261 -- every index here is mirrored in `migrations.ts`'s
@@ -687,6 +695,7 @@ export const reviews = sqliteTable("reviews", {
   clientWalletAddress: text("client_wallet_address").notNull(),
   rating: integer("rating").notNull(),
   comment: text("comment").notNull().default(""),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
   /** Issue #358: the shop's one public reply, editable for a short window. */
   replyText: text("reply_text"),
@@ -763,7 +772,9 @@ export const cashOuts = sqliteTable("cash_outs", {
   /** Issue #249: last caller-triggered "check again" attempt. */
   reconcileAttemptedAt: integer("reconcile_attempted_at"),
   paymentTxHash: text("payment_tx_hash"),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
+  /** UTC epoch seconds. */
   updatedAt: integer("updated_at").notNull(),
   /** UTC epoch seconds -- set once the payment is confirmed on chain. */
   sentAt: integer("sent_at"),
@@ -779,6 +790,7 @@ export const anchorStatusTransitions = sqliteTable("anchor_status_transitions", 
   subjectId: text("subject_id").notNull(),
   previousStatus: text("previous_status"),
   status: text("status").notNull(),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
 });
 
@@ -794,7 +806,9 @@ export const anchorStatusTransitions = sqliteTable("anchor_status_transitions", 
  */
 export const usedChallengeNonces = sqliteTable("used_challenge_nonces", {
   nonce: text("nonce").primaryKey(),
+  /** UTC epoch milliseconds. */
   expiresAt: integer("expires_at").notNull(),
+  /** UTC epoch milliseconds. */
   usedAt: integer("used_at").notNull(),
 }, (table) => [
   index("idx_used_challenge_nonces_expires_at").on(table.expiresAt),
@@ -803,10 +817,13 @@ export const usedChallengeNonces = sqliteTable("used_challenge_nonces", {
 export const pactlySessions = sqliteTable("pactly_sessions", {
   id: text("id").primaryKey(),
   walletAddress: text("wallet_address").notNull(),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
+  /** UTC epoch milliseconds. */
   lastSeenAt: integer("last_seen_at").notNull(),
   device: text("device").notNull(),
   renewalHash: text("renewal_hash").notNull().unique(),
+  /** UTC epoch milliseconds. */
   revokedAt: integer("revoked_at"),
 }, (table) => [
   index("idx_pactly_sessions_wallet").on(table.walletAddress),
@@ -831,6 +848,7 @@ export const anchorJwts = sqliteTable("anchor_jwts", {
   jwt: text("jwt").notNull(),
   /** Epoch milliseconds, decoded from the anchor's own JWT `exp` claim. */
   expiresAt: integer("expires_at").notNull(),
+  /** UTC epoch milliseconds. */
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -842,6 +860,7 @@ export const anchorJwts = sqliteTable("anchor_jwts", {
 export const eventWorkerState = sqliteTable("event_worker_state", {
   id: integer("id").primaryKey(),
   cursor: text("cursor"),
+  /** UTC epoch milliseconds. */
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -855,6 +874,7 @@ export const reindexProgress = sqliteTable("reindex_progress", {
   contractId: text("contract_id").notNull(),
   latestLedger: integer("latest_ledger").notNull(),
   oldestLedger: integer("oldest_ledger").notNull(),
+  /** UTC epoch milliseconds. */
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -882,6 +902,7 @@ export const processedEvents = sqliteTable(
      * anomaly (the I/O matrix's "unknown booking id" row) rather than
      * inventing one. */
     isAnomaly: integer("is_anomaly", { mode: "boolean" }).notNull().default(false),
+    /** UTC epoch milliseconds. */
     processedAt: integer("processed_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.bookingId, table.eventType] })],
@@ -942,6 +963,7 @@ export const escrowProcessedEvents = sqliteTable(
      * gates re-processing lives in `escrowReconcilerWatermarks` below. */
     ledgerSeq: text("ledger_seq").notNull(),
     isAnomaly: integer("is_anomaly", { mode: "boolean" }).notNull().default(false),
+    /** UTC epoch milliseconds. */
     processedAt: integer("processed_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.contractId, table.lifecycleAction] })],
@@ -960,6 +982,7 @@ export const escrowProcessedEvents = sqliteTable(
 export const escrowReconcilerWatermarks = sqliteTable("escrow_reconciler_watermarks", {
   contractId: text("contract_id").primaryKey(),
   lastLedgerSeq: text("last_ledger_seq").notNull(),
+  /** UTC epoch milliseconds. */
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -995,6 +1018,7 @@ export const escrowDisputeResolutions = sqliteTable("escrow_dispute_resolutions"
    * signed transaction lands with once submitted, so this row names exactly
    * the allocation Pactly signed. */
   txHash: text("tx_hash").notNull(),
+  /** UTC epoch seconds. */
   decidedAt: integer("decided_at").notNull(),
 });
 
@@ -1030,6 +1054,7 @@ export const users = sqliteTable("users", {
   encryptedSecret: text("encrypted_secret").notNull(),
   funded: integer("funded", { mode: "boolean" }).notNull().default(false),
   usdcTrustline: integer("usdc_trustline", { mode: "boolean" }).notNull().default(false),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
 });
 
@@ -1047,6 +1072,7 @@ export const passkeyCredentials = sqliteTable("passkey_credentials", {
   counter: integer("counter").notNull().default(0),
   /** JSON-encoded array of transport hints (`["internal"]`, ...). */
   transports: text("transports").notNull().default("[]"),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
   /** Count of failed passkey prompt attempts. Reset on successful sign-in. */
   failedAttempts: integer("failed_attempts").notNull().default(0),
@@ -1073,6 +1099,7 @@ export const providerBreaks = sqliteTable(
     weekday: integer("weekday").notNull(),
     startMinute: integer("start_minute").notNull(),
     endMinute: integer("end_minute").notNull(),
+    /** UTC epoch milliseconds. */
     createdAt: integer("created_at").notNull(),
   },
   (table) => [unique().on(table.providerProfileId, table.weekday, table.startMinute)],
@@ -1255,6 +1282,7 @@ export const savedShops = sqliteTable(
     providerProfileId: text("provider_profile_id")
       .notNull()
       .references(() => providerProfiles.id),
+    /** UTC epoch seconds. */
     createdAt: integer("created_at").notNull(),
   },
   (table) => [unique().on(table.clientWalletAddress, table.providerProfileId)],
@@ -1468,8 +1496,10 @@ export const trustlessWorkCircuit = sqliteTable("trustless_work_circuit", {
   id: text("id").primaryKey(),
   state: text("state").notNull(),
   consecutiveFailures: integer("consecutive_failures").notNull(),
+  /** UTC epoch milliseconds. */
   openedAtMs: integer("opened_at_ms"),
   probeInFlight: integer("probe_in_flight").notNull(),
+  /** UTC epoch milliseconds. */
   lastReconcileAtMs: integer("last_reconcile_at_ms"),
 });
 
@@ -1478,13 +1508,16 @@ export const custodialSignatureAudit = sqliteTable("custodial_signature_audit", 
   walletAddress: text("wallet_address").notNull(),
   classification: text("classification").notNull(),
   transactionHash: text("transaction_hash").notNull(),
+  /** UTC epoch seconds. */
   signedAt: integer("signed_at").notNull(),
 });
 
 export const walletLoginFailures = sqliteTable("wallet_login_failures", {
   bucket: text("bucket").primaryKey(),
   count: integer("count").notNull(),
+  /** UTC epoch milliseconds. */
   blockedUntil: integer("blocked_until").notNull(),
+  /** UTC epoch milliseconds. */
   expiresAt: integer("expires_at").notNull(),
 });
 
@@ -1513,10 +1546,15 @@ export const emailAddresses = sqliteTable("email_addresses", {
   normalizedEmail: text("normalized_email").notNull(),
   locale: text("locale").notNull().default("en"),
   confirmationToken: text("confirmation_token"),
+  /** UTC epoch seconds. */
   tokenExpiresAt: integer("token_expires_at"),
+  /** UTC epoch seconds. */
   verifiedAt: integer("verified_at"),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
+  /** UTC epoch seconds. */
   lastSentAt: integer("last_sent_at"),
+  /** UTC epoch seconds. */
   disabledAt: integer("disabled_at"),
   disabledReason: text("disabled_reason"),
   unsubscribeToken: text("unsubscribe_token").notNull(),
@@ -1532,6 +1570,7 @@ export const emailPreferences = sqliteTable(
   {
     walletAddress: text("wallet_address").notNull(),
     kind: text("kind").notNull(),
+    /** UTC epoch seconds. */
     unsubscribedAt: integer("unsubscribed_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.walletAddress, table.kind] })],
@@ -1543,7 +1582,9 @@ export const emailNotices = sqliteTable("email_notices", {
   email: text("email").notNull(),
   kind: text("kind").notNull(),
   message: text("message").notNull(),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
+  /** UTC epoch seconds. */
   acknowledgedAt: integer("acknowledged_at"),
 }, (table) => [
   index("idx_email_notices_wallet").on(table.walletAddress),
@@ -1559,7 +1600,142 @@ export type EmailNoticeRow = typeof emailNotices.$inferSelect;
 export const cacheEntries = sqliteTable("cache_entries", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
+  /** UTC epoch milliseconds. */
   fetchedAtMs: integer("fetched_at_ms").notNull(),
   freshForMs: integer("fresh_for_ms").notNull(),
   maxStaleMs: integer("max_stale_ms").notNull(),
 });
+
+export type TimestampUnit = "seconds" | "ms";
+
+export interface PersistedTimestampColumn {
+  table: string;
+  column: string;
+  unit: TimestampUnit;
+}
+
+/**
+ * Authoritative registry of every persisted timestamp column and its unit
+ * (mirrored in `docs/TIMESTAMP_UNITS.md` and checked by `test/clock.test.ts`).
+ * Any new timestamp column added to this schema must be registered here with
+ * its explicit unit so no column mixes or omits units.
+ */
+export const PERSISTED_TIMESTAMP_COLUMNS: readonly PersistedTimestampColumn[] = [
+  { table: "idempotency_responses", column: "expires_at", unit: "seconds" },
+  { table: "provider_applications", column: "decision_at", unit: "ms" },
+  { table: "provider_applications", column: "created_at", unit: "ms" },
+  { table: "provider_profiles", column: "suspended_at", unit: "ms" },
+  { table: "provider_profiles", column: "notice_end_date", unit: "seconds" },
+  { table: "provider_profiles", column: "created_at", unit: "ms" },
+  { table: "shop_staff", column: "created_at", unit: "seconds" },
+  { table: "shop_staff", column: "deactivated_at", unit: "seconds" },
+  { table: "availability_slots", column: "starts_at", unit: "seconds" },
+  { table: "availability_slots", column: "withdrawn_at", unit: "seconds" },
+  { table: "availability_slots", column: "created_at", unit: "ms" },
+  { table: "provider_closed_dates", column: "created_at", unit: "ms" },
+  { table: "bookings", column: "cancel_deadline", unit: "seconds" },
+  { table: "bookings", column: "escrow_reconciled_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_reconcile_attempted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_lock_claimed_at", unit: "seconds" },
+  { table: "bookings", column: "hold_expires_at", unit: "seconds" },
+  { table: "bookings", column: "hold_released_at", unit: "seconds" },
+  { table: "bookings", column: "deploy_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_complete_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_approve_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_release_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_dispute_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_resolve_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "balance_payment_built_expires_at", unit: "seconds" },
+  { table: "bookings", column: "balance_payment_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "balance_payment_reconcile_attempted_at", unit: "seconds" },
+  { table: "bookings", column: "in_person_balance_corrected_at", unit: "seconds" },
+  { table: "bookings", column: "anchor_deposit_expires_at", unit: "seconds" },
+  { table: "bookings", column: "anchor_deposit_updated_at", unit: "seconds" },
+  { table: "bookings", column: "verified_session_counted_at", unit: "seconds" },
+  { table: "bookings", column: "provider_cancellation_counted_at", unit: "seconds" },
+  { table: "bookings", column: "conflicted_at", unit: "seconds" },
+  { table: "bookings", column: "arrived_at", unit: "seconds" },
+  { table: "bookings", column: "declined_at", unit: "seconds" },
+  { table: "bookings", column: "client_reminder_shown_at", unit: "seconds" },
+  { table: "bookings", column: "provider_reminder_shown_at", unit: "seconds" },
+  { table: "bookings", column: "swap_expires_at", unit: "seconds" },
+  { table: "bookings", column: "created_at", unit: "ms" },
+  { table: "reviews", column: "created_at", unit: "seconds" },
+  { table: "reviews", column: "reply_at", unit: "seconds" },
+  { table: "reviews", column: "reply_updated_at", unit: "seconds" },
+  { table: "reviews", column: "hidden_at", unit: "seconds" },
+  { table: "review_reports", column: "created_at", unit: "seconds" },
+  { table: "shop_embed_origins", column: "created_at", unit: "seconds" },
+  { table: "cash_outs", column: "payment_built_expires_at", unit: "seconds" },
+  { table: "cash_outs", column: "payment_submitted_at", unit: "seconds" },
+  { table: "cash_outs", column: "reconcile_attempted_at", unit: "seconds" },
+  { table: "cash_outs", column: "created_at", unit: "seconds" },
+  { table: "cash_outs", column: "updated_at", unit: "seconds" },
+  { table: "cash_outs", column: "sent_at", unit: "seconds" },
+  { table: "anchor_status_transitions", column: "created_at", unit: "seconds" },
+  { table: "used_challenge_nonces", column: "expires_at", unit: "ms" },
+  { table: "used_challenge_nonces", column: "used_at", unit: "ms" },
+  { table: "pactly_sessions", column: "created_at", unit: "ms" },
+  { table: "pactly_sessions", column: "last_seen_at", unit: "ms" },
+  { table: "pactly_sessions", column: "revoked_at", unit: "ms" },
+  { table: "anchor_jwts", column: "expires_at", unit: "ms" },
+  { table: "anchor_jwts", column: "updated_at", unit: "ms" },
+  { table: "event_worker_state", column: "updated_at", unit: "ms" },
+  { table: "reindex_progress", column: "updated_at", unit: "ms" },
+  { table: "processed_events", column: "processed_at", unit: "ms" },
+  { table: "chain_event_anomalies", column: "first_seen_at", unit: "ms" },
+  { table: "conflict_warning_pairs", column: "first_seen_at", unit: "ms" },
+  { table: "conflict_warning_pairs", column: "last_logged_at", unit: "ms" },
+  { table: "escrow_processed_events", column: "processed_at", unit: "ms" },
+  { table: "escrow_reconciler_watermarks", column: "updated_at", unit: "ms" },
+  { table: "escrow_dispute_resolutions", column: "decided_at", unit: "seconds" },
+  { table: "users", column: "created_at", unit: "ms" },
+  { table: "passkey_credentials", column: "created_at", unit: "ms" },
+  { table: "passkey_credentials", column: "failures_reset_at", unit: "ms" },
+  { table: "provider_breaks", column: "created_at", unit: "ms" },
+  { table: "webauthn_challenges", column: "expires_at", unit: "ms" },
+  { table: "admin_decision_audit", column: "decided_at", unit: "ms" },
+  { table: "audit_log", column: "created_at", unit: "ms" },
+  { table: "escrow_dispute_openings", column: "opened_at", unit: "seconds" },
+  { table: "escrow_dispute_openings", column: "withdrawn_at", unit: "seconds" },
+  { table: "escrow_dispute_openings", column: "confirmed_at", unit: "seconds" },
+  { table: "escrow_anomalies", column: "first_seen_at", unit: "ms" },
+  { table: "escrow_anomalies", column: "last_seen_at", unit: "ms" },
+  { table: "escrow_anomalies", column: "resolved_at", unit: "ms" },
+  { table: "escrow_anomalies", column: "acknowledged_at", unit: "ms" },
+  { table: "slot_conflict_reports", column: "first_seen_at", unit: "seconds" },
+  { table: "slot_conflict_reports", column: "last_seen_at", unit: "seconds" },
+  { table: "saved_shops", column: "created_at", unit: "seconds" },
+  { table: "shop_reports", column: "created_at", unit: "seconds" },
+  { table: "waitlist_entries", column: "created_at", unit: "seconds" },
+  { table: "escrow_contract_deployments", column: "deployed_at", unit: "seconds" },
+  { table: "stream_events", column: "created_at", unit: "ms" },
+  { table: "notifications", column: "next_attempt_at", unit: "ms" },
+  { table: "notifications", column: "last_attempt_at", unit: "ms" },
+  { table: "notifications", column: "delivered_at", unit: "ms" },
+  { table: "notifications", column: "created_at", unit: "ms" },
+  { table: "notification_preferences", column: "updated_at", unit: "ms" },
+  { table: "reconciler_anomalies", column: "acknowledged_at", unit: "seconds" },
+  { table: "reconciler_anomalies", column: "created_at", unit: "ms" },
+  { table: "escrow_events", column: "created_at", unit: "seconds" },
+  { table: "jobs", column: "lease_expires_at", unit: "ms" },
+  { table: "jobs", column: "next_run_at", unit: "ms" },
+  { table: "jobs", column: "last_started_at", unit: "ms" },
+  { table: "jobs", column: "last_finished_at", unit: "ms" },
+  { table: "jobs", column: "last_succeeded_at", unit: "ms" },
+  { table: "jobs", column: "last_error_at", unit: "ms" },
+  { table: "trustless_work_circuit", column: "opened_at_ms", unit: "ms" },
+  { table: "trustless_work_circuit", column: "last_reconcile_at_ms", unit: "ms" },
+  { table: "custodial_signature_audit", column: "signed_at", unit: "seconds" },
+  { table: "wallet_login_failures", column: "blocked_until", unit: "ms" },
+  { table: "wallet_login_failures", column: "expires_at", unit: "ms" },
+  { table: "email_addresses", column: "token_expires_at", unit: "seconds" },
+  { table: "email_addresses", column: "verified_at", unit: "seconds" },
+  { table: "email_addresses", column: "created_at", unit: "seconds" },
+  { table: "email_addresses", column: "last_sent_at", unit: "seconds" },
+  { table: "email_addresses", column: "disabled_at", unit: "seconds" },
+  { table: "email_preferences", column: "unsubscribed_at", unit: "seconds" },
+  { table: "email_notices", column: "created_at", unit: "seconds" },
+  { table: "email_notices", column: "acknowledged_at", unit: "seconds" },
+  { table: "cache_entries", column: "fetched_at_ms", unit: "ms" },
+] as const;

@@ -27,6 +27,7 @@ import { generateAuthenticationOptions, verifyAuthenticationResponse, type Authe
 import { SignJWT, jwtVerify } from "jose";
 import type { Context, Next } from "hono";
 
+import { clockFromMsFn, systemClock, toUtcDate, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import { appendAuditEntrySync, auditedTransaction } from "../db/auditLog.js";
 import type { Db } from "../db/client.js";
@@ -84,8 +85,14 @@ function jwtSecret(): Uint8Array {
   return new TextEncoder().encode(config.pactlyAuthSigningSecret);
 }
 
+function resolvePasskeyClock(deps: PasskeyDeps): Clock {
+  if (deps.now) return clockFromMsFn(deps.now);
+  if (deps.clock) return deps.clock;
+  return systemClock;
+}
+
 function nowMs(deps: PasskeyDeps): number {
-  return deps.now ? deps.now() : Date.now();
+  return resolvePasskeyClock(deps).nowMs();
 }
 
 function parseTransports(value: string): string[] {
@@ -129,17 +136,21 @@ export async function beginMoneyAssertion(
     })),
   });
   const assertionId = randomUUID();
-  await insertWebauthnChallenge(db, {
-    id: assertionId,
-    // A money confirmation is an authentication assertion: it reuses the
-    // `login` challenge kind so the challenge stays scoped to a credential
-    // the caller actually registered, without widening the schema's kind
-    // enum. The random UUID id keeps it distinct from any login ceremony.
-    kind: "login",
-    challenge: options.challenge,
-    userId: user.id,
-    expiresAt: nowMs(deps) + ASSERTION_CHALLENGE_TTL_MS,
-  });
+  await insertWebauthnChallenge(
+    db,
+    {
+      id: assertionId,
+      // A money confirmation is an authentication assertion: it reuses the
+      // `login` challenge kind so the challenge stays scoped to a credential
+      // the caller actually registered, without widening the schema's kind
+      // enum. The random UUID id keeps it distinct from any login ceremony.
+      kind: "login",
+      challenge: options.challenge,
+      userId: user.id,
+      expiresAt: nowMs(deps) + ASSERTION_CHALLENGE_TTL_MS,
+    },
+    resolvePasskeyClock(deps),
+  );
   return { assertionId, options };
 }
 
@@ -226,8 +237,15 @@ export async function finishMoneyAssertion(
 export interface IssueMoneyAssertionOptions {
   /** Injectable clock, mirroring `issuePactlyJwt` -- tests mint a stale or
    * future-skewed assertion without waiting. */
+  clock?: Clock;
+  /** Legacy `Date` override -- prefer `clock`. */
   now?: Date;
   sessionId?: string;
+}
+
+function resolveAssertionDate(options: IssueMoneyAssertionOptions): Date {
+  if (options.now) return options.now;
+  return toUtcDate(options.clock ?? systemClock);
 }
 
 /** Mints the short-lived token a money route accepts. `iat` is the moment
@@ -236,7 +254,7 @@ export async function issueMoneyAssertionToken(
   walletAddress: string,
   options: IssueMoneyAssertionOptions = {},
 ): Promise<string> {
-  const issuedAt = options.now ?? new Date();
+  const issuedAt = resolveAssertionDate(options);
   const expiresAt = new Date(issuedAt.getTime() + MONEY_ASSERTION_TTL_SECONDS * 1000);
   return new SignJWT({ sub: walletAddress, sid: options.sessionId, aud: ASSERTION_AUDIENCE })
     .setProtectedHeader({ alg: "HS256" })
@@ -263,7 +281,7 @@ export async function verifyMoneyAssertionToken(
   if (!token) {
     throw new MoneyAssertionError();
   }
-  const now = options.now ?? new Date();
+  const now = resolveAssertionDate(options);
   try {
     const { payload } = await jwtVerify(token, jwtSecret(), {
       algorithms: ["HS256"],
@@ -293,22 +311,28 @@ export async function verifyMoneyAssertionToken(
  * stale confirmation is not an expired session and must never sign the user
  * out; it asks them for their passkey again.
  */
-export async function requireFreshAssertion(c: Context<{ Variables: Variables }>, next: Next) {
-  const walletAddress = c.get("walletAddress");
-  const token = c.req.header(ASSERTION_HEADER);
-  if (!token) {
-    return c.json({ code: "ASSERTION_REQUIRED", message: "Confirm this action with your passkey." }, 403);
-  }
-  try {
-    const verified = await verifyMoneyAssertionToken(token);
-    if (verified.walletAddress !== walletAddress || verified.sessionId !== c.get("sessionId")) {
-      throw new MoneyAssertionError();
+export function createRequireFreshAssertion(clock: Clock) {
+  return async function requireFreshAssertionWithClock(c: Context<{ Variables: Variables }>, next: Next) {
+    const walletAddress = c.get("walletAddress");
+    const token = c.req.header(ASSERTION_HEADER);
+    if (!token) {
+      return c.json({ code: "ASSERTION_REQUIRED", message: "Confirm this action with your passkey." }, 403);
     }
-  } catch {
-    return c.json(
-      { code: "ASSERTION_STALE", message: "Your passkey confirmation has expired. Confirm again to continue." },
-      403,
-    );
-  }
-  await next();
+    try {
+      const verified = await verifyMoneyAssertionToken(token, { clock });
+      if (verified.walletAddress !== walletAddress || verified.sessionId !== c.get("sessionId")) {
+        throw new MoneyAssertionError();
+      }
+    } catch {
+      return c.json(
+        { code: "ASSERTION_STALE", message: "Your passkey confirmation has expired. Confirm again to continue." },
+        403,
+      );
+    }
+    await next();
+  };
+}
+
+export async function requireFreshAssertion(c: Context<{ Variables: Variables }>, next: Next) {
+  return createRequireFreshAssertion(systemClock)(c, next);
 }

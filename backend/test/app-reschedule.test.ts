@@ -11,6 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createApp } from "../src/app.js";
+import { createFakeClock, type Clock } from "../src/clock.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { getSlotByProviderAndStart, replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { getBookingById, updateEscrowContractId, updateEscrowState } from "../src/db/bookings.js";
@@ -30,17 +31,15 @@ const FAKE_USDC_DEPS = {
   resolveUsdcAsset: async () => ({ contractId: "CUSDCFAKE00000000000000000000000000000000000000" }),
 };
 
-async function bearer(walletAddress: string): Promise<Record<string, string>> {
-  return { authorization: `Bearer ${await sessionJwt(walletAddress)}`, "content-type": "application/json" };
+async function bearer(walletAddress: string, clock?: Clock): Promise<Record<string, string>> {
+  return { authorization: `Bearer ${await sessionJwt(walletAddress, clock ? { clock } : {})}`, "content-type": "application/json" };
 }
 
 test("a locked booking moves inside the window, keeping its escrow, and is refused outside it", async () => {
   const result = openTestDatabase();
   try {
-    const now = Math.floor(Date.now() / 1000);
-    const tomorrow = new Date((now + DAY_SECONDS) * 1000);
-    tomorrow.setUTCHours(0, 0, 0, 0);
-    const dayStart = Math.floor(tomorrow.getTime() / 1000);
+    const clock = createFakeClock(Date.UTC(2026, 5, 1, 10, 0, 0));
+    const dayStart = Date.UTC(2026, 5, 2, 0, 0, 0) / 1000;
 
     const slotOld = dayStart + 3 * DAY_SECONDS + 10 * 3600;
     const slotNew = dayStart + 4 * DAY_SECONDS + 11 * 3600;
@@ -56,7 +55,14 @@ test("a locked booking moves inside the window, keeping its escrow, and is refus
       sessionLengthMinutes: 60,
       isApproved: true,
     });
-    await replaceFutureSlots(result.db, providerProfileId, [slotOld, slotNew, slotOutsideOld, slotOutsideNew, slotTaken]);
+    await replaceFutureSlots(
+      result.db,
+      providerProfileId,
+      [slotOld, slotNew, slotOutsideOld, slotOutsideNew, slotTaken],
+      clock.nowSeconds(),
+      null,
+      clock,
+    );
 
     const otherProviderProfileId = await seedProviderProfile(result, {
       walletAddress: OTHER_PROVIDER_WALLET,
@@ -65,13 +71,13 @@ test("a locked booking moves inside the window, keeping its escrow, and is refus
       sessionLengthMinutes: 60,
       isApproved: true,
     });
-    await replaceFutureSlots(result.db, otherProviderProfileId, [slotOtherProvider]);
+    await replaceFutureSlots(result.db, otherProviderProfileId, [slotOtherProvider], clock.nowSeconds(), null, clock);
 
     // The booking that will move, locked inside its window.
     const moving = await holdSlot(
       result.db,
       { providerProfileId, clientWalletAddress: CLIENT_MOVING, slotStartsAt: slotOld },
-      FAKE_USDC_DEPS,
+      { ...FAKE_USDC_DEPS, clock },
     );
     await updateEscrowContractId(result.db, moving.bookingId, CONTRACT_ID);
     await updateEscrowState(result.db, moving.bookingId, "locked");
@@ -81,7 +87,7 @@ test("a locked booking moves inside the window, keeping its escrow, and is refus
     const outside = await holdSlot(
       result.db,
       { providerProfileId, clientWalletAddress: CLIENT_OUTSIDE, slotStartsAt: slotOutsideOld },
-      FAKE_USDC_DEPS,
+      { ...FAKE_USDC_DEPS, clock },
     );
     await updateEscrowContractId(result.db, outside.bookingId, "COUTSIDECONTRACTID0000000000000000000000000000000000000000");
     await updateEscrowState(result.db, outside.bookingId, "locked");
@@ -91,11 +97,11 @@ test("a locked booking moves inside the window, keeping its escrow, and is refus
     const taken = await holdSlot(
       result.db,
       { providerProfileId, clientWalletAddress: CLIENT_TAKER, slotStartsAt: slotTaken },
-      FAKE_USDC_DEPS,
+      { ...FAKE_USDC_DEPS, clock },
     );
 
-    const app = createApp(result.db);
-    const movingHeaders = await bearer(CLIENT_MOVING);
+    const app = createApp(result.db, { clock });
+    const movingHeaders = await bearer(CLIENT_MOVING, clock);
 
     const moved = await app.request(`/bookings/${moving.bookingId}/reschedule`, {
       method: "POST",
@@ -142,7 +148,7 @@ test("a locked booking moves inside the window, keeping its escrow, and is refus
     // Outside the free-cancellation window: refused, nothing changes.
     const refused = await app.request(`/bookings/${outside.bookingId}/reschedule`, {
       method: "POST",
-      headers: await bearer(CLIENT_OUTSIDE),
+      headers: await bearer(CLIENT_OUTSIDE, clock),
       body: JSON.stringify({ slotStartsAt: slotOutsideNew }),
     });
     assert.equal(refused.status, 409);
@@ -176,7 +182,7 @@ test("a locked booking moves inside the window, keeping its escrow, and is refus
     // Only the booking's own client may move it.
     const stranger = await app.request(`/bookings/${moving.bookingId}/reschedule`, {
       method: "POST",
-      headers: await bearer(STRANGER),
+      headers: await bearer(STRANGER, clock),
       body: JSON.stringify({ slotStartsAt: slotOld }),
     });
     assert.equal(stranger.status, 404);
@@ -189,6 +195,16 @@ test("a locked booking moves inside the window, keeping its escrow, and is refus
       body: JSON.stringify({ slotStartsAt: slotNew }),
     });
     assert.equal(again.status, 200);
+
+    // Advancing the fake clock to the moved booking's cancelDeadline closes the window.
+    clock.setSeconds(after.cancelDeadline);
+    const closedAtDeadline = await app.request(`/bookings/${moving.bookingId}/reschedule`, {
+      method: "POST",
+      headers: await bearer(CLIENT_MOVING, clock),
+      body: JSON.stringify({ slotStartsAt: slotOld }),
+    });
+    assert.equal(closedAtDeadline.status, 409);
+    assert.equal(((await closedAtDeadline.json()) as { code: string }).code, "CANCELLATION_WINDOW_CLOSED");
   } finally {
     closeDatabase(result);
   }

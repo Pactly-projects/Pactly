@@ -49,6 +49,7 @@ import {
 import { callTrustlessWork } from "./client.js";
 import { outboundFetchForLibrary } from "../../http/outbound.js";
 import { EscrowConfigError, EscrowRequestError } from "./errors.js";
+import { systemClock, type Clock } from "../../clock.js";
 import { config } from "../../config.js";
 import {
   clearConfirmedDisputePendingSync,
@@ -341,6 +342,7 @@ export interface ProcessEscrowRowDeps {
    * actually happened (see that function's own doc comment for why it can
    * decline one). */
   updateEscrowState?: (tx: DbOrTx, bookingId: string, escrowState: EscrowState) => boolean;
+  clock?: Clock;
 }
 
 function defaultLog(message: string): void {
@@ -357,6 +359,7 @@ function reportAnomaly(
   reason: string,
   ledgerSeq: string | undefined,
   log: (message: string) => void,
+  clock: Clock = systemClock,
 ): void {
   const result = recordEscrowAnomalySync(db, {
     bookingId,
@@ -364,7 +367,7 @@ function reportAnomaly(
     kind,
     reason,
     ...(ledgerSeq !== undefined ? { ledgerSeq } : {}),
-    now: Date.now(),
+    now: clock.nowMs(),
   });
   if (result.isNewOrChanged) {
     log(
@@ -440,6 +443,7 @@ export async function processEscrowRow(
   deps: ProcessEscrowRowDeps = {},
 ): Promise<ProcessEscrowRowOutcome> {
   const updateEscrowState = deps.updateEscrowState ?? updateEscrowStateIfNotTerminalSync;
+  const clock = deps.clock ?? systemClock;
 
   if (booking.escrowState && (TERMINAL_ESCROW_STATES as readonly string[]).includes(booking.escrowState)) {
     return "none";
@@ -457,6 +461,7 @@ export async function processEscrowRow(
       `non-integer lastLedgerSeq "${row.lastLedgerSeq}"`,
       undefined,
       log,
+      clock,
     );
     return "anomaly";
   }
@@ -480,14 +485,14 @@ export async function processEscrowRow(
     const mismatch = checkEscrowMatchesBooking(booking, providerAddress, platformAddress, row);
     if (mismatch) {
       anomalyReason = mismatch;
-      reportAnomaly(db, booking.id, row.contractId, "row-mismatch", mismatch, row.lastLedgerSeq, log);
+      reportAnomaly(db, booking.id, row.contractId, "row-mismatch", mismatch, row.lastLedgerSeq, log, clock);
       outcome = "anomaly";
     } else {
       const recordedDecision = await getEscrowDisputeResolution(db, booking.id);
       const derivation = deriveEscrowLifecycle(booking, row, recordedDecision);
       if (derivation.kind === "mismatch") {
         anomalyReason = derivation.reason;
-        reportAnomaly(db, booking.id, row.contractId, "invalid-balance", derivation.reason, row.lastLedgerSeq, log);
+        reportAnomaly(db, booking.id, row.contractId, "invalid-balance", derivation.reason, row.lastLedgerSeq, log, clock);
         outcome = "anomaly";
       } else if (derivation.kind === "unresolved-decision") {
         anomalyReason = "resolved dispute with no Pactly decision recorded";
@@ -499,6 +504,7 @@ export async function processEscrowRow(
           "the chain shows a resolved dispute but no Pactly decision is recorded",
           row.lastLedgerSeq,
           log,
+          clock,
         );
         outcome = "anomaly";
       } else if (derivation.kind === "none") {
@@ -524,7 +530,7 @@ export async function processEscrowRow(
     if (error instanceof EscrowConfigError) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     anomalyReason = `could not be evaluated: ${reason}`;
-    reportAnomaly(db, booking.id, row.contractId, "evaluation-error", `could not be evaluated: ${reason}`, row.lastLedgerSeq, log);
+    reportAnomaly(db, booking.id, row.contractId, "evaluation-error", `could not be evaluated: ${reason}`, row.lastLedgerSeq, log, clock);
     outcome = "anomaly";
   }
 
@@ -534,7 +540,7 @@ export async function processEscrowRow(
       contractId: row.contractId,
       reason: anomalyReason,
       ledgerSeq: String(row.lastLedgerSeq),
-      now: Date.now(),
+      now: clock.nowMs(),
     });
   }
 
@@ -547,6 +553,7 @@ export async function processEscrowRow(
     // `processEvent`). Left outside the `try` above on purpose -- see this
     // function's own note by that block.
     const result = auditedTransaction(db, (tx) => {
+      const nowMs = clock.nowMs();
       const inserted = insertEscrowProcessedEventIfNewSync(tx, {
         bookingId: booking.id,
         contractId: row.contractId,
@@ -554,7 +561,7 @@ export async function processEscrowRow(
         amount: toApply.amount.toString(),
         ledgerSeq: row.lastLedgerSeq,
         isAnomaly: false,
-        processedAt: Date.now(),
+        processedAt: nowMs,
       });
       // The state write is conditioned in SQL on the booking not already
       // being terminal (see `updateEscrowStateIfNotTerminalSync`'s own doc
@@ -569,7 +576,7 @@ export async function processEscrowRow(
       // (and behind its own booking-level marker) so a replay, or a second
       // reconciler observing the same release, can never count twice, and a
       // state write that declines (booking already terminal) never counts.
-      const nowSeconds = Math.floor(Date.now() / 1000);
+      const nowSeconds = clock.nowSeconds();
       // Issue #245's stated rule: a split resolution does not raise the
       // verified-session count (that count means a fully completed and
       // released session), while it still follows the released rules for
@@ -595,12 +602,11 @@ export async function processEscrowRow(
             kind: "slot-conflict",
             reason: `slot ${booking.slotId} is also held by booking ${others[0]!.id}`,
             ledgerSeq: row.lastLedgerSeq,
-            now: Date.now(),
+            now: nowMs,
           });
         }
       }
       if (inserted && wrote) {
-        const nowSec = Math.floor(Date.now() / 1000);
         publishedEventId = insertStreamEventSync(tx, booking.id, "escrow_transition", {
           escrowState: toApply.escrowState,
           lifecycleAction: toApply.action,
@@ -610,7 +616,7 @@ export async function processEscrowRow(
           providerAddress,
           action: toApply.action,
           escrowState: toApply.escrowState,
-          now: nowSec,
+          now: nowSeconds,
         });
       }
       if (inserted) {
@@ -619,6 +625,7 @@ export async function processEscrowRow(
           role: "system",
           action: `chain.${toApply.action}`,
           target: { type: "booking", id: booking.id },
+          createdAt: nowMs,
           detail: {
             contractId: row.contractId,
             ledgerSeq: row.lastLedgerSeq,
@@ -635,13 +642,13 @@ export async function processEscrowRow(
 
   if (outcome !== "anomaly") {
     // Issue #248: a definite pass clears any open anomaly for this escrow.
-    resolveEscrowAnomaliesSync(db, row.contractId, Date.now());
+    resolveEscrowAnomaliesSync(db, row.contractId, clock.nowMs());
     // Not advanced on an anomaly: a mismatch can be transient (most
     // notably "resolved on chain, no Pactly decision recorded yet" --
     // `resolveBookingDispute` may simply not have run yet), and advancing
     // the watermark past it would mean this exact `lastLedgerSeq` is never
     // looked at again even once the decision *is* recorded.
-    await setEscrowWatermark(db, row.contractId, row.lastLedgerSeq);
+    await setEscrowWatermark(db, row.contractId, row.lastLedgerSeq, clock.nowMs());
   }
   return outcome;
 }
@@ -750,6 +757,8 @@ export interface ReconcilerDeps {
   listEscrows: (params: ListEscrowsParams) => Promise<ListEscrowsResponse>;
   /** Set only for a caller-requested refresh; periodic runs remain batched. */
   bookingId?: string;
+  /** Injectable wall clock -- defaults to the composition root's clock. */
+  clock?: Clock;
   /** UTC epoch seconds override for deterministic callers and tests. */
   now?: number;
   /** Pactly's own Stellar account -- defaults to `config
@@ -792,8 +801,9 @@ export interface RunReconcilerResult {
  * once or several times, against a real temporary database.
  */
 export async function runReconcilerOnce(deps: ReconcilerDeps): Promise<RunReconcilerResult> {
-  const startedAt = Date.now();
   const { db, listEscrows, bookingId, log = defaultLog, platformAddress = config.trustlessWorkPlatformAddress } = deps;
+  const clock = deps.clock ?? systemClock;
+  const startedAt = clock.nowMs();
 
   const candidates = bookingId
     ? [await getBookingForReconciliation(db, bookingId)].filter((candidate) => candidate !== undefined)
@@ -818,7 +828,7 @@ export async function runReconcilerOnce(deps: ReconcilerDeps): Promise<RunReconc
     // Rotate past a repeatedly failing partner batch so one bad first page
     // cannot starve every later booking on every tick.
     if (!bookingId) {
-      const attemptedAt = deps.now ?? Math.floor(Date.now() / 1000);
+      const attemptedAt = deps.now ?? clock.nowSeconds();
       for (const candidate of candidates) {
         if (candidate.booking.escrowContractId) {
           recordEscrowReconciledAtSync(db, candidate.booking.id, candidate.booking.escrowContractId, attemptedAt);
@@ -835,7 +845,7 @@ export async function runReconcilerOnce(deps: ReconcilerDeps): Promise<RunReconc
     // caller-requested refresh for one booking bypasses this.
     if (!bookingId) {
       const openAnomalies = await listOpenAnomaliesForContract(db, row.contractId);
-      if (isAnomalyBackedOff(openAnomalies, row.lastLedgerSeq, Date.now(), ANOMALY_BACKOFF_BASE_MS, ANOMALY_BACKOFF_CEILING_MS)) {
+      if (isAnomalyBackedOff(openAnomalies, row.lastLedgerSeq, clock.nowMs(), ANOMALY_BACKOFF_BASE_MS, ANOMALY_BACKOFF_CEILING_MS)) {
         skippedBackoff += 1;
         continue;
       }
@@ -855,11 +865,12 @@ export async function runReconcilerOnce(deps: ReconcilerDeps): Promise<RunReconc
         "received an escrow that was not among the requested contractIds",
         row.lastLedgerSeq,
         log,
+        clock,
       );
       anomalies += 1;
       continue;
     }
-    const outcome = await processEscrowRow(db, candidate.booking, candidate.providerAddress, platformAddress, row, log);
+    const outcome = await processEscrowRow(db, candidate.booking, candidate.providerAddress, platformAddress, row, log, { clock });
     if (outcome === "applied") applied += 1;
     else if (outcome === "duplicate") duplicates += 1;
     else if (outcome === "anomaly") anomalies += 1;
@@ -867,7 +878,7 @@ export async function runReconcilerOnce(deps: ReconcilerDeps): Promise<RunReconc
     defaultMetrics.incCounter("pactly_reconciler_results_total", { result: outcome });
   }
 
-  const reconciledAt = deps.now ?? Math.floor(Date.now() / 1000);
+  const reconciledAt = deps.now ?? clock.nowSeconds();
   for (const candidate of candidates) {
     const contractId = candidate.booking.escrowContractId;
     if (contractId) {
@@ -876,7 +887,7 @@ export async function runReconcilerOnce(deps: ReconcilerDeps): Promise<RunReconc
   }
 
   const remaining = Math.max(0, totalCandidates - candidates.length);
-  log(`[escrow-reconciler] durationMs=${Date.now() - startedAt} processed=${applied + duplicates + anomalies + skipped} backlog=${remaining}`);
+  log(`[escrow-reconciler] durationMs=${clock.nowMs() - startedAt} processed=${applied + duplicates + anomalies + skipped} backlog=${remaining}`);
   return { applied, duplicates, anomalies, skipped, skippedBackoff, remaining };
 }
 

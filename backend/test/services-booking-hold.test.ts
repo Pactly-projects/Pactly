@@ -11,6 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Account, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 
+import { createFakeClock } from "../src/clock.js";
 import {
   BookingNotFoundError,
   SlotTakenError,
@@ -116,33 +117,31 @@ test("an expired, never-deployed hold frees the slot for a second client", async
   const result = openTestDatabase();
   try {
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
-    const now = 1_000_000;
-    const slotStartsAt = now + 3600;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], now);
+    const clock = createFakeClock(1_000_000_000);
+    const slotStartsAt = clock.nowSeconds() + 3600;
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
     const originalWallet = Keypair.random().publicKey();
     const secondWallet = Keypair.random().publicKey();
     const first = await holdSlot(
       result.db,
       { providerProfileId, clientWalletAddress: originalWallet, slotStartsAt },
-      { now, resolveUsdcAsset: resolveUsdc },
+      { clock, resolveUsdcAsset: resolveUsdc },
     );
-    const { bookings } = await import("../src/db/schema.js");
-    const { eq } = await import("drizzle-orm");
-    await result.db.update(bookings).set({ holdExpiresAt: now + 599 }).where(eq(bookings.id, first.bookingId));
-    const afterExpiry = now + 600;
-    await result.db.update(bookings).set({ holdExpiresAt: afterExpiry - 1 }).where(eq(bookings.id, first.bookingId));
+
+    // Advance the fake clock past the 10-minute (600s) hold expiry boundary.
+    clock.advanceSeconds(601);
 
     const resumed = await holdSlot(
       result.db,
       { providerProfileId, clientWalletAddress: originalWallet, slotStartsAt },
-      { now: afterExpiry, resolveUsdcAsset: resolveUsdc },
+      { clock, resolveUsdcAsset: resolveUsdc },
     );
     assert.equal(resumed.isExpiredHold, true);
 
     const renewed = await holdSlot(
       result.db,
       { providerProfileId, clientWalletAddress: originalWallet, slotStartsAt, renewExpired: true },
-      { now: afterExpiry, resolveUsdcAsset: resolveUsdc },
+      { clock, resolveUsdcAsset: resolveUsdc },
     );
     assert.notEqual(renewed.bookingId, first.bookingId);
 
@@ -150,7 +149,7 @@ test("an expired, never-deployed hold frees the slot for a second client", async
       () => holdSlot(
         result.db,
         { providerProfileId, clientWalletAddress: secondWallet, slotStartsAt },
-        { now: afterExpiry, resolveUsdcAsset: resolveUsdc },
+        { clock, resolveUsdcAsset: resolveUsdc },
       ),
       SlotTakenError,
     );
@@ -697,33 +696,33 @@ test("expireHolds logs an anomaly only for an expired, unconfirmed hold whose sl
   const result = openTestDatabase();
   try {
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
-    const now = 1_000_000;
-    const slotStartsAt = now + 7200;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], now);
+    const clock = createFakeClock(1_000_000_000);
+    const slotStartsAt = clock.nowSeconds() + 7200;
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
 
     const first = await holdSlot(
       result.db,
       { providerProfileId, clientWalletAddress: Keypair.random().publicKey(), slotStartsAt },
-      { now, resolveUsdcAsset: resolveUsdc },
+      { clock, resolveUsdcAsset: resolveUsdc },
     );
     // A deploy was submitted before the hold expired -- a contractId is
     // persisted, but escrow_state is still null.
     await updateEscrowContractId(result.db, first.bookingId, "CFAKECONTRACT000000000000000000000000000000000000");
 
-    const afterExpiry = now + 700;
+    clock.advanceSeconds(700);
     const messagesBeforeRebooking: string[] = [];
-    expireHolds(result.db, afterExpiry, (message) => messagesBeforeRebooking.push(message));
+    expireHolds(result.db, clock, (message) => messagesBeforeRebooking.push(message));
     assert.equal(messagesBeforeRebooking.length, 0, "no anomaly until the slot is actually re-held by someone else");
 
     // The slot is re-held by a second client.
     await holdSlot(
       result.db,
       { providerProfileId, clientWalletAddress: Keypair.random().publicKey(), slotStartsAt },
-      { now: afterExpiry, resolveUsdcAsset: resolveUsdc },
+      { clock, resolveUsdcAsset: resolveUsdc },
     );
 
     const messagesAfterRebooking: string[] = [];
-    const count = expireHolds(result.db, afterExpiry, (message) => messagesAfterRebooking.push(message));
+    const count = expireHolds(result.db, clock, (message) => messagesAfterRebooking.push(message));
     assert.equal(count, 1);
     assert.match(messagesAfterRebooking[0]!, /double-sale/);
     assert.match(messagesAfterRebooking[0]!, new RegExp(first.bookingId));
@@ -736,14 +735,14 @@ test("expireHolds catches conflicting bookings and persists the warning dedupe",
   const result = openTestDatabase();
   try {
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
-    const now = 1_000_000;
-    const slotStartsAt = now + 7200;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], now);
+    const clock = createFakeClock(1_000_000_000);
+    const slotStartsAt = clock.nowSeconds() + 7200;
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
 
     const bookingA = await holdSlot(
       result.db,
       { providerProfileId, clientWalletAddress: Keypair.random().publicKey(), slotStartsAt },
-      { now, resolveUsdcAsset: resolveUsdc },
+      { clock, resolveUsdcAsset: resolveUsdc },
     );
     await updateEscrowContractId(result.db, bookingA.bookingId, "CCONFLICTA00000000000000000000000000000000000000");
     updateEscrowStateSync(result.db, bookingA.bookingId, "locked");
@@ -762,22 +761,22 @@ test("expireHolds catches conflicting bookings and persists the warning dedupe",
       clientWalletAddress: Keypair.random().publicKey(),
       tokenAddress: FAKE_USDC.contractId,
       depositAmount: "1",
-      cancelDeadline: now + 3600,
+      cancelDeadline: clock.nowSeconds() + 3600,
       slotId: bookingARow!.slotId!,
-      holdExpiresAt: now + 600,
-      createdAt: Date.now(),
+      holdExpiresAt: clock.nowSeconds() + 600,
+      createdAt: clock.nowMs(),
     });
     await setContractId(result.db, bookingBId, "CCONFLICTB00000000000000000000000000000000000000");
     updateEscrowStateSync(result.db, bookingBId, "locked");
 
     const messages: string[] = [];
-    const count = expireHolds(result.db, now, (message) => messages.push(message));
+    const count = expireHolds(result.db, clock, (message) => messages.push(message));
     assert.ok(count >= 1);
     assert.ok(messages.some((message) => /conflicting bookings/.test(message)));
 
     // Logged only once even across repeated ticks.
     const secondTickMessages: string[] = [];
-    expireHolds(result.db, now, (message) => secondTickMessages.push(message));
+    expireHolds(result.db, clock, (message) => secondTickMessages.push(message));
     assert.ok(!secondTickMessages.some((message) => /conflicting bookings/.test(message)), "the same conflict pair must not be logged twice");
   } finally {
     closeDatabase(result);

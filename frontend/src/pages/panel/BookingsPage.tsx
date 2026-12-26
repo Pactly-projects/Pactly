@@ -130,10 +130,10 @@ export function BookingsPage() {
     );
   }
 
-  const bookings = bookingsQuery.data?.bookings ?? [];
+  const bookings = bookingsQuery.items;
   const active = bookings.filter((booking) => !booking.isExpiredHold);
   const expired = bookings.filter((booking) => booking.isExpiredHold);
-  const showTrustlineWarning = shouldShowTrustlineWarning(bookingsQuery.data?.trustline);
+  const showTrustlineWarning = shouldShowTrustlineWarning(bookingsQuery.trustline);
 
   return (
     <div className="page">
@@ -397,6 +397,19 @@ export function BookingsPage() {
             ))}
           </div>
         </details>
+      )}
+
+      {bookingsQuery.hasNextPage && (
+        <div style={{ marginTop: "var(--space-6)", display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="button-ghost"
+            disabled={bookingsQuery.isFetchingNextPage}
+            onClick={() => void bookingsQuery.fetchNextPage()}
+          >
+            {bookingsQuery.isFetchingNextPage ? "Loading more…" : "Load more"}
+          </button>
+        </div>
       )}
     </div>
   );

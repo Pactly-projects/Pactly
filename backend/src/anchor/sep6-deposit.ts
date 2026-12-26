@@ -4,6 +4,7 @@
  * anchor comes from `stellar.toml` (AD-10). Status strings stay as the
  * anchor sent them; mapping to plain words is the service layer's job.
  */
+import { systemClock } from "../clock.js";
 import { config } from "../config.js";
 import { AnchorDepositError, AnchorUnavailableError } from "./errors.js";
 import {
@@ -104,7 +105,7 @@ async function resolveTransferServer(
 
   // Try the DB-backed store first for the resolved transfer server + asset code.
   if (store) {
-    const lookup = store.lookup(limitsKey, Date.now());
+    const lookup = store.lookup(limitsKey, systemClock.nowMs());
     if (lookup && !lookup.stale) {
       const parsed = JSON.parse(lookup.value) as { transferServer: string; assetCode: string };
       return { transferServer: parsed.transferServer, assetCode: parsed.assetCode };
@@ -127,7 +128,7 @@ async function resolveTransferServer(
   }
   const result = { transferServer: endpoints.transferServer.replace(/\/$/, ""), assetCode: usdc.code };
   if (store) {
-    store.store(limitsKey, JSON.stringify(result), 10 * 60_000, 24 * 60_000, Date.now());
+    store.store(limitsKey, JSON.stringify(result), 10 * 60_000, 24 * 60_000, systemClock.nowMs());
   }
   return result;
 }

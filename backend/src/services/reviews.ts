@@ -8,6 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { systemClock } from "../clock.js";
 import {
   getReviewByBookingId,
   getReviewOwner,
@@ -81,7 +82,7 @@ export async function createReview(
   bookingId: string,
   walletAddress: string,
   input: CreateReviewInput,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ReviewView> {
   const booking = await getBookingForClient(db, bookingId, walletAddress);
 
@@ -185,7 +186,7 @@ export async function replyToReview(
   reviewId: string,
   walletAddress: string,
   text: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ReviewView> {
   const owner = await getReviewOwner(db, reviewId);
   if (!owner || owner.review.hiddenAt !== null) {
@@ -213,7 +214,7 @@ export async function reportReview(
   reviewId: string,
   walletAddress: string,
   reason: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<{ reportId: string }> {
   const owner = await getReviewOwner(db, reviewId);
   if (!owner || owner.review.hiddenAt !== null) {
@@ -241,7 +242,7 @@ export async function hideReview(
   db: Db,
   reviewId: string,
   reason: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<void> {
   const owner = await getReviewOwner(db, reviewId);
   if (!owner) throw new ReviewNotFoundError();

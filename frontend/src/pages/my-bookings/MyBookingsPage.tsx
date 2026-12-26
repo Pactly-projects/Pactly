@@ -79,7 +79,7 @@ export function MyBookingsPage() {
     );
   }
 
-  const bookings = (bookingsQuery.data?.bookings ?? []) as ClientBookingWithDetails[];
+  const bookings = bookingsQuery.items as ClientBookingWithDetails[];
   // "An expired, never-funded hold is listed under 'Expired holds'
   // (collapsed), never as a booking" -- the spec's own "Always" rule.
   const active = bookings.filter((booking) => !booking.isExpiredHold);
@@ -188,6 +188,19 @@ export function MyBookingsPage() {
             ))}
           </div>
         </details>
+      )}
+
+      {bookingsQuery.hasNextPage && (
+        <div style={{ marginTop: "var(--space-6)", display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="button-ghost"
+            disabled={bookingsQuery.isFetchingNextPage}
+            onClick={() => void bookingsQuery.fetchNextPage()}
+          >
+            {bookingsQuery.isFetchingNextPage ? "Loading more…" : "Load more"}
+          </button>
+        </div>
       )}
     </div>
   );

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiDelete, apiGet, apiPost, apiPut, ApiError } from "../client";
 import { queryKeys, STALE_TIMES, pollWhile } from "../keys";
 import { applyMutationInvalidations } from "../mutations";
+import { buildPaginatedPath } from "../../lib/pagination";
 import type * as T from "../types";
 import type { Session } from "../../wallet";
 // Type aliases so the moved hook bodies keep their original names.
@@ -117,8 +118,11 @@ export function submitShopReport(providerId: string, reason: string, session: Se
   return apiPost<ShopReportSubmitResponse>(`/providers/${providerId}/report`, { reason }, session.token);
 }
 
-export function getShopReportsForAdmin(session: Session): Promise<ShopReportsListResponse> {
-  return apiGet<ShopReportsListResponse>("/admin/shop-reports", session.token);
+export function getShopReportsForAdmin(
+  session: Session,
+  options: { limit?: number; cursor?: string | null } = {},
+): Promise<ShopReportsListResponse> {
+  return apiGet<ShopReportsListResponse>(buildPaginatedPath("/admin/shop-reports", options), session.token);
 }
 
 

@@ -9,6 +9,8 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
+import { systemClock, toUtcDate } from "../clock.js";
+
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 const LEVEL_RANK: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
@@ -106,7 +108,7 @@ export function createLogger(options: LoggerOptions = {}): Logger {
     if (context?.requestId && merged.requestId === undefined) merged.requestId = context.requestId;
     const redactedMessage = redactString(message);
     const redactedFields = redactValue(merged) as LogFields;
-    const time = new Date().toISOString();
+    const time = toUtcDate(systemClock).toISOString();
     if (format === "pretty") {
       const extras = Object.keys(redactedFields).length > 0 ? ` ${JSON.stringify(redactedFields)}` : "";
       write(`${time} ${entryLevel.toUpperCase()} ${redactedMessage}${extras}`);

@@ -5,6 +5,7 @@
  * paid by the operations account. An archived entry is restored before
  * that call. One booking's failure does not stop the tick.
  */
+import { systemClock, type Clock } from "../clock.js";
 import { listOpenNativeBookings, recordTtlObservationSync } from "../db/bookings.js";
 import type { Db } from "../db/client.js";
 
@@ -28,6 +29,7 @@ export interface TtlKeeperDeps {
   marginLedgers: number;
   batchSize: number;
   ceiling: number;
+  clock?: Clock;
   nowMs?: () => number;
   log?: (message: string) => void;
 }
@@ -64,7 +66,7 @@ function needsExtension(observation: LedgerEntryObservation, latestLedger: numbe
  * that have no operations account, skip this and log once. */
 export async function runTtlKeeperOnce(deps: TtlKeeperDeps): Promise<TtlKeeperResult> {
   const log = deps.log ?? defaultLog;
-  const nowMs = deps.nowMs ?? Date.now;
+  const nowMs = deps.nowMs ?? (() => (deps.clock ?? systemClock).nowMs());
   const result: TtlKeeperResult = { examined: 0, extended: 0, restored: 0, failed: 0, skipped: 0 };
 
   const open = await listOpenNativeBookings(deps.db, deps.ceiling);

@@ -1,7 +1,8 @@
 /**
  * Database functions for shop reports.
  */
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte, lt, or } from "drizzle-orm";
+import type { TimestampIdCursorKey } from "../http/pagination.js";
 import type { Db } from "./client.js";
 import { shopReports, providerProfiles } from "./schema.js";
 
@@ -69,7 +70,42 @@ export async function listShopReports(db: Db): Promise<ShopReportWithProvider[]>
     })
     .from(shopReports)
     .innerJoin(providerProfiles, eq(shopReports.providerProfileId, providerProfiles.id))
-    .orderBy(desc(shopReports.createdAt));
+    .orderBy(desc(shopReports.createdAt), desc(shopReports.id));
   
   return rows;
+}
+
+/** Issue #332: bounded, cursor-paginated read of shop reports, newest first
+ * (`created_at DESC, id DESC`). */
+export async function listShopReportsPage(
+  db: Db,
+  options: { limit: number; after?: TimestampIdCursorKey },
+): Promise<{ rows: ShopReportWithProvider[]; hasMore: boolean }> {
+  const { limit, after } = options;
+  const whereClause = after
+    ? or(
+        lt(shopReports.createdAt, after.ts),
+        and(eq(shopReports.createdAt, after.ts), lt(shopReports.id, after.id)),
+      )
+    : undefined;
+
+  const base = db
+    .select({
+      report: shopReports,
+      provider: {
+        id: providerProfiles.id,
+        displayName: providerProfiles.displayName,
+        walletAddress: providerProfiles.walletAddress,
+        isApproved: providerProfiles.isApproved,
+      },
+    })
+    .from(shopReports)
+    .innerJoin(providerProfiles, eq(shopReports.providerProfileId, providerProfiles.id));
+
+  const rows = await (whereClause ? base.where(whereClause) : base)
+    .orderBy(desc(shopReports.createdAt), desc(shopReports.id))
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  return { rows: hasMore ? rows.slice(0, limit) : rows, hasMore };
 }

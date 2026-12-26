@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { generateAuthenticationOptions, verifyAuthenticationResponse, type AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { StrKey } from "@stellar/stellar-sdk";
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { consumeWebauthnChallenge, deleteWalletCredential, getPasskeyCredentialById, getUserByWalletAddress,
@@ -11,7 +12,15 @@ import { readWalletSigner, type ReadWalletSigner } from "./walletSigner.js";
 
 export interface WalletLoginDeps {
   readSigner?: ReadWalletSigner;
+  clock?: Clock;
+  /** Legacy epoch-ms callback -- prefer `clock`. */
   now?: () => number;
+}
+
+function resolveWalletLoginClock(deps: WalletLoginDeps): Clock {
+  if (deps.now) return clockFromMsFn(deps.now);
+  if (deps.clock) return deps.clock;
+  return systemClock;
 }
 
 export class WalletLoginError extends Error {
@@ -37,16 +46,21 @@ function checkWalletLoginLimit(db: Db, buckets: string[], now: number) {
 
 export async function beginWalletLogin(db: Db, contractId: string, credentialId: string, ip: string, deps: WalletLoginDeps) {
   if (!StrKey.isValidContract(contractId) || !credentialIdIsValid(credentialId)) throw new PasskeyKitAccountError();
-  const now = (deps.now ?? Date.now)();
+  const clock = resolveWalletLoginClock(deps);
+  const now = clock.nowMs();
   checkWalletLoginLimit(db, walletLoginBuckets(contractId, ip), now);
   const options = await generateAuthenticationOptions({
     rpID: config.passkeyRpId, allowCredentials: [{ id: credentialId }], userVerification: "required",
   });
   const loginId = randomUUID();
-  await insertWebauthnChallenge(db, {
-    id: loginId, kind: "wallet_login", challenge: options.challenge,
-    walletContract: contractId, credentialId, expiresAt: now + 5 * 60_000,
-  });
+  await insertWebauthnChallenge(
+    db,
+    {
+      id: loginId, kind: "wallet_login", challenge: options.challenge,
+      walletContract: contractId, credentialId, expiresAt: now + 5 * 60_000,
+    },
+    clock,
+  );
   return { loginId, options };
 }
 
@@ -63,7 +77,8 @@ export async function finishWalletLogin(
   db: Db, contractId: string, loginId: string, response: AuthenticationResponseJSON, ip: string, deps: WalletLoginDeps,
 ) {
   if (!StrKey.isValidContract(contractId)) throw new PasskeyKitAccountError();
-  const now = (deps.now ?? Date.now)();
+  const clock = resolveWalletLoginClock(deps);
+  const now = clock.nowMs();
   const buckets = walletLoginBuckets(contractId, ip);
   checkWalletLoginLimit(db, buckets, now);
   const deny = (): never => {
@@ -74,7 +89,7 @@ export async function finishWalletLogin(
   if (!pending || pending.walletContract !== contractId || pending.expiresAt <= now ||
       !pending.credentialId || response?.id !== pending.credentialId) return deny();
 
-  const read = deps.readSigner ?? readWalletSigner;
+  const read = deps.readSigner ?? ((cid: string, id: string) => readWalletSigner(cid, id, clock));
   const rail = passkeyKitRailKeypair(contractId).publicKey();
   const existing = (await getUserByWalletAddress(db, rail)) ?? await getUserByWalletAddress(db, contractId);
   const prior = await getPasskeyCredentialById(db, pending.credentialId);
@@ -107,10 +122,15 @@ export async function finishWalletLogin(
       if (key?.toString("base64url") !== row.publicKey) obsolete.push(row.id);
     }
   }
-  const session = await sessionForPasskeyKitWallet(db, contractId, {
-    id: pending.credentialId, publicKey: storedKey, counter: verified.authenticationInfo.newCounter,
-    obsolete, now,
-  });
+  const session = await sessionForPasskeyKitWallet(
+    db,
+    contractId,
+    {
+      id: pending.credentialId, publicKey: storedKey, counter: verified.authenticationInfo.newCounter,
+      obsolete, now,
+    },
+    clock,
+  );
   clearWalletLoginFailure(db, buckets[0]!);
   return session;
 }

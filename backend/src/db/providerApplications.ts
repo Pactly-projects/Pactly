@@ -1,5 +1,6 @@
-import { asc, desc, and, eq } from "drizzle-orm";
+import { asc, desc, and, eq, gt, or } from "drizzle-orm";
 
+import type { TimestampIdCursorKey } from "../http/pagination.js";
 import type { Db, DbOrTx } from "./client.js";
 import { providerApplications, type ProviderApplicationState } from "./schema.js";
 
@@ -52,6 +53,35 @@ export async function listPendingProviderApplications(db: Db): Promise<ProviderA
     .from(providerApplications)
     .where(eq(providerApplications.state, "pending"))
     .orderBy(asc(providerApplications.createdAt), asc(providerApplications.id));
+}
+
+/** Issue #332: bounded, cursor-paginated read of pending applications, oldest
+ * first (`created_at ASC, id ASC`). */
+export async function listPendingProviderApplicationsPage(
+  db: Db,
+  options: { limit: number; after?: TimestampIdCursorKey },
+): Promise<{ rows: ProviderApplicationRow[]; hasMore: boolean }> {
+  const { limit, after } = options;
+  const baseWhere = eq(providerApplications.state, "pending");
+  const whereClause = after
+    ? and(
+        baseWhere,
+        or(
+          gt(providerApplications.createdAt, after.ts),
+          and(eq(providerApplications.createdAt, after.ts), gt(providerApplications.id, after.id)),
+        ),
+      )
+    : baseWhere;
+
+  const rows = await db
+    .select()
+    .from(providerApplications)
+    .where(whereClause)
+    .orderBy(asc(providerApplications.createdAt), asc(providerApplications.id))
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  return { rows: hasMore ? rows.slice(0, limit) : rows, hasMore };
 }
 
 export interface ProviderApplicationEditValues {

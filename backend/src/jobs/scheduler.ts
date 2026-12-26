@@ -16,6 +16,7 @@
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 
+import { clockFromMsFn, elapsedMs, type Clock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { finishJob, getJob, holdsJobLease, releaseJobLease, renewJobLease, tryAcquireJobLease } from "../db/jobs.js";
 import { LeaseLostError, RunnerStoppingError, type JobContext, type JobDefinition } from "./registry.js";
@@ -24,6 +25,8 @@ export interface SchedulerOptions {
   /** Unique per runner instance (default: host, pid and a random suffix). */
   owner: string;
   log: (message: string) => void;
+  clock: Clock;
+  /** Legacy epoch-ms callback; prefer `clock`. */
   now?: () => number;
   random?: () => number;
   /** Lease length; defaults to the job's timeout plus 10 s, so a job that
@@ -34,6 +37,10 @@ export interface SchedulerOptions {
   skewToleranceMs?: number;
   /** `true` once the runner is stopping; jobs see it between batches. */
   isStopping?: () => boolean;
+}
+
+function schedulerClock(options: SchedulerOptions): Clock {
+  return options.now ? clockFromMsFn(options.now) : options.clock;
 }
 
 export function newOwnerId(): string {
@@ -72,10 +79,10 @@ export async function runJobUnderLease(
   options: SchedulerOptions,
   run: { timeoutMs?: number; ignoreSchedule?: boolean } = {},
 ): Promise<JobRunOutcome> {
-  const clock = options.now ?? Date.now;
+  const clock = schedulerClock(options);
   const random = options.random ?? Math.random;
   const leaseMs = (options.leaseMs ?? defaultLeaseMs)(job);
-  const startedAt = clock();
+  const startedAt = clock.nowMs();
   const acquired = tryAcquireJobLease(db, {
     name: job.name,
     owner: options.owner,
@@ -96,7 +103,7 @@ export async function runJobUnderLease(
   };
   const renewal = setInterval(() => {
     try {
-      if (!renewJobLease(db, job.name, options.owner, clock(), leaseMs)) lose();
+      if (!renewJobLease(db, job.name, options.owner, clock.nowMs(), leaseMs)) lose();
     } catch {
       lose();
     }
@@ -139,8 +146,8 @@ export async function runJobUnderLease(
   clearInterval(renewal);
   clearTimeout(timer);
 
-  const finishedAt = clock();
-  const durationMs = finishedAt - startedAt;
+  const finishedAt = clock.nowMs();
+  const durationMs = elapsedMs(startedAt, finishedAt);
 
   if (outcome === "timeout") {
     // Stop the abandoned run from writing, and leave its lease to expire.
@@ -195,7 +202,7 @@ export async function runJobUnderLease(
  * -- never longer than the job's interval, so a missed update is never
  * waited on for long. */
 export function delayUntilNextAttempt(db: Db, job: JobDefinition, options: SchedulerOptions): number {
-  const now = (options.now ?? Date.now)();
+  const now = schedulerClock(options).nowMs();
   const row = getJob(db, job.name);
   if (!row) return job.intervalMs;
   let at = row.nextRunAt ?? now;

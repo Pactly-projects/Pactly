@@ -2,6 +2,7 @@
  * The only place SQL touches the `used_challenge_nonces` table -- Pactly's
  * own challenge replay guard (`../auth/challenge.ts`).
  */
+import { systemClock } from "../clock.js";
 import type { Db } from "./client.js";
 import { usedChallengeNonces } from "./schema.js";
 
@@ -16,7 +17,7 @@ export async function redeemChallengeNonceIfUnused(
   db: Db,
   nonce: string,
   expiresAt: number,
-  usedAt: number = Date.now(),
+  usedAt: number = systemClock.nowMs(),
 ): Promise<boolean> {
   const result = await db.insert(usedChallengeNonces).values({ nonce, expiresAt, usedAt }).onConflictDoNothing();
   return result.changes === 1;

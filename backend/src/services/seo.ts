@@ -9,6 +9,7 @@
  * suspended or hidden shop gets the generic tags and no shop data at all.
  */
 import { listCategories } from "../db/categories.js";
+import { systemClock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { getProviderProfileById, listApprovedProviderProfilesForDiscover } from "../db/providerProfiles.js";
 import type { ProviderProfileRow } from "../db/providerProfiles.js";
@@ -182,7 +183,7 @@ export async function renderProviderPage(
   origin: string,
   indexHtml: string,
   cache: SeoCache,
-  now: number = Date.now(),
+  now: number = systemClock.nowMs(),
 ): Promise<SeoResult> {
   const meta = await cache.remember(`provider:${id}`, now, () => lookupProviderMeta(db, id, origin));
   return {
@@ -193,7 +194,7 @@ export async function renderProviderPage(
 }
 
 /** `/sitemap.xml`: the landing page, discovery and approved shops only. */
-export async function renderSitemap(db: Db, origin: string, cache: SeoCache, now: number = Date.now()): Promise<SeoResult> {
+export async function renderSitemap(db: Db, origin: string, cache: SeoCache, now: number = systemClock.nowMs()): Promise<SeoResult> {
   const body = await cache.remember("sitemap", now, async () => {
     const visible = await visibleCategoryNames(db);
     const shops = (await listApprovedProviderProfilesForDiscover(db)).filter((shop) => visible.has(shop.categoryId));

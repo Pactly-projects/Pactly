@@ -2,10 +2,13 @@ import { createHash } from "node:crypto";
 import type { MiddlewareHandler } from "hono";
 import { and, eq, isNotNull, lte } from "drizzle-orm";
 
+import { systemClock, type Clock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { idempotencyResponses } from "../db/schema.js";
 
 export interface IdempotencyOptions {
+  clock?: Clock;
+  /** Legacy epoch-seconds callback; prefer `clock`. */
   now?: () => number;
   retentionSeconds?: number;
 }
@@ -14,7 +17,7 @@ const RETRYABLE_STATUSES = new Set([401, 403, 408, 429]);
 
 /** The claim insert is atomic across requests and processes sharing SQLite. */
 export function idempotencyMiddleware(db: Db, options: IdempotencyOptions = {}): MiddlewareHandler<{ Variables: { walletAddress: string } }> {
-  const now = options.now ?? (() => Math.floor(Date.now() / 1000));
+  const now = options.now ?? (() => (options.clock ?? systemClock).nowSeconds());
   const retentionSeconds = options.retentionSeconds ?? 86_400;
   return async (c, next) => {
     const key = c.req.header("Idempotency-Key");
@@ -59,6 +62,6 @@ export function idempotencyMiddleware(db: Db, options: IdempotencyOptions = {}):
   };
 }
 
-export function purgeExpiredIdempotencyResponses(db: Db, now = Math.floor(Date.now() / 1000)): number {
+export function purgeExpiredIdempotencyResponses(db: Db, now: number = systemClock.nowSeconds()): number {
   return db.delete(idempotencyResponses).where(and(isNotNull(idempotencyResponses.status), lte(idempotencyResponses.expiresAt, now))).run().changes;
 }

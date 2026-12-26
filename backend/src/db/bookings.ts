@@ -4,8 +4,9 @@
  * `../chain/event-worker.ts` -- which is what AD-1/AD-3 mean in practice:
  * nothing else may write `escrow_state`.
  */
-import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 
+import type { BookingAppointmentCursorKey } from "../http/pagination.js";
 import type { Db, DbOrTx } from "./client.js";
 import { notifyStreamSubscribers, publishStreamEventSync } from "../http/stream.js";
 import { insertStreamEventSync } from "./streamEvents.js";
@@ -1448,6 +1449,106 @@ export function recordEscrowReconciledAtSync(db: DbOrTx, bookingId: string, cont
 export interface BookingWithSlot {
   booking: BookingRow;
   slotStartsAt: number | null;
+}
+
+export interface BookingPageQuery {
+  limit: number;
+  anchorNow: number;
+  after?: BookingAppointmentCursorKey;
+}
+
+/** Builds the SQLite keyset predicate matching the 3-bucket appointment-date
+ * sort: bucket 0 (`starts_at >= anchorNow`, ASC), bucket 1 (`starts_at <
+ * anchorNow`, DESC), bucket 2 (`starts_at IS NULL`), each tie-broken by
+ * `bookings.id ASC`. */
+function bookingAppointmentKeysetPredicate(anchorNow: number, after: BookingAppointmentCursorKey): SQL {
+  if (after.bucket === 0 && after.slotStartsAt !== null) {
+    return or(
+      isNull(availabilitySlots.startsAt),
+      lt(availabilitySlots.startsAt, anchorNow),
+      and(
+        gte(availabilitySlots.startsAt, anchorNow),
+        or(
+          gt(availabilitySlots.startsAt, after.slotStartsAt),
+          and(eq(availabilitySlots.startsAt, after.slotStartsAt), gt(bookings.id, after.id)),
+        ),
+      ),
+    )!;
+  }
+  if (after.bucket === 1 && after.slotStartsAt !== null) {
+    return or(
+      isNull(availabilitySlots.startsAt),
+      and(
+        lt(availabilitySlots.startsAt, anchorNow),
+        or(
+          lt(availabilitySlots.startsAt, after.slotStartsAt),
+          and(eq(availabilitySlots.startsAt, after.slotStartsAt), gt(bookings.id, after.id)),
+        ),
+      ),
+    )!;
+  }
+  return and(isNull(availabilitySlots.startsAt), gt(bookings.id, after.id))!;
+}
+
+async function listBookingRowsPage(
+  db: Db,
+  scopePredicate: SQL,
+  query: BookingPageQuery,
+): Promise<{ rows: BookingWithSlot[]; hasMore: boolean }> {
+  const { limit, anchorNow, after } = query;
+  const whereClause = after
+    ? and(scopePredicate, bookingAppointmentKeysetPredicate(anchorNow, after))
+    : scopePredicate;
+
+  const rows = await db
+    .select({ booking: bookings, slotStartsAt: availabilitySlots.startsAt })
+    .from(bookings)
+    .leftJoin(availabilitySlots, eq(bookings.slotId, availabilitySlots.id))
+    .where(whereClause)
+    .orderBy(
+      sql`CASE WHEN ${availabilitySlots.startsAt} IS NULL THEN 2 WHEN ${availabilitySlots.startsAt} >= ${anchorNow} THEN 0 ELSE 1 END ASC`,
+      sql`CASE WHEN ${availabilitySlots.startsAt} >= ${anchorNow} THEN ${availabilitySlots.startsAt} ELSE -${availabilitySlots.startsAt} END ASC`,
+      asc(bookings.id),
+    )
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  return {
+    rows: pageRows.map((row) => ({ booking: row.booking, slotStartsAt: row.slotStartsAt ?? null })),
+    hasMore,
+  };
+}
+
+/** Issue #332: bounded, cursor-paginated read for `GET /me/bookings` preserving
+ * the 3-bucket appointment-date sort (`upcoming ASC`, `past DESC`, `undated`),
+ * tie-broken by `bookings.id ASC`. */
+export function listBookingRowsForClientPage(
+  db: Db,
+  clientWalletAddress: string,
+  query: BookingPageQuery,
+): Promise<{ rows: BookingWithSlot[]; hasMore: boolean }> {
+  return listBookingRowsPage(db, eq(bookings.clientWalletAddress, clientWalletAddress), query);
+}
+
+/** Issue #332: bounded, cursor-paginated read for `GET /me/provider/bookings`
+ * preserving the 3-bucket appointment-date sort, tie-broken by `bookings.id ASC`.
+ * Excludes conflicted bookings (issue #246) and optionally filters by staff
+ * calendar (issue #359: `"none"` for the shop's own calendar, or a staff id). */
+export function listBookingRowsForProviderPage(
+  db: Db,
+  providerProfileId: string,
+  query: BookingPageQuery,
+  staffFilter?: string,
+): Promise<{ rows: BookingWithSlot[]; hasMore: boolean }> {
+  const conditions = [
+    eq(bookings.providerProfileId, providerProfileId),
+    isNull(bookings.conflictedAt),
+  ];
+  if (staffFilter !== undefined) {
+    conditions.push(staffFilter === "none" ? isNull(bookings.staffId) : eq(bookings.staffId, staffFilter));
+  }
+  return listBookingRowsPage(db, and(...conditions)!, query);
 }
 
 /** `GET /me/bookings`'s own read: every booking `clientWalletAddress` is the

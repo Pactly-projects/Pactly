@@ -1,9 +1,20 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type QueryKey } from "@tanstack/react-query";
 import { apiDelete, apiGet, apiPost, apiPut, ApiError } from "../client";
 import { queryKeys, STALE_TIMES, pollWhile } from "../keys";
 import { applyMutationInvalidations } from "../mutations";
+import {
+  DEFAULT_LIST_PAGE_LIMIT,
+  buildPaginatedPath,
+  mergePaginatedPages,
+  replaceFirstPage,
+  type PaginatedListOptions,
+  type PaginatedPage,
+} from "../../lib/pagination";
 import type * as T from "../types";
 import type { Session } from "../../wallet";
+
+export type { PaginatedListOptions };
 // Type aliases so the moved hook bodies keep their original names.
 type ActionResponse = T.ActionResponse;
 type InPersonBalance = T.InPersonBalance;
@@ -227,41 +238,145 @@ export function useBooking(bookingId: string | undefined, session: Session | und
 }
 
 // ---------------------------------------------------------------------------
-// Story 3.5: the two-sided status panel. No actions live here yet (Stories
-// 3.6/3.7), so both lists are plain queries -- no mutation, no
-// `queryClient.setQueryData` to keep in sync with anything.
+// Story 3.5 / Issue #332: cursor-paginated list hooks. Every list hook
+// requests bounded pages (`limit`, `cursor`) and merges loaded pages without
+// duplicates. Booking list polling refreshes ONLY the first page so pages
+// already loaded via "Load more" are never re-fetched on every tick.
 // ---------------------------------------------------------------------------
 
-/** `GET /me/bookings` -- "My bookings": every booking the signed-in wallet
- * is the client on, across every provider. */
-export function useMyBookings(session: Session | undefined) {
-  return useQuery({
-    queryKey: queryKeys.me.bookings(session?.walletAddress),
-    staleTime: STALE_TIMES.bookings,
-    queryFn: () => apiGet<MyBookingsResponse>("/me/bookings", session?.token),
-    enabled: Boolean(session),
-    retry: false,
-  });
+const BOOKING_LIST_POLL_INTERVAL_MS = 15_000;
+
+/** Polls ONLY the first page of an infinite query and splices it into
+ * `pages[0]` via `replaceFirstPage`, leaving pages 2..N untouched. */
+function useFirstPagePoll<TItem, TPage extends PaginatedPage<TItem>>(options: {
+  queryKey: QueryKey;
+  enabled: boolean;
+  intervalMs: number;
+  fetchFirstPage: () => Promise<TPage>;
+}): () => Promise<void> {
+  const queryClient = useQueryClient();
+  const { queryKey, enabled, intervalMs, fetchFirstPage } = options;
+
+  const refreshFirstPage = useCallback(async (): Promise<void> => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    try {
+      const freshFirstPage = await fetchFirstPage();
+      queryClient.setQueryData<InfiniteData<TPage, string | undefined>>(queryKey, (existing) => {
+        if (!existing || existing.pages.length === 0) {
+          return { pages: [freshFirstPage], pageParams: [undefined] };
+        }
+        return {
+          ...existing,
+          pages: replaceFirstPage(existing.pages, freshFirstPage),
+        };
+      });
+    } catch {
+      // Keep the already-loaded pages visible on a transient poll failure.
+    }
+  }, [fetchFirstPage, queryClient, queryKey]);
+
+  useEffect(() => {
+    if (!enabled || intervalMs <= 0) return;
+    const id = window.setInterval(() => {
+      void refreshFirstPage();
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [enabled, intervalMs, refreshFirstPage]);
+
+  return refreshFirstPage;
 }
 
-/** Issue #31: the signed-in wallet's own in-app event list (lock, release,
- * dispute, resolve) across every booking they are a party to, newest first. */
-export function useMyEvents(session: Session | undefined) {
-  return useQuery({
-    queryKey: queryKeys.me.events(session?.walletAddress),
-    queryFn: () => apiGet<MyEventsResponse>("/me/events", session?.token),
+/** `GET /me/bookings` -- "My bookings": cursor-paginated bookings the
+ * signed-in wallet is the client on. Polling refreshes only the first page. */
+export function useMyBookings(session: Session | undefined, options: PaginatedListOptions = {}) {
+  const limit = options.limit ?? DEFAULT_LIST_PAGE_LIMIT;
+  const pollIntervalMs = options.pollIntervalMs ?? BOOKING_LIST_POLL_INTERVAL_MS;
+  const queryKey = useMemo(
+    () => queryKeys.me.bookings(session?.walletAddress, limit),
+    [session?.walletAddress, limit],
+  );
+  const fetchPage = useCallback(
+    (cursor?: string) => apiGet<MyBookingsResponse>(buildPaginatedPath("/me/bookings", { limit, cursor }), session?.token),
+    [limit, session?.token],
+  );
+  const query = useInfiniteQuery({
+    queryKey,
+    staleTime: STALE_TIMES.bookings,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => fetchPage(pageParam),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     enabled: Boolean(session),
     retry: false,
   });
+  const refreshFirstPage = useFirstPagePoll({
+    queryKey,
+    enabled: Boolean(session) && !query.error && !query.isLoading,
+    intervalMs: pollIntervalMs,
+    fetchFirstPage: useCallback(() => fetchPage(undefined), [fetchPage]),
+  });
+  const items = useMemo(
+    () => mergePaginatedPages(query.data?.pages, (booking) => booking.id),
+    [query.data?.pages],
+  );
+  return { ...query, items, bookings: items, refreshFirstPage };
 }
 
-/** `GET /me/provider/bookings` -- the provider panel's "Bookings" view. */
-export function useProviderBookings(session: Session | undefined) {
-  return useQuery({
-    queryKey: queryKeys.me.providerBookings(session?.walletAddress),
-    staleTime: STALE_TIMES.bookings,
-    queryFn: () => apiGet<ProviderBookingsResponse>("/me/provider/bookings", session?.token),
+/** Issue #31 / #332: cursor-paginated escrow events across every booking the
+ * signed-in wallet is a party to, newest first. */
+export function useMyEvents(session: Session | undefined, options: PaginatedListOptions = {}) {
+  const limit = options.limit ?? DEFAULT_LIST_PAGE_LIMIT;
+  const query = useInfiniteQuery({
+    queryKey: queryKeys.me.events(session?.walletAddress, limit),
+    staleTime: STALE_TIMES.events,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      apiGet<MyEventsResponse>(buildPaginatedPath("/me/events", { limit, cursor: pageParam }), session?.token),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     enabled: Boolean(session),
     retry: false,
   });
+  const items = useMemo(
+    () => mergePaginatedPages(query.data?.pages, (event) => event.id),
+    [query.data?.pages],
+  );
+  return { ...query, items, events: items };
+}
+
+/** `GET /me/provider/bookings` -- cursor-paginated provider bookings view.
+ * Polling refreshes only the first page. */
+export function useProviderBookings(session: Session | undefined, options: PaginatedListOptions = {}) {
+  const limit = options.limit ?? DEFAULT_LIST_PAGE_LIMIT;
+  const pollIntervalMs = options.pollIntervalMs ?? BOOKING_LIST_POLL_INTERVAL_MS;
+  const queryKey = useMemo(
+    () => queryKeys.me.providerBookings(session?.walletAddress, limit),
+    [session?.walletAddress, limit],
+  );
+  const fetchPage = useCallback(
+    (cursor?: string) =>
+      apiGet<ProviderBookingsResponse>(buildPaginatedPath("/me/provider/bookings", { limit, cursor }), session?.token),
+    [limit, session?.token],
+  );
+  const query = useInfiniteQuery({
+    queryKey,
+    staleTime: STALE_TIMES.bookings,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => fetchPage(pageParam),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    enabled: Boolean(session),
+    retry: false,
+  });
+  const refreshFirstPage = useFirstPagePoll({
+    queryKey,
+    enabled: Boolean(session) && !query.error && !query.isLoading,
+    intervalMs: pollIntervalMs,
+    fetchFirstPage: useCallback(() => fetchPage(undefined), [fetchPage]),
+  });
+  const items = useMemo(
+    () => mergePaginatedPages(query.data?.pages, (booking) => booking.id),
+    [query.data?.pages],
+  );
+  const trustline = query.data?.pages[0]?.trustline;
+  return { ...query, items, bookings: items, trustline, refreshFirstPage };
 }

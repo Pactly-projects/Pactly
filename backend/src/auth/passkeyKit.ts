@@ -23,6 +23,7 @@ import {
   rpc as StellarRpc,
 } from "@stellar/stellar-sdk";
 
+import { systemClock, toUtcDayString, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import { outboundFetch } from "../http/outbound.js";
 import { encryptSecret, passkeyKitRailKeypair } from "../custodial/keys.js";
@@ -96,7 +97,7 @@ async function loadFeePayer(payer: Keypair, server: StellarRpc.Server) {
   return server.getAccount(payer.publicKey());
 }
 
-export async function submitPasskeyKitXdr(db: Db, call: SponsoredCall): Promise<{ hash: string }> {
+export async function submitPasskeyKitXdr(db: Db, call: SponsoredCall, clock: Clock = systemClock): Promise<{ hash: string }> {
   const prior = findSponsorship(db, call.id);
   if (prior?.state === "confirmed") return { hash: prior.hash };
   if (prior?.state === "failed") throw new SponsorPolicyError("SPONSOR_ALREADY_USED", "This wallet request already finished.", 409);
@@ -120,7 +121,7 @@ export async function submitPasskeyKitXdr(db: Db, call: SponsoredCall): Promise<
       prepared.sign(payer);
       hash = Buffer.from(prepared.hash()).toString("hex");
       const reserved = reserveSponsorship(db, {
-        id: call.id, day: new Date().toISOString().slice(0, 10), hash, reservedFee: fee,
+        id: call.id, day: toUtcDayString(clock), hash, reservedFee: fee,
         caller: call.caller, classification: call.classification,
       }, config.passkeySponsorDailyBudget);
       if (!reserved) {
@@ -188,6 +189,7 @@ export async function sessionForPasskeyKitWallet(
   db: Db,
   contractId: string,
   credential: { id: string; publicKey: string; counter: number; obsolete: string[]; now: number },
+  clock: Clock = systemClock,
 ): Promise<PasskeyKitSession> {
   if (!StrKey.isValidContract(contractId)) {
     throw new PasskeyKitAccountError();
@@ -214,7 +216,7 @@ export async function sessionForPasskeyKitWallet(
         displayName: "",
         walletAddress: railAddress,
         encryptedSecret,
-        createdAt: Date.now(),
+        createdAt: credential.now,
       });
       user = await getUserByWalletAddress(db, railAddress);
     }
@@ -236,6 +238,6 @@ export async function sessionForPasskeyKitWallet(
   }, contractId);
   if (!stored) throw new PasskeyKitAccountError("The wallet assertion was already used.");
   for (const id of credential.obsolete) deleteWalletCredential(db, user.id, id);
-  return { token: await issuePactlyJwt(railAddress), walletAddress: railAddress, contractId };
+  return { token: await issuePactlyJwt(railAddress, { clock }), walletAddress: railAddress, contractId };
 }
 

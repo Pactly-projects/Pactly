@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, desc, eq } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db, DbOrTx } from "./client.js";
 import { reconcilerAnomalies } from "./schema.js";
 
@@ -19,7 +20,7 @@ export interface NewReconcilerAnomaly {
 /** Records an anomaly; repeated observations of the same contract/ledger/
  * reason update the open row rather than duplicating it. */
 export function recordReconcilerAnomalySync(db: DbOrTx, input: NewReconcilerAnomaly): string {
-  const now = input.now ?? Date.now();
+  const now = input.now ?? systemClock.nowMs();
   const existing = db
     .select()
     .from(reconcilerAnomalies)

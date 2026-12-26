@@ -6,6 +6,7 @@
  * issue names are written -- never a client email or an intake answer,
  * because neither is selected.
  */
+import { systemClock } from "../clock.js";
 import { getProviderProfileByWallet } from "../db/providerProfiles.js";
 import { listBookingRowsForProviderInRange, type BookingWithSlot } from "../db/bookings.js";
 import { listStaffForProvider } from "../db/shopStaff.js";
@@ -68,7 +69,7 @@ function bookingStatus(booking: BookingWithSlot["booking"], now: number): string
  * booking whose slot starts inside the range. */
 export function buildProviderBookingsCsv(
   rows: BookingWithSlot[],
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
   /** Issue #359: staff id -> name, for the `staff` column (empty for the shop's own calendar). */
   staffNames: ReadonlyMap<string, string> = new Map(),
 ): string {
@@ -112,7 +113,7 @@ export async function exportProviderBookings(
   db: Db,
   walletAddress: string,
   range: ExportRange,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ProviderBookingsExport> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {

@@ -15,6 +15,7 @@
 import { Asset, StrKey } from "@stellar/stellar-sdk";
 import { parse, type TomlTable } from "smol-toml";
 
+import { systemClock } from "../clock.js";
 import { config } from "../config.js";
 import { AnchorDiscoveryError } from "./errors.js";
 import { fetchAnchorToml, type FetchLike } from "./stellar-toml.js";
@@ -118,7 +119,7 @@ export interface ResolveUsdcAssetOptions {
  * `tokenAddress` every booking hold carries.
  */
 export async function resolveUsdcAsset(options: ResolveUsdcAssetOptions = {}): Promise<UsdcAsset> {
-  const nowMs = Date.now();
+  const nowMs = systemClock.nowMs();
   const assetKey = `usdc:asset:${config.anchorHomeDomain}`;
 
   const store = options.store;

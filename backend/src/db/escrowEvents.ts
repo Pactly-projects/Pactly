@@ -9,10 +9,11 @@
  */
 import { randomBytes } from "node:crypto";
 
-import { desc, and, eq, inArray } from "drizzle-orm";
+import { desc, and, eq, inArray, lt, or } from "drizzle-orm";
 
+import type { TimestampIdCursorKey } from "../http/pagination.js";
 import type { Db } from "./client.js";
-import { escrowEvents } from "./schema.js";
+import { bookings, escrowEvents, providerProfiles } from "./schema.js";
 
 export type EscrowEventType = "lock" | "release" | "dispute" | "resolve" | "deposit-received";
 
@@ -68,7 +69,44 @@ export async function listEscrowEventsForParties(
     .select()
     .from(escrowEvents)
     .where(and(inArray(escrowEvents.bookingId, bookingIds), eq(escrowEvents.walletAddress, walletAddress)))
-    .orderBy(desc(escrowEvents.createdAt));
+    .orderBy(desc(escrowEvents.createdAt), desc(escrowEvents.id));
+}
+
+/** Issue #332: bounded, cursor-paginated read of every event row visible to
+ * `walletAddress` on bookings where that wallet is either the client or the
+ * booking's provider, newest first (`created_at DESC, id DESC`). */
+export async function listEscrowEventsForWalletPage(
+  db: Db,
+  walletAddress: string,
+  options: { limit: number; after?: TimestampIdCursorKey },
+): Promise<{ rows: EscrowEventRow[]; hasMore: boolean }> {
+  const { limit, after } = options;
+  const baseWhere = and(
+    eq(escrowEvents.walletAddress, walletAddress),
+    or(eq(bookings.clientWalletAddress, walletAddress), eq(providerProfiles.walletAddress, walletAddress)),
+  );
+  const whereClause = after
+    ? and(
+        baseWhere,
+        or(
+          lt(escrowEvents.createdAt, after.ts),
+          and(eq(escrowEvents.createdAt, after.ts), lt(escrowEvents.id, after.id)),
+        ),
+      )
+    : baseWhere;
+
+  const selected = await db
+    .select({ event: escrowEvents })
+    .from(escrowEvents)
+    .innerJoin(bookings, eq(escrowEvents.bookingId, bookings.id))
+    .leftJoin(providerProfiles, eq(bookings.providerProfileId, providerProfiles.id))
+    .where(whereClause)
+    .orderBy(desc(escrowEvents.createdAt), desc(escrowEvents.id))
+    .limit(limit + 1);
+
+  const hasMore = selected.length > limit;
+  const pageRows = hasMore ? selected.slice(0, limit) : selected;
+  return { rows: pageRows.map((entry) => entry.event), hasMore };
 }
 
 export async function getEscrowEventsForBooking(

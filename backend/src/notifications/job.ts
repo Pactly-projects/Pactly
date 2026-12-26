@@ -2,6 +2,7 @@
  * abandonment after the attempt limit. */
 import { eq } from "drizzle-orm";
 
+import { systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { notifications } from "../db/schema.js";
@@ -18,6 +19,7 @@ import type { NotificationTransport } from "./types.js";
 
 export interface ProcessNotificationsOptions {
   now?: number;
+  clock?: Clock;
   maxAttempts?: number;
   backoffMs?: number;
   batchSize?: number;
@@ -39,7 +41,7 @@ export async function processNotifications(
   transport: NotificationTransport,
   options: ProcessNotificationsOptions = {},
 ): Promise<ProcessNotificationsResult> {
-  const now = options.now ?? Date.now();
+  const now = options.now ?? (options.clock ?? systemClock).nowMs();
   const maxAttempts = options.maxAttempts ?? config.notificationMaxAttempts;
   const backoffMs = options.backoffMs ?? config.notificationBackoffMs;
   const log = options.log ?? ((message: string, fields?: Record<string, unknown>) => logger.info(message, fields));

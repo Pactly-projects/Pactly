@@ -12,14 +12,15 @@
  * directly from `process.env` inside `seedDemoData` (not `config.ts` --
  * these are seed-only knobs, not values the running app ever needs).
  */
+import { systemClock, type Clock } from "../clock.js";
 import { openDatabase, closeDatabase } from "../db/client.js";
 import { config } from "../config.js";
 import { seedDemoData } from "./demoData.js";
 
-async function seed(): Promise<void> {
+async function seed(clock: Clock = systemClock): Promise<void> {
   const { db, sqlite } = openDatabase(config.databasePath);
   try {
-    await seedDemoData(db);
+    await seedDemoData(db, "[seed:demo]", clock);
   } finally {
     closeDatabase({ db, sqlite });
   }

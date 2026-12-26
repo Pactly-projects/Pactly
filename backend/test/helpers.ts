@@ -67,7 +67,7 @@ export async function sessionAssertion(
 
 export async function sessionJwt(walletAddress: string, options: PactlyJwtOptions = {}): Promise<string> {
   const sessionId = options.sessionId ?? testSessionId(walletAddress);
-  const now = Date.now();
+  const now = options.clock ? options.clock.nowMs() : options.now ? options.now().getTime() : Date.now();
   for (const result of openTestDatabases) {
     if (!result.sqlite.open) {
       openTestDatabases.delete(result);

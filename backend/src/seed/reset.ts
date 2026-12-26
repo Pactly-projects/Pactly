@@ -24,6 +24,7 @@
 import { existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import { openDatabase, closeDatabase } from "../db/client.js";
 import { DatabaseInUseError, findServerHoldingDatabase } from "../db/maintenance.js";
@@ -61,7 +62,10 @@ export interface ResetDemoDatabaseResult {
   providerLinks: string[];
 }
 
-export async function resetDemoDatabase(databasePath: string = config.databasePath): Promise<ResetDemoDatabaseResult> {
+export async function resetDemoDatabase(
+  databasePath: string = config.databasePath,
+  clock: Clock = systemClock,
+): Promise<ResetDemoDatabaseResult> {
   // Issue #263: a running backend keeps the deleted file open and goes on
   // serving (and writing to) it, so the reset would silently not take.
   const holder = findServerHoldingDatabase(databasePath);
@@ -71,7 +75,7 @@ export async function resetDemoDatabase(databasePath: string = config.databasePa
   deleteDatabaseFile(databasePath);
   const { db, sqlite } = openDatabase(databasePath);
   try {
-    await seedDemoData(db, "[demo:reset]");
+    await seedDemoData(db, "[demo:reset]", clock);
   } finally {
     closeDatabase({ db, sqlite });
   }

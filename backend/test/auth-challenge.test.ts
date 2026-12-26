@@ -17,6 +17,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 
+import { createFakeClock } from "../src/clock.js";
 import {
   buildPactlyChallenge,
   issuePactlyJwt,
@@ -123,19 +124,21 @@ test("verifyPactlyChallenge rejects an unsigned challenge with the same error sh
   }
 });
 
-test("verifyPactlyChallenge rejects an expired challenge, naming the expiry", async (t) => {
+test("verifyPactlyChallenge rejects an expired challenge, naming the expiry", async () => {
   const result = openTestDatabase();
   try {
-    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const wallet = Keypair.random();
     const challengeXdr = buildPactlyChallenge(wallet.publicKey());
     const signedXdr = signChallenge(challengeXdr, wallet);
+    const tx = new Transaction(signedXdr, config.stellarNetworkPassphrase);
+    const maxTime = Number(tx.timeBounds?.maxTime ?? 0);
+    assert.ok(maxTime > 0);
 
-    // The challenge's own 300s timeout, plus the SDK's own 300s grace period
-    // (baked into readChallengeTx/verifyChallengeTxSigners) -- past both.
-    t.mock.timers.tick(601_000);
+    // Advance the injected fake clock to the challenge's expiry boundary.
+    const clock = createFakeClock((maxTime - 1) * 1000);
+    clock.advanceSeconds(1);
 
-    await assert.rejects(() => verifyPactlyChallenge(result.db, signedXdr), (error: unknown) => {
+    await assert.rejects(() => verifyPactlyChallenge(result.db, signedXdr, { clock }), (error: unknown) => {
       assert.ok(error instanceof PactlyChallengeExpiredError);
       assert.match(error.message, /expired/i);
       return true;
@@ -190,17 +193,17 @@ test("issuePactlyJwt + verifyPactlyJwt round-trips the wallet address", async ()
 
 test("verifyPactlyJwt rejects an expired JWT", async () => {
   const wallet = Keypair.random();
-  const issuedAt = new Date("2026-01-01T00:00:00Z");
-  const token = await issuePactlyJwt(wallet.publicKey(), { now: () => issuedAt, sessionId: "unit-session" });
+  const clock = createFakeClock(new Date("2026-01-01T00:00:00Z"));
+  const token = await issuePactlyJwt(wallet.publicKey(), { clock, sessionId: "unit-session" });
 
-  const wellPastExpiry = () => new Date(issuedAt.getTime() + 2 * 3600 * 1000); // 2h later; TTL is 1h.
-  await assert.rejects(() => verifyPactlyJwt(token, { now: wellPastExpiry }), PactlyJwtError);
+  clock.advanceSeconds(2 * 3600); // 2h later; TTL is 1h.
+  await assert.rejects(() => verifyPactlyJwt(token, { clock }), PactlyJwtError);
 });
 
 test("verifyPactlyJwt rejects tampered and expired JWTs", async () => {
   const wallet = Keypair.random();
-  const issuedAt = new Date("2026-01-01T00:00:00Z");
-  const token = await issuePactlyJwt(wallet.publicKey(), { now: () => issuedAt, sessionId: "unit-session" });
+  const clock = createFakeClock(new Date("2026-01-01T00:00:00Z"));
+  const token = await issuePactlyJwt(wallet.publicKey(), { clock, sessionId: "unit-session" });
 
   const [header, payload, signature] = token.split(".");
   const decodedPayload = JSON.parse(Buffer.from(payload ?? "", "base64url").toString("utf8")) as Record<string, unknown>;
@@ -211,12 +214,13 @@ test("verifyPactlyJwt rejects tampered and expired JWTs", async () => {
   let tamperedError: unknown;
   let expiredError: unknown;
   try {
-    await verifyPactlyJwt(tamperedToken);
+    await verifyPactlyJwt(tamperedToken, { clock });
   } catch (error) {
     tamperedError = error;
   }
+  clock.advanceSeconds(2 * 3600);
   try {
-    await verifyPactlyJwt(token, { now: () => new Date(issuedAt.getTime() + 2 * 3600 * 1000) });
+    await verifyPactlyJwt(token, { clock });
   } catch (error) {
     expiredError = error;
   }

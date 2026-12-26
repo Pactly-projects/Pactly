@@ -3,6 +3,7 @@
  * serverless entry, which starts a new process per request, shares it.
  * Tests inject an in-memory store and a clock.
  */
+import { systemClock, type Clock } from "../../clock.js";
 import { config } from "../../config.js";
 import type { Db } from "../../db/client.js";
 import {
@@ -79,7 +80,7 @@ function defaultLog(message: string): void {
 
 let runtime: CircuitRuntime = {
   store: createMemoryStore(),
-  clock: { now: () => Date.now() },
+  clock: { now: () => systemClock.nowMs() },
   failureThreshold: config.trustlessWorkBreakerThreshold,
   openMs: config.trustlessWorkBreakerOpenMs,
   timeoutMs: config.trustlessWorkTimeoutMs,
@@ -105,14 +106,18 @@ export function configureTrustlessWorkCircuit(overrides: Partial<CircuitRuntime>
   };
 }
 
-export function bindTrustlessWorkCircuit(db: Db): void {
-  configureTrustlessWorkCircuit({ db, log: defaultLog });
+export function bindTrustlessWorkCircuit(db: Db, clock?: Clock): void {
+  configureTrustlessWorkCircuit({
+    db,
+    log: defaultLog,
+    ...(clock ? { clock: { now: () => clock.nowMs() } } : {}),
+  });
 }
 
 export function resetTrustlessWorkCircuit(): void {
   runtime = {
     store: createMemoryStore(),
-    clock: { now: () => Date.now() },
+    clock: { now: () => systemClock.nowMs() },
     failureThreshold: config.trustlessWorkBreakerThreshold,
     openMs: config.trustlessWorkBreakerOpenMs,
     timeoutMs: config.trustlessWorkTimeoutMs,

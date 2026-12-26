@@ -17,6 +17,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { createFakeClock } from "../src/clock.js";
 import { runRunnerTicksOnce, startRunner } from "../src/runner.js";
 import { configureTrustlessWorkCircuit, resetTrustlessWorkCircuit } from "../src/escrow/trustless-work/circuit.js";
 import { saveCircuitRecord } from "../src/db/trustlessWorkCircuit.js";
@@ -269,19 +270,35 @@ test("two runner instances over one database run each job once per interval in t
 test("a crashed holder's lease is taken over only after it expires", async () => {
   const result = openTestDatabase();
   try {
+    const clock = createFakeClock(1_700_000_000_000);
     // A process that took the lease and died without releasing it.
-    const crashedAt = Date.now();
-    assert.ok(tryAcquireJobLease(result.db, { name: "sweep", owner: "crashed", now: crashedAt, leaseMs: 200, skewToleranceMs: 0 }));
+    assert.ok(tryAcquireJobLease(result.db, { name: "sweep", owner: "crashed", now: clock.nowMs(), leaseMs: 200, skewToleranceMs: 0 }));
     const starts: number[] = [];
-    const runner = startRunner(result.db, {
-      jobs: [job("sweep", () => void starts.push(Date.now()), { intervalMs: 20 })],
+    const sweepJob = job("sweep", () => void starts.push(clock.nowMs()), { intervalMs: 20 });
+
+    // One millisecond before expiry: lease is still live, survivor must not run.
+    clock.advanceMs(199);
+    const before = await runRunnerTicksOnce(result.db, {
+      clock,
+      jobs: [sweepJob],
       log: quiet,
       owner: "survivor",
       skewToleranceMs: 0,
     });
-    await waitFor(() => starts.length > 0, 2_000);
-    await runner.stop();
-    assert.ok(starts[0]! >= crashedAt + 200, "must not run while the crashed holder's lease is still live");
+    assert.deepEqual(before.ran, []);
+    assert.equal(starts.length, 0, "must not run while the crashed holder's lease is still live");
+
+    // At expiry boundary (t + 200): survivor takes over and releases cleanly.
+    clock.advanceMs(1);
+    const atExpiry = await runRunnerTicksOnce(result.db, {
+      clock,
+      jobs: [sweepJob],
+      log: quiet,
+      owner: "survivor",
+      skewToleranceMs: 0,
+    });
+    assert.deepEqual(atExpiry.ran, ["sweep"]);
+    assert.equal(starts[0], 1_700_000_000_200);
     assert.equal(getJob(result.db, "sweep")?.leaseOwner, null, "released after the takeover run");
   } finally {
     closeDatabase(result);
@@ -345,29 +362,45 @@ test("a job that loses its lease mid-run stops before writing", async () => {
 test("failures back off instead of retrying at the base interval", async () => {
   const result = openTestDatabase();
   try {
+    const clock = createFakeClock(1_700_000_000_000);
     const starts: number[] = [];
-    const runner = startRunner(result.db, {
-      jobs: [job("flaky", () => {
-        starts.push(Date.now());
-        throw new Error("upstream down");
-      }, { intervalMs: 10 })],
-      log: quiet,
-      random: () => 0,
-    });
-    await sleep(400);
-    await runner.stop();
-    // Without backoff a 10 ms interval would run ~40 times in 400 ms; with
-    // it the delays go 20, 40, 80, 160 ms.
-    assert.ok(starts.length >= 3 && starts.length <= 7, `got ${starts.length} runs`);
-    const gaps = starts.slice(1).map((at, index) => at - starts[index]!);
-    // Timers fire late on a busy machine, never early: each gap is at least
-    // its nominal delay, and the delays double.
-    gaps.forEach((gap, index) => {
-      assert.ok(gap >= 20 * 2 ** index - 2, `gap ${index} is below its backoff: ${gaps.join(", ")}`);
-    });
-    assert.ok(gaps.at(-1)! >= gaps[0]! * 2, `gaps must grow: ${gaps.join(", ")}`);
+    const flaky = job("flaky", () => {
+      starts.push(clock.nowMs());
+      throw new Error("upstream down");
+    }, { intervalMs: 10 });
+
+    const tick = () => runRunnerTicksOnce(result.db, { clock, jobs: [flaky], log: quiet, random: () => 0 });
+
+    // Failure 1 at t = 0 -> nextRunAt = 0 + 20 (interval * 2^1).
+    await tick();
+    clock.advanceMs(19);
+    assert.deepEqual((await tick()).ran, [], "not due before backoff delay");
+    clock.advanceMs(1);
+
+    // Failure 2 at t = 20 -> nextRunAt = 20 + 40 (interval * 2^2).
+    await tick();
+    clock.advanceMs(39);
+    assert.deepEqual((await tick()).ran, [], "not due before second backoff delay");
+    clock.advanceMs(1);
+
+    // Failure 3 at t = 60 -> nextRunAt = 60 + 80 (interval * 2^3).
+    await tick();
+    clock.advanceMs(79);
+    assert.deepEqual((await tick()).ran, [], "not due before third backoff delay");
+    clock.advanceMs(1);
+
+    // Failure 4 at t = 140 -> nextRunAt = 140 + 160 (interval * 2^4).
+    await tick();
+
+    assert.deepEqual(starts, [
+      1_700_000_000_000,
+      1_700_000_000_020,
+      1_700_000_000_060,
+      1_700_000_000_140,
+    ]);
     const row = getJob(result.db, "flaky");
-    assert.equal(row?.consecutiveFailures, starts.length);
+    assert.equal(row?.consecutiveFailures, 4);
+    assert.equal(row?.nextRunAt, 1_700_000_000_300);
     assert.match(row?.lastError ?? "", /upstream down/);
     assert.equal(row?.lastSucceededAt, null);
   } finally {
@@ -520,6 +553,7 @@ test("GET /admin/jobs lists the job table to an admin and 404s for anyone else",
 function ttlKeeperJob(db: Db, logs: string[], enabled: boolean, onRun: () => void): JobDefinition {
   const jobs = buildJobRegistry({
     db,
+    clock: createFakeClock(1_700_000_000_000),
     log: (message) => logs.push(message),
     listEscrows: async () => {
       throw new Error("not used");

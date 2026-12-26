@@ -14,6 +14,7 @@
 import type { Keypair } from "@stellar/stellar-sdk";
 
 import { verifyPactlyJwt, type PactlyJwtOptions, type VerifiedPactlyJwt } from "../auth/challenge.js";
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import { discoverAnchorSepEndpoints, type FetchLike } from "../anchor/stellar-toml.js";
 import {
@@ -35,15 +36,21 @@ export { verifyPactlyJwt, type PactlyJwtOptions, type VerifiedPactlyJwt };
 const CACHE_FRESHNESS_MARGIN_MS = 30_000;
 
 export interface GetOrRefreshAnchorJwtDeps {
-  /** Injectable clock -- defaults to the real one. Lets a test assert the
-   * "still valid, reused" and "expired, refetched" rows of the I/O matrix
-   * without a real wall-clock wait. */
+  /** Injectable wall clock -- defaults to the composition root's clock. */
+  clock?: Clock;
+  /** Legacy epoch-ms callback -- prefer `clock`. */
   now?: () => number;
   /** Overrides `stellar.toml`'s fetch -- defaults to the real network call. */
   tomlFetch?: FetchLike;
   /** Overrides the anchor's SEP-10 request/submit calls -- defaults to the
    * real network call. */
   sep10Fetch?: Sep10FetchLike;
+}
+
+function resolveAnchorAuthClock(deps: Pick<GetOrRefreshAnchorJwtDeps, "clock" | "now">): Clock {
+  if (deps.now) return clockFromMsFn(deps.now);
+  if (deps.clock) return deps.clock;
+  return systemClock;
 }
 
 /**
@@ -65,9 +72,9 @@ export async function getOrRefreshAnchorJwt(
       `signer (${signer.publicKey()}) does not match walletAddress (${walletAddress}); the anchor's SEP-10 exchange requires the named wallet's own signature.`,
     );
   }
-  const now = deps.now ?? (() => Date.now());
+  const clock = resolveAnchorAuthClock(deps);
   const cached = await getAnchorJwt(db, walletAddress);
-  if (cached && cached.expiresAt > now() + CACHE_FRESHNESS_MARGIN_MS) {
+  if (cached && cached.expiresAt > clock.nowMs() + CACHE_FRESHNESS_MARGIN_MS) {
     return cached.jwt;
   }
 
@@ -82,8 +89,9 @@ export async function getOrRefreshAnchorJwt(
       signer,
     },
     deps.sep10Fetch,
+    clock,
   );
-  await upsertAnchorJwt(db, { walletAddress, jwt: token, expiresAt, updatedAt: now() });
+  await upsertAnchorJwt(db, { walletAddress, jwt: token, expiresAt, updatedAt: clock.nowMs() });
   return token;
 }
 
@@ -93,11 +101,11 @@ export async function getOrRefreshAnchorJwt(
 export async function getFreshAnchorJwt(
   db: Db,
   walletAddress: string,
-  deps: Pick<GetOrRefreshAnchorJwtDeps, "now"> = {},
+  deps: Pick<GetOrRefreshAnchorJwtDeps, "clock" | "now"> = {},
 ): Promise<string | undefined> {
-  const now = deps.now ?? (() => Date.now());
+  const clock = resolveAnchorAuthClock(deps);
   const cached = await getAnchorJwt(db, walletAddress);
-  if (cached && cached.expiresAt > now() + CACHE_FRESHNESS_MARGIN_MS) {
+  if (cached && cached.expiresAt > clock.nowMs() + CACHE_FRESHNESS_MARGIN_MS) {
     return cached.jwt;
   }
   return undefined;
@@ -109,7 +117,7 @@ export async function getFreshAnchorJwt(
 export async function requireFreshAnchorJwt(
   db: Db,
   walletAddress: string,
-  deps: Pick<GetOrRefreshAnchorJwtDeps, "now"> = {},
+  deps: Pick<GetOrRefreshAnchorJwtDeps, "clock" | "now"> = {},
 ): Promise<string> {
   const token = await getFreshAnchorJwt(db, walletAddress, deps);
   if (!token) {
@@ -156,7 +164,7 @@ export async function completeAnchorSep10(
   signedXdr: string,
   deps: GetOrRefreshAnchorJwtDeps = {},
 ): Promise<void> {
-  const now = deps.now ?? (() => Date.now());
+  const clock = resolveAnchorAuthClock(deps);
   const endpoints = await discoverAnchorSepEndpoints(config.anchorHomeDomain, deps.tomlFetch);
   const { token, expiresAt } = await submitAnchorSep10Challenge(
     {
@@ -168,6 +176,7 @@ export async function completeAnchorSep10(
       signedXdr,
     },
     deps.sep10Fetch,
+    clock,
   );
-  await upsertAnchorJwt(db, { walletAddress, jwt: token, expiresAt, updatedAt: now() });
+  await upsertAnchorJwt(db, { walletAddress, jwt: token, expiresAt, updatedAt: clock.nowMs() });
 }

@@ -13,6 +13,7 @@
  */
 import { Keypair, TransactionBuilder, WebAuth, type Transaction } from "@stellar/stellar-sdk";
 
+import { systemClock, type Clock } from "../clock.js";
 import { outboundFetch } from "../http/outbound.js";
 import { AnchorAuthError } from "./errors.js";
 
@@ -120,7 +121,7 @@ async function anchorReasonFromResponse(response: Pick<Response, "text">): Promi
  * {@link AnchorAuthError} if the token is not a 3-part compact JWT or carries
  * no usable `exp`, since the cache this feeds cannot safely treat a token
  * of unknown expiry as fresh. */
-function decodeJwtExpiryMs(token: string, homeDomain: string): number {
+function decodeJwtExpiryMs(token: string, homeDomain: string, clock: Clock): number {
   const parts = token.split(".");
   if (parts.length !== 3) {
     throw new AnchorAuthError(`${homeDomain} returned a token that is not a JWT`);
@@ -142,7 +143,7 @@ function decodeJwtExpiryMs(token: string, homeDomain: string): number {
   // it arrives cannot safely seed the cache: it would look either
   // permanently stale (never reused) or, worse, be misread as fresh by a
   // caller that mishandles the boundary. Refuse it outright instead.
-  if (expiresAt <= Date.now()) {
+  if (expiresAt <= clock.nowMs()) {
     throw new AnchorAuthError(`${homeDomain} returned a token that is already expired (exp ${new Date(expiresAt).toISOString()})`);
   }
   return expiresAt;
@@ -226,6 +227,7 @@ export interface SubmitAnchorSep10ChallengeParams extends AnchorSep10ChallengePa
 export async function submitAnchorSep10Challenge(
   params: SubmitAnchorSep10ChallengeParams,
   fetchImpl: Sep10FetchLike = defaultFetch,
+  clock: Clock = systemClock,
 ): Promise<AnchorSep10Result> {
   const { webAuthEndpoint, signingKey, homeDomain, networkPassphrase, account, signedXdr } = params;
   const challengeHost = new URL(webAuthEndpoint).host;
@@ -265,7 +267,7 @@ export async function submitAnchorSep10Challenge(
     throw new AnchorAuthError(`${homeDomain}'s SEP-10 response did not include a token`);
   }
 
-  return { token: tokenBody.token, expiresAt: decodeJwtExpiryMs(tokenBody.token, homeDomain) };
+  return { token: tokenBody.token, expiresAt: decodeJwtExpiryMs(tokenBody.token, homeDomain, clock) };
 }
 
 /** Runs the anchor's real SEP-10 exchange end to end and returns its JWT.
@@ -276,10 +278,11 @@ export async function submitAnchorSep10Challenge(
 export async function runAnchorSep10(
   params: RunAnchorSep10Params,
   fetchImpl: Sep10FetchLike = defaultFetch,
+  clock: Clock = systemClock,
 ): Promise<AnchorSep10Result> {
   const { signer, ...challengeParams } = params;
   const { unsignedXdr } = await fetchAnchorSep10Challenge(challengeParams, fetchImpl);
   const transaction: Transaction = TransactionBuilder.fromXdr(unsignedXdr, challengeParams.networkPassphrase) as Transaction;
   transaction.sign(signer);
-  return submitAnchorSep10Challenge({ ...challengeParams, signedXdr: transaction.toXdr() }, fetchImpl);
+  return submitAnchorSep10Challenge({ ...challengeParams, signedXdr: transaction.toXdr() }, fetchImpl, clock);
 }

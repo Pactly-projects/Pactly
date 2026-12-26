@@ -6,6 +6,7 @@
  */
 import { eq } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db } from "./client.js";
 import { eventWorkerState } from "./schema.js";
 
@@ -23,7 +24,7 @@ export async function getCursor(db: Db): Promise<string | undefined> {
   return rows[0]?.cursor ?? undefined;
 }
 
-export async function setCursor(db: Db, cursor: string, now: number = Date.now()): Promise<void> {
+export async function setCursor(db: Db, cursor: string, now: number = systemClock.nowMs()): Promise<void> {
   await db
     .insert(eventWorkerState)
     .values({ id: SINGLETON_ID, cursor, updatedAt: now })

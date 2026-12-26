@@ -11,6 +11,7 @@
  */
 import { sql } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db } from "./client.js";
 import { jobs } from "./schema.js";
 
@@ -140,7 +141,7 @@ const EMPTY_ROW: Omit<JobRow, "name"> = {
 
 /** Every registered job (even one that has never run, so has no row yet)
  * and every row in the table (even one no longer registered), by name. */
-export function listJobStatus(db: Db, registeredNames: readonly string[], now: number = Date.now()): JobStatus[] {
+export function listJobStatus(db: Db, registeredNames: readonly string[], now: number = systemClock.nowMs()): JobStatus[] {
   const rows = new Map(db.select().from(jobs).all().map((row) => [row.name, row]));
   const names = [...new Set([...registeredNames, ...rows.keys()])].sort();
   return names.map((name) => {

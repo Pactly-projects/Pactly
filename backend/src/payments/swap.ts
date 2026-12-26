@@ -25,6 +25,7 @@
 
 import { Account, Asset, BASE_FEE, Horizon, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
 
+import { systemClock } from "../clock.js";
 import { config } from "../config.js";
 import { PaymentUnavailableError } from "./errors.js";
 
@@ -479,7 +480,7 @@ export async function quoteSwap(
 ): Promise<SwapQuote | undefined> {
   const slippageBps = options.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
   const ttlSeconds = options.ttlSeconds ?? PAYMENT_TIMEOUT_SECONDS;
-  const nowSeconds = Math.floor(Date.now() / 1000);
+  const nowSeconds = systemClock.nowSeconds();
   const expectedDestination = parseIntegerAmount(request.destinationAmount);
   if (expectedDestination === undefined || expectedDestination <= 0n) {
     return undefined;

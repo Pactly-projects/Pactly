@@ -14,6 +14,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 import { Hono } from "hono";
+import { systemClock, type Clock } from "./clock.js";
 import { Account, Asset, StrKey } from "@stellar/stellar-sdk";
 import type { HorizonAccountBalances, SwapPathFinder } from "./payments/swap.js";
 import { listJobStatus } from "./db/jobs.js";
@@ -44,8 +45,8 @@ import { bodyLimit } from "hono/body-limit";
 
 import {
   beginMoneyAssertion,
+  createRequireFreshAssertion,
   finishMoneyAssertion,
-  requireFreshAssertion,
   ASSERTION_HEADER,
   verifyMoneyAssertionToken,
   PasskeyNotRegisteredError,
@@ -101,7 +102,7 @@ import {
 } from "./services/emailNotifications.js";
 import { getProviderProfileById } from "./db/providerProfiles.js";
 import { getSlotById } from "./db/availabilitySlots.js";
-import { listAdminDecisionAudit } from "./db/adminDecisionAudit.js";
+import { listAdminDecisionAuditPage } from "./db/adminDecisionAudit.js";
 import { getCategoryById, getCategoryBySlug, insertCategorySync, updateCategoryVisibilitySync } from "./db/categories.js";
 import { RateUnavailableError, getTryRate } from "./services/rate.js";
 import type { Db } from "./db/client.js";
@@ -142,7 +143,7 @@ import {
   applyAsProvider,
   decideApplication,
   getOwnProviderApplication,
-  listPendingApplications,
+  listPendingApplicationsPage,
   setApplicationAdminNote,
   updateOwnProviderApplication,
 } from "./services/providerApplications.js";
@@ -176,9 +177,9 @@ import {
   getBookingForClientOrProvider,
   getBookingView,
   holdSlot,
-  listBookingsForClient,
-  listBookingsForProvider,
-  listOpenDisputes,
+  listBookingsForClientPage,
+  listBookingsForProviderPage,
+  listOpenDisputesPage,
   listPendingDisputes,
   InvalidSplitResolutionError,
   lockDeposit,
@@ -243,8 +244,15 @@ import { config } from "./config.js";
 import { corsAllowlist } from "./http/cors.js";
 import { applyRateLimits, discoveryRateLimit, clientIp, defaultRateLimitStore, sponsorshipLimit, SPONSOR_PATH, type RateLimitSettings } from "./http/rateLimit.js";
 import { idempotencyMiddleware, type IdempotencyOptions } from "./http/idempotency.js";
+import {
+  InvalidPaginationError,
+  decodeCursor,
+  encodeCursor,
+  isTimestampIdCursorKey,
+  parsePaginationParams,
+} from "./http/pagination.js";
 import { custodialSignatureAudit, DISPUTE_OUTCOMES, type DisputeOutcome, type DisputeReason } from "./db/schema.js";
-import { listEscrowEventsForParties } from "./db/escrowEvents.js";
+import { listEscrowEventsForWalletPage } from "./db/escrowEvents.js";
 
 import {
   claimBalanceReconcileSync,
@@ -329,7 +337,7 @@ import {
   InvalidReportReasonError,
   ReportRateLimitError,
   ShopNotFoundError,
-  getShopReportsForAdmin,
+  getShopReportsForAdminPage,
   submitShopReport,
 } from "./services/shopReports.js";
 import {
@@ -399,35 +407,41 @@ export type App = Hono<{ Variables: Variables }>;
  * Criteria). */
 const BEARER_PREFIX = /^bearer\s+/i;
 
-export async function requirePactlyAuth(c: Context<{ Variables: Variables }>, next: Next) {
-  const header = c.req.header("Authorization");
-  // Case-insensitive per RFC 7235's auth-scheme grammar -- "bearer <token>"
-  // is just as valid as "Bearer <token>".
-  const token = header && BEARER_PREFIX.test(header) ? header.replace(BEARER_PREFIX, "") : undefined;
-  if (!token) {
-    return c.json({ code: "unauthorized", message: "Sign in required." }, 401);
-  }
-  try {
-    const result = await verifyPactlyJwt(token);
-    if (!touchPactlySession(c.get("db"), result.sessionId, result.walletAddress)) {
+export function createRequirePactlyAuth(clock: Clock) {
+  return async function requirePactlyAuthWithClock(c: Context<{ Variables: Variables }>, next: Next) {
+    const header = c.req.header("Authorization");
+    // Case-insensitive per RFC 7235's auth-scheme grammar -- "bearer <token>"
+    // is just as valid as "Bearer <token>".
+    const token = header && BEARER_PREFIX.test(header) ? header.replace(BEARER_PREFIX, "") : undefined;
+    if (!token) {
       return c.json({ code: "unauthorized", message: "Sign in required." }, 401);
     }
-    c.set("walletAddress", result.walletAddress);
-    c.set("sessionId", result.sessionId);
-  } catch (error) {
-    if (error instanceof PactlyJwtError) {
-      // Check if this was specifically an expired token
-      const cause = (error as Error).cause as (Error & { code?: string }) | undefined;
-      const isExpired = cause && (cause.name === "JWTExpired" || cause.code === "ERR_JWT_EXPIRED");
-      
-      if (isExpired) {
-        return c.json({ code: "session_expired", message: "Session expired. Confirm again to continue." }, 401);
+    try {
+      const result = await verifyPactlyJwt(token, { clock });
+      if (!touchPactlySession(c.get("db"), result.sessionId, result.walletAddress, clock.nowMs())) {
+        return c.json({ code: "unauthorized", message: "Sign in required." }, 401);
       }
-      return c.json({ code: "unauthorized", message: "Sign in required." }, 401);
+      c.set("walletAddress", result.walletAddress);
+      c.set("sessionId", result.sessionId);
+    } catch (error) {
+      if (error instanceof PactlyJwtError) {
+        // Check if this was specifically an expired token
+        const cause = (error as Error).cause as (Error & { code?: string }) | undefined;
+        const isExpired = cause && (cause.name === "JWTExpired" || cause.code === "ERR_JWT_EXPIRED");
+
+        if (isExpired) {
+          return c.json({ code: "session_expired", message: "Session expired. Confirm again to continue." }, 401);
+        }
+        return c.json({ code: "unauthorized", message: "Sign in required." }, 401);
+      }
+      throw error;
     }
-    throw error;
-  }
-  await next();
+    await next();
+  };
+}
+
+export async function requirePactlyAuth(c: Context<{ Variables: Variables }>, next: Next) {
+  return createRequirePactlyAuth(systemClock)(c, next);
 }
 
 /**
@@ -511,6 +525,10 @@ function parseDiscoverFilters(c: Context<{ Variables: Variables }>): DiscoverFil
 }
 
 export interface CreateAppOptions {
+  /** Injectable wall clock -- defaults to {@link systemClock} at this
+   * composition root and is threaded into every route, middleware and
+   * service. */
+  clock?: Clock;
   /** Overrides the escrow adapter every booking route uses -- defaults to
    * the real Trustless-Work-backed one. A test can inject a fake adapter
    * to exercise `502 ESCROW_REJECTED`/accepted-deploy paths without a real
@@ -671,11 +689,14 @@ function servedOverHttps(c: Context, trustProxy: boolean): boolean {
 const SHUTDOWN_RETRY_AFTER_SECONDS = 10;
 
 export function createApp(db: Db, options: CreateAppOptions = {}): App {
-  bindTrustlessWorkCircuit(db);
+  const clock = options.clock ?? systemClock;
+  bindTrustlessWorkCircuit(db, options.clock);
   const app: App = new Hono<{ Variables: Variables }>();
   app.use("*", async (c, next) => { c.set("db", db); await next(); });
+  const requireAuth = createRequirePactlyAuth(clock);
+  const requireAssertion = createRequireFreshAssertion(clock);
   const escrowAdapter = options.escrowAdapter ?? defaultEscrowAdapter;
-  const buildBalancePaymentDeps = options.buildBalancePaymentDeps ?? {};
+  const buildBalancePaymentDeps: BuildBalancePaymentDeps = { clock, ...options.buildBalancePaymentDeps };
   const submitBalancePaymentDeps = options.submitBalancePaymentDeps ?? {};
   const submitSwapDeps = options.submitSwapDeps ?? options.submitBalancePaymentDeps ?? {};
   const swapDeps = options.swapDeps ?? {};
@@ -693,21 +714,28 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         : {}),
   };
   const quoteFetchImpl = options.quoteFetchImpl;
-  const passkeyDeps = options.passkeyDeps ?? {};
+  const passkeyDeps: PasskeyDeps = { clock, ...options.passkeyDeps };
+  const walletLoginDeps: WalletLoginDeps = { clock, ...options.walletLoginDeps };
   const accountReadyDeps = options.accountReadyDeps ?? {};
   const rateFetchImpl = options.rateFetchImpl ?? quoteFetchImpl;
   const cacheStore = options.cacheStore;
   const localDepositDeps: LocalDepositDeps = {
+    clock,
     ...options.localDepositDeps,
     fetchImpl: options.localDepositDeps?.fetchImpl ?? (quoteFetchImpl as AnchorFetchLike | undefined),
   };
   const cashOutDeps: CashOutDeps = {
+    clock,
     ...options.cashOutDeps,
     fetchImpl: options.cashOutDeps?.fetchImpl ?? localDepositDeps.fetchImpl,
   };
   const usdcTrustlineDeps = options.usdcTrustlineDeps ?? {};
   const emailTransport: EmailTransport = options.emailTransport ?? createEmailTransport();
-  const idempotency = idempotencyMiddleware(db, { retentionSeconds: config.idempotencyRetentionSeconds, ...options.idempotency });
+  const idempotency = idempotencyMiddleware(db, {
+    clock,
+    retentionSeconds: config.idempotencyRetentionSeconds,
+    ...options.idempotency,
+  });
 
   // Per-IP limits on discovery reads and booking routes (429 + Retry-After,
   // same `{code, message}` envelope). Registered before every route so it
@@ -718,6 +746,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     sponsorDeployment: { max: config.rateLimitSponsorDeployMax, windowSeconds: config.rateLimitWindowSeconds },
     sponsorWallet: { max: config.rateLimitSponsorWalletMax, windowSeconds: config.rateLimitWindowSeconds },
     trustProxy: config.trustProxy,
+    clock,
     ...options.rateLimit,
   };
   // Issue #360: the one page that may be framed. It is served here so its
@@ -726,13 +755,13 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   let embedHtmlCache: { html: string; expires: number } | undefined;
   const loadEmbedHtml = async (): Promise<string> => {
     if (options.embed?.loadEmbedHtml) return options.embed.loadEmbedHtml();
-    if (embedHtmlCache && embedHtmlCache.expires > Date.now()) return embedHtmlCache.html;
+    if (embedHtmlCache && embedHtmlCache.expires > clock.nowMs()) return embedHtmlCache.html;
     // The built page ships with the function (`vercel.json` includeFiles);
     // fetching it from the site is the fallback for local development.
     for (const path of ["frontend/dist/embed.html", "../frontend/dist/embed.html"]) {
       const html = await readFile(resolvePath(process.cwd(), path), "utf8").catch(() => undefined);
       if (html) {
-        embedHtmlCache = { html, expires: Date.now() + 5 * 60_000 };
+        embedHtmlCache = { html, expires: clock.nowMs() + 5 * 60_000 };
         return html;
       }
     }
@@ -740,7 +769,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     const response = await fetch(`${origin}/embed.html`, { signal: AbortSignal.timeout(5_000) });
     if (!response.ok) throw new Error(`embed.html unavailable (${response.status})`);
     const html = await response.text();
-    embedHtmlCache = { html, expires: Date.now() + 5 * 60_000 };
+    embedHtmlCache = { html, expires: clock.nowMs() + 5 * 60_000 };
     return html;
   };
   // Registered ahead of the API's header middleware (see below), so it takes
@@ -772,20 +801,20 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   let indexHtmlCache: { html: string; expires: number } | undefined;
   const loadIndexHtml = async (): Promise<string> => {
     if (options.seo?.loadIndexHtml) return options.seo.loadIndexHtml();
-    if (indexHtmlCache && indexHtmlCache.expires > Date.now()) return indexHtmlCache.html;
+    if (indexHtmlCache && indexHtmlCache.expires > clock.nowMs()) return indexHtmlCache.html;
     // The built page ships with the function (`vercel.json` includeFiles), so
     // a preview deployment tags its own page; fetching it is the fallback.
     for (const path of ["frontend/dist/index.html", "../frontend/dist/index.html"]) {
       const html = await readFile(resolvePath(process.cwd(), path), "utf8").catch(() => undefined);
       if (html) {
-        indexHtmlCache = { html, expires: Date.now() + 5 * 60_000 };
+        indexHtmlCache = { html, expires: clock.nowMs() + 5 * 60_000 };
         return html;
       }
     }
     const response = await fetch(`${seoOrigin}/index.html`, { signal: AbortSignal.timeout(5_000) });
     if (!response.ok) throw new Error(`index.html unavailable (${response.status})`);
     const html = await response.text();
-    indexHtmlCache = { html, expires: Date.now() + 5 * 60_000 };
+    indexHtmlCache = { html, expires: clock.nowMs() + 5 * 60_000 };
     return html;
   };
   const sendSeo = (c: Context<{ Variables: Variables }>, result: { status: number; headers: Record<string, string>; body: string }) => {
@@ -834,7 +863,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   // is always generated here: a caller-supplied id would end up in an audit
   // log that can never be edited.
   app.use("*", async (c, next) => {
-    const startedAt = Date.now();
+    const startedAt = clock.nowMs();
     const requestId = randomUUID();
     c.set("requestId", requestId);
     c.header("X-Request-Id", requestId);
@@ -846,7 +875,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
           const route = (c.req as unknown as { routePath?: string }).routePath ?? "not_found";
           const status = String(resolveStatus(c));
           defaultMetrics.incCounter("pactly_http_requests_total", { route, status });
-          defaultMetrics.observeHistogram("pactly_http_request_duration_seconds", (Date.now() - startedAt) / 1000, { route });
+          defaultMetrics.observeHistogram("pactly_http_request_duration_seconds", Math.max(0, clock.nowMs() - startedAt) / 1000, { route });
         }
       }),
     );
@@ -858,6 +887,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   // failure none of them anticipated -- still the same envelope, never
   // Hono's own default plain-text 500.
   app.onError((error, c) => {
+    if (error instanceof InvalidPaginationError) {
+      return c.json({ code: error.code, message: error.message }, 400);
+    }
     const requestId = c.get("requestId");
     logger.error("[app] unhandled error", { requestId, error });
     return c.json({ code: "internal_error", message: "Something went wrong. Please try again.", requestId }, 500);
@@ -883,7 +915,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   const READINESS_CACHE_MS = options.readiness?.cacheMs ?? 10_000;
   let readinessCache: { at: number; ready: boolean; checks: Record<string, { ok: boolean; error?: string }> } | undefined;
   const readinessHandler = async (c: Context<{ Variables: Variables }>) => {
-    if (readinessCache && Date.now() - readinessCache.at < READINESS_CACHE_MS) {
+    if (readinessCache && clock.nowMs() - readinessCache.at < READINESS_CACHE_MS) {
       const { ready, checks } = readinessCache;
       return c.json({ status: ready ? "ready" : "not_ready", checks }, ready ? 200 : 503);
     }
@@ -945,7 +977,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
 
     const checks = { database, escrowConfig, rpc, anchor };
     const ready = Object.values(checks).every((check) => check.ok);
-    readinessCache = { at: Date.now(), ready, checks };
+    readinessCache = { at: clock.nowMs(), ready, checks };
     return c.json({ status: ready ? "ready" : "not_ready", checks }, ready ? 200 : 503);
   };
   app.get("/ready", readinessHandler);
@@ -999,8 +1031,8 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       return c.json({ code: "invalid_request", message: "transaction is required." }, 400);
     }
     try {
-      const { walletAddress } = await verifyPactlyChallenge(db, transaction);
-      return c.json(await createPactlySession(db, walletAddress, c.req.header("user-agent")));
+      const { walletAddress } = await verifyPactlyChallenge(db, transaction, { clock });
+      return c.json(await createPactlySession(db, walletAddress, c.req.header("user-agent"), clock.nowMs()));
     } catch (error) {
       if (error instanceof PactlyChallengeExpiredError) {
         return c.json({ code: "challenge_expired", message: error.message }, 401);
@@ -1038,7 +1070,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
     try {
       const verified = await finishPasskeyRegistration(db, { registrationId, response }, passkeyDeps);
-      const session = await createPactlySession(db, verified.walletAddress, c.req.header("user-agent"));
+      const session = await createPactlySession(db, verified.walletAddress, c.req.header("user-agent"), clock.nowMs());
       // Fund and open the trustline off the response path -- the user is
       // signed in either way, and `GET /me/account` retries lazily.
       ensureAccountReadyInBackground(db, session.walletAddress, accountReadyDeps);
@@ -1069,7 +1101,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     try {
       const verified = await finishPasskeyLogin(db, { loginId, response }, passkeyDeps);
       if ("overLimit" in verified) return c.json(verified, 429);
-      return c.json(await createPactlySession(db, verified.walletAddress, c.req.header("user-agent")));
+      return c.json(await createPactlySession(db, verified.walletAddress, c.req.header("user-agent"), clock.nowMs()));
     } catch (error) {
       if (error instanceof PasskeyUnknownError) {
         return c.json({ code: "PASSKEY_UNKNOWN", message: error.message }, 404);
@@ -1091,7 +1123,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     const auth = c.req.header("Authorization");
     let wallet: string | undefined;
     if (auth?.startsWith("Bearer ")) {
-      wallet = (await verifyPactlyJwt(auth.slice(7)).catch(() => undefined))?.walletAddress;
+      wallet = (await verifyPactlyJwt(auth.slice(7), { clock }).catch(() => undefined))?.walletAddress;
     }
     const retry = sponsorshipLimit(c, rateLimit, wallet);
     if (retry !== undefined) {
@@ -1107,7 +1139,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       if (options.passkeySponsorAvailable === false) {
         throw new SponsorPolicyError("SPONSOR_UNAVAILABLE", "Sponsorship is unavailable on this deployment.", 503);
       }
-      return c.json(await (options.submitSponsoredWallet ?? submitPasskeyKitXdr)(db, call));
+      return c.json(await (options.submitSponsoredWallet ?? submitPasskeyKitXdr)(db, call, clock));
     } catch (error) {
       if (error instanceof SponsorPolicyError) {
         return c.json({ code: error.code, message: error.message }, error.status);
@@ -1129,7 +1161,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     const contractId = typeof body?.contractId === "string" ? body.contractId : "";
     const ip = clientIp(c, options.rateLimit?.trustProxy ?? config.trustProxy);
     const store = options.rateLimit?.store ?? defaultRateLimitStore;
-    const now = (options.rateLimit?.now ?? Date.now)();
+    const now = options.rateLimit?.now?.() ?? (options.rateLimit?.clock ?? clock).nowMs();
     const window = store.hit(`wallet-login-request:${ip}`, 60_000, now);
     if (window.count > 30) {
       c.header("Retry-After", String(Math.max(1, Math.ceil((window.resetAtMs - now) / 1000))));
@@ -1138,7 +1170,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     try {
       if (c.req.path.endsWith("/options")) {
         return c.json(await beginWalletLogin(db, contractId,
-          typeof body?.credentialId === "string" ? body.credentialId : "", ip, options.walletLoginDeps ?? {}));
+          typeof body?.credentialId === "string" ? body.credentialId : "", ip, walletLoginDeps));
       }
       const loginId = typeof body?.loginId === "string" ? body.loginId : "";
       const response: unknown = body?.response;
@@ -1146,8 +1178,14 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         return c.json({ code: "invalid_request", message: "A sign-in challenge and assertion are required." }, 400);
       }
       const verified = await finishWalletLogin(db, contractId, loginId, response as AuthenticationResponseJSON,
-        ip, options.walletLoginDeps ?? {});
-      return c.json({ ...await createPactlySession(db, verified.walletAddress, c.req.header("user-agent")), contractId: verified.contractId }, 201);
+        ip, walletLoginDeps);
+      return c.json(
+        {
+          ...(await createPactlySession(db, verified.walletAddress, c.req.header("user-agent"), clock.nowMs())),
+          contractId: verified.contractId,
+        },
+        201,
+      );
     } catch (error) {
       if (error instanceof PasskeyKitAccountError) {
         return c.json({ code: "PASSKEY_KIT_ACCOUNT", message: error.message }, 400);
@@ -1163,7 +1201,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   app.post("/auth/renew", async (c) => {
     const ip = clientIp(c, options.rateLimit?.trustProxy ?? config.trustProxy);
     const store = options.rateLimit?.store ?? defaultRateLimitStore;
-    const now = (options.rateLimit?.now ?? Date.now)();
+    const now = options.rateLimit?.now?.() ?? (options.rateLimit?.clock ?? clock).nowMs();
     const window = store.hit(`auth-renew:${ip}`, 60_000, now);
     if (window.count > 30) {
       c.header("Retry-After", String(Math.max(1, Math.ceil((window.resetAtMs - now) / 1000))));
@@ -1171,23 +1209,23 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
     const body = await c.req.json().catch(() => undefined);
     try {
-      return c.json(await rotatePactlySession(db, body?.renewalToken));
+      return c.json(await rotatePactlySession(db, body?.renewalToken, clock.nowMs()));
     } catch (error) {
       if (error instanceof RenewalError) return c.json({ code: "unauthorized", message: error.message }, 401);
       throw error;
     }
   });
 
-  app.post("/auth/sign-out", requirePactlyAuth, (c) => {
-    revokePactlySession(db, c.get("sessionId"), c.get("walletAddress"));
+  app.post("/auth/sign-out", requireAuth, (c) => {
+    revokePactlySession(db, c.get("sessionId"), c.get("walletAddress"), clock.nowMs());
     return c.json({ ok: true });
   });
 
-  app.get("/me/sessions", requirePactlyAuth, (c) =>
+  app.get("/me/sessions", requireAuth, (c) =>
     c.json({ sessions: listPactlySessions(db, c.get("walletAddress"), c.get("sessionId")) }));
 
-  app.delete("/me/sessions/:id", requirePactlyAuth, (c) => {
-    revokePactlySession(db, c.req.param("id") ?? "", c.get("walletAddress"));
+  app.delete("/me/sessions/:id", requireAuth, (c) => {
+    revokePactlySession(db, c.req.param("id") ?? "", c.get("walletAddress"), clock.nowMs());
     return c.json({ ok: true });
   });
 
@@ -1199,7 +1237,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   // opening the panel never touch these routes.
   // ---------------------------------------------------------------------
 
-  app.post("/auth/assertion/options", requirePactlyAuth, async (c) => {
+  app.post("/auth/assertion/options", requireAuth, async (c) => {
     try {
       const result = await beginMoneyAssertion(db, c.get("walletAddress"), passkeyDeps);
       return c.json(result);
@@ -1211,7 +1249,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.post("/auth/assertion/verify", requirePactlyAuth, async (c) => {
+  app.post("/auth/assertion/verify", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const assertionId = typeof body?.assertionId === "string" ? body.assertionId : undefined;
     const response: unknown = body?.response;
@@ -1249,12 +1287,12 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * kicks the readiness job off again in the background -- the response
    * itself never waits on friendbot or the network. */
   // Issue #360: the origins a shop lets frame its booking widget.
-  app.get("/me/provider/embed-origins", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/embed-origins", requireAuth, async (c) => {
     const profile = await getProviderProfileByWallet(db, c.get("walletAddress"));
     if (!profile) return c.json({ code: "NOT_A_PROVIDER", message: "This wallet does not own a provider profile." }, 404);
     return c.json({ origins: await listEmbedOrigins(db, profile.id), providerId: profile.id });
   });
-  app.post("/me/provider/embed-origins", requirePactlyAuth, async (c) => {
+  app.post("/me/provider/embed-origins", requireAuth, async (c) => {
     const profile = await getProviderProfileByWallet(db, c.get("walletAddress"));
     if (!profile) return c.json({ code: "NOT_A_PROVIDER", message: "This wallet does not own a provider profile." }, 404);
     const body = await c.req.json().catch(() => undefined);
@@ -1266,13 +1304,13 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       throw error;
     }
   });
-  app.delete("/me/provider/embed-origins", requirePactlyAuth, async (c) => {
+  app.delete("/me/provider/embed-origins", requireAuth, async (c) => {
     const profile = await getProviderProfileByWallet(db, c.get("walletAddress"));
     if (!profile) return c.json({ code: "NOT_A_PROVIDER", message: "This wallet does not own a provider profile." }, 404);
     return c.json(await removeShopEmbedOrigin(db, profile.id, c.req.query("origin")));
   });
 
-  app.get("/me/account", requirePactlyAuth, async (c) => {
+  app.get("/me/account", requireAuth, async (c) => {
     const walletAddress = c.get("walletAddress");
     const user = await getUserByWalletAddress(db, walletAddress);
     if (!user) {
@@ -1292,9 +1330,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   /** Signs an unsigned envelope with the caller's own custodial key -- the
    * one place a user's secret is ever used, and only for the wallet the
    * JWT names (there is no wallet field in the body to substitute). */
-  app.post("/me/sign", requirePactlyAuth, async (c) => {
+  app.post("/me/sign", requireAuth, async (c) => {
     const walletAddress = c.get("walletAddress");
-    const now = options.rateLimit?.now?.() ?? Date.now();
+    const now = options.rateLimit?.now?.() ?? (options.rateLimit?.clock ?? clock).nowMs();
     const limit = (options.rateLimit?.store ?? defaultRateLimitStore).hit(`custodial-sign:${walletAddress}`, 60_000, now);
     if (limit.count > 30) {
       c.header("Retry-After", String(Math.ceil((limit.resetAtMs - now) / 1_000)));
@@ -1319,7 +1357,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       if (decision.freshAssertion) {
         const token = c.req.header(ASSERTION_HEADER);
         if (!token) return c.json({ code: "ASSERTION_REQUIRED", message: "Confirm this action with your passkey." }, 403);
-        const assertion = await verifyMoneyAssertionToken(token).catch(() => null);
+        const assertion = await verifyMoneyAssertionToken(token, { clock }).catch(() => null);
         if (assertion?.walletAddress !== walletAddress) {
           return c.json({ code: "ASSERTION_STALE", message: "Confirm again to continue." }, 403);
         }
@@ -1327,7 +1365,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       const signedXdr = await signXdrForWallet(db, walletAddress, unsignedXdr, { passkeyContractId });
       await db.insert(custodialSignatureAudit).values({
         id: randomUUID(), walletAddress, classification: decision.classification,
-        transactionHash: decision.hash, signedAt: Math.floor(Date.now() / 1000),
+        transactionHash: decision.hash, signedAt: clock.nowSeconds(),
       }).run();
       return c.json({ signedXdr });
     } catch (error) {
@@ -1349,8 +1387,8 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * -- only a cold cache plus a down anchor is a `503`. */
   app.get("/rate", async (c) => {
     try {
-      const { value: rate, fetchedAtMs, stale } = await getTryRate({ fetchImpl: rateFetchImpl, store: cacheStore });
-      const now = Date.now();
+      const { value: rate, fetchedAtMs, stale } = await getTryRate({ fetchImpl: rateFetchImpl, clock, store: cacheStore });
+      const now = clock.nowMs();
       c.header("Cache-Control", `public, max-age=60${stale ? ", must-revalidate" : ""}`);
       c.header("Age", String(Math.max(0, Math.floor((now - fetchedAtMs) / 1000))));
       return c.json(rate);
@@ -1443,14 +1481,15 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   app.get("/providers", async (c) => {
     const category = c.req.query("category");
     const filters = parseDiscoverFilters(c);
-    const providers = await listDiscoverProviders(db, category, filters);
+    const now = clock.nowSeconds();
+    const providers = await listDiscoverProviders(db, category, filters, now);
     // Issue #30: a search that matches nothing names the query already (the
     // frontend echoes it) and points at the nearest category that does have
     // approved shops, with up to three of them. Only a text search gets
     // this -- a filter-only empty result keeps its existing empty state.
     const suggestions =
       providers.length === 0 && filters.query
-        ? await suggestProvidersForEmptySearch(db, filters, category)
+        ? await suggestProvidersForEmptySearch(db, filters, category, now)
         : undefined;
     return c.json(suggestions ? { providers, suggestions } : { providers });
   });
@@ -1472,14 +1511,14 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     const authHeader = c.req.header("authorization");
     if (authHeader?.startsWith("Bearer ")) {
       try {
-        const { walletAddress, sessionId } = await verifyPactlyJwt(authHeader.slice(7));
-        if (touchPactlySession(db, sessionId, walletAddress)) callerWalletAddress = walletAddress;
+        const { walletAddress, sessionId } = await verifyPactlyJwt(authHeader.slice(7), { clock });
+        if (touchPactlySession(db, sessionId, walletAddress, clock.nowMs())) callerWalletAddress = walletAddress;
       } catch {
         // Optional auth: malformed or invalid token is simply ignored
       }
     }
     try {
-      const profile = await getPublicProviderProfile(db, c.req.param("id"), undefined, callerWalletAddress);
+      const profile = await getPublicProviderProfile(db, c.req.param("id"), clock.nowSeconds(), callerWalletAddress);
       return c.json(profile);
     } catch (error) {
       if (error instanceof ProviderNotFoundError) {
@@ -1508,7 +1547,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       // confirms is genuinely the anchor's current one. It is still a plain
       // read -- no hold, no booking, no escrow state is touched.
       const refresh = c.req.query("refresh") === "1";
-      const quote = await fetchIndicativePrice({ amount }, { fetchImpl: quoteFetchImpl, forceRefresh: refresh, store: cacheStore });
+      const quote = await fetchIndicativePrice({ amount }, { fetchImpl: quoteFetchImpl, clock, forceRefresh: refresh, store: cacheStore });
       return c.json(quote);
     } catch (error) {
       if (error instanceof AnchorQuoteUnsupportedError) {
@@ -1524,9 +1563,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.get("/me/provider", requirePactlyAuth, async (c) => {
+  app.get("/me/provider", requireAuth, async (c) => {
     try {
-      const profile = await getOwnProviderProfile(db, c.get("walletAddress"));
+      const profile = await getOwnProviderProfile(db, c.get("walletAddress"), clock.nowSeconds());
       return c.json(profile);
     } catch (error) {
       if (error instanceof NotAProviderError) {
@@ -1536,7 +1575,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.put("/me/provider/rules", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/rules", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     try {
       const profile = await updateProviderRules(db, c.get("walletAddress"), {
@@ -1571,7 +1610,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
 
   /** Issue #164: the released bookings behind the shop's verified-session
    * count. Only the caller's own profile is ever read. */
-  app.get("/me/provider/verified-sessions", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/verified-sessions", requireAuth, async (c) => {
     try {
       return c.json(await listVerifiedSessionBookings(db, c.get("walletAddress")));
     } catch (error) {
@@ -1584,9 +1623,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
 
   /** Issue #163: the shop's last seven days, with returned and released
    * deposits as two separate totals. */
-  app.get("/me/provider/deposit-week-totals", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/deposit-week-totals", requireAuth, async (c) => {
     try {
-      return c.json(await getProviderDepositWeekTotals(db, c.get("walletAddress")));
+      return c.json(await getProviderDepositWeekTotals(db, c.get("walletAddress"), clock.nowSeconds()));
     } catch (error) {
       if (error instanceof NotAProviderError) {
         return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
@@ -1597,7 +1636,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
 
   /** Issue #62: the shop's own pause/resume of new bookings -- never an
    * admin moderation action, and never a way to clear a suspension. */
-  app.put("/me/provider/pause", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/pause", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     if (typeof body?.paused !== "boolean") {
       return c.json(
@@ -1606,7 +1645,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       );
     }
     try {
-      const profile = await setProviderBookingsPaused(db, c.get("walletAddress"), body.paused);
+      const profile = await setProviderBookingsPaused(db, c.get("walletAddress"), body.paused, clock.nowSeconds());
       return c.json(profile);
     } catch (error) {
       if (error instanceof NotAProviderError) {
@@ -1619,10 +1658,10 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   /** Issue #65: the shop's own weekly breaks -- a window cut out of one
    * weekday's hours. Open slots inside a saved break stop being offered; a
    * booking already inside it is listed and never cancelled. */
-  app.put("/me/provider/breaks", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/breaks", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     try {
-      const profile = await setProviderBreaks(db, c.get("walletAddress"), body?.breaks);
+      const profile = await setProviderBreaks(db, c.get("walletAddress"), body?.breaks, clock.nowSeconds());
       return c.json(profile);
     } catch (error) {
       if (error instanceof NotAProviderError) {
@@ -1637,11 +1676,11 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
 
   /** Issue #64: the shop's IANA timezone. Slots stay UTC instants; only
    * their labels follow this zone. */
-  app.put("/me/provider/timezone", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/timezone", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const timezone = typeof body?.timezone === "string" ? body.timezone : "";
     try {
-      const profile = await updateProviderTimezone(db, c.get("walletAddress"), timezone);
+      const profile = await updateProviderTimezone(db, c.get("walletAddress"), timezone, clock.nowSeconds());
       return c.json(profile);
     } catch (error) {
       if (error instanceof NotAProviderError) {
@@ -1654,7 +1693,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.put("/me/provider/availability", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/availability", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const slots: unknown = body?.slots;
     if (!Array.isArray(slots)) {
@@ -1671,7 +1710,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       );
     }
     try {
-      const profile = await updateProviderAvailability(db, c.get("walletAddress"), { slots, weekday });
+      const profile = await updateProviderAvailability(db, c.get("walletAddress"), { slots, weekday }, clock.nowSeconds());
       return c.json(profile);
     } catch (error) {
       if (error instanceof NotAProviderError) {
@@ -1686,7 +1725,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
 
   /** `PUT /me/provider/profile`: updates the copy an approved shop owns.
    * Price, deposit rate and category are never read from the input. */
-  app.put("/me/provider/profile", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/profile", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const text = (value: unknown) => (typeof value === "string" ? value : "");
     const int = (value: unknown) => (typeof value === "number" ? value : Number.NaN);
@@ -1701,7 +1740,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         location: text(body?.location),
         ...(body?.noticeText !== undefined ? { noticeText: body.noticeText } : {}),
         ...(body?.noticeEndDate !== undefined ? { noticeEndDate: body.noticeEndDate } : {}),
-      });
+      }, clock.nowSeconds());
       return c.json(profile);
     } catch (error) {
       if (error instanceof NotAProviderError) {
@@ -1722,14 +1761,14 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * future open slots. A funded booking is never released; it comes back in
    * `needsResolution` for the provider panel to point at. Other dates are
    * untouched. */
-  app.post("/me/provider/availability/close-date", requirePactlyAuth, async (c) => {
+  app.post("/me/provider/availability/close-date", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     try {
       const result = await closeProviderDate(db, c.get("walletAddress"), {
         date: typeof body?.date === "string" ? body.date : "",
         ...(typeof body?.endDate === "string" ? { endDate: body.endDate } : {}),
         ...(typeof body?.tzOffsetMinutes === "number" ? { tzOffsetMinutes: body.tzOffsetMinutes } : {}),
-      });
+      }, clock.nowSeconds());
       return c.json(result);
     } catch (error) {
       if (error instanceof InvalidCloseDateError) {
@@ -1762,7 +1801,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     return undefined;
   };
 
-  app.get("/me/provider/closed-dates", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/closed-dates", requireAuth, async (c) => {
     try {
       return c.json({ closedDates: await listClosedDatesForWallet(db, c.get("walletAddress")) });
     } catch (error) {
@@ -1772,10 +1811,10 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.post("/me/provider/closed-dates", requirePactlyAuth, async (c) => {
+  app.post("/me/provider/closed-dates", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     try {
-      return c.json({ closedDates: await closeDate(db, c.get("walletAddress"), body?.date) });
+      return c.json({ closedDates: await closeDate(db, c.get("walletAddress"), body?.date, clock.nowMs()) });
     } catch (error) {
       const mapped = closedDateErrorResponse(error, c);
       if (mapped) return mapped;
@@ -1783,9 +1822,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.put("/me/provider/closed-dates/:date", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/closed-dates/:date", requireAuth, async (c) => {
     try {
-      return c.json({ closedDates: await closeDate(db, c.get("walletAddress"), c.req.param("date")) });
+      return c.json({ closedDates: await closeDate(db, c.get("walletAddress"), c.req.param("date"), clock.nowMs()) });
     } catch (error) {
       const mapped = closedDateErrorResponse(error, c);
       if (mapped) return mapped;
@@ -1793,7 +1832,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.delete("/me/provider/closed-dates/:date", requirePactlyAuth, async (c) => {
+  app.delete("/me/provider/closed-dates/:date", requireAuth, async (c) => {
     try {
       return c.json({ closedDates: await reopenDate(db, c.get("walletAddress"), c.req.param("date")) });
     } catch (error) {
@@ -1803,7 +1842,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.get("/me/provider/availability/closed", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/availability/closed", requireAuth, async (c) => {
     try {
       return c.json({ closedDates: await listClosedDatesForWallet(db, c.get("walletAddress")) });
     } catch (error) {
@@ -1813,9 +1852,9 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.put("/me/provider/availability/closed/:date", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/availability/closed/:date", requireAuth, async (c) => {
     try {
-      return c.json({ closedDates: await closeDate(db, c.get("walletAddress"), c.req.param("date")) });
+      return c.json({ closedDates: await closeDate(db, c.get("walletAddress"), c.req.param("date"), clock.nowMs()) });
     } catch (error) {
       const mapped = closedDateErrorResponse(error, c);
       if (mapped) return mapped;
@@ -1823,7 +1862,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.delete("/me/provider/availability/closed/:date", requirePactlyAuth, async (c) => {
+  app.delete("/me/provider/availability/closed/:date", requireAuth, async (c) => {
     try {
       return c.json({ closedDates: await reopenDate(db, c.get("walletAddress"), c.req.param("date")) });
     } catch (error) {
@@ -1839,7 +1878,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   // what `/me/provider` above then returns (with `isApproved: false`).
   // ---------------------------------------------------------------------
 
-  app.get("/me/provider/application", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/application", requireAuth, async (c) => {
     try {
       return c.json({ application: await getOwnProviderApplication(db, c.get("walletAddress")) });
     } catch (error) {
@@ -1854,7 +1893,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * amount out. A client-supplied `deposit` field is ignored; the server
    * always recomputes. Out-of-range rate (or bad price) is 400 with no
    * preview body. */
-  app.post("/me/provider/application/deposit-preview", requirePactlyAuth, async (c) => {
+  app.post("/me/provider/application/deposit-preview", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const text = (value: unknown) => (typeof value === "string" ? value : "");
     const int = (value: unknown) => (typeof value === "number" ? value : Number.NaN);
@@ -1872,7 +1911,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.post("/me/provider/application", requirePactlyAuth, async (c) => {
+  app.post("/me/provider/application", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const text = (value: unknown) => (typeof value === "string" ? value : "");
     const int = (value: unknown) => (typeof value === "number" ? value : Number.NaN);
@@ -1890,7 +1929,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         priceAmount: text(body?.priceAmount),
         depositRateBps: int(body?.depositRateBps),
         cancellationWindowHours: int(body?.cancellationWindowHours),
-      });
+      }, { clock });
       return c.json({ application }, 201);
     } catch (error) {
       if (error instanceof InvalidProviderApplicationError) {
@@ -1910,7 +1949,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    *  caller's own newest application, so no id in the body can reach
    *  someone else's; a decided one gets the same `409 APPLICATION_DECIDED`
    *  `decide` already gives. */
-  app.put("/me/provider/application", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/application", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const text = (value: unknown) => (typeof value === "string" ? value : "");
     const int = (value: unknown) => (typeof value === "number" ? value : Number.NaN);
@@ -2013,7 +2052,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     };
   }
 
-  app.post("/bookings/hold", requirePactlyAuth, async (c) => {
+  app.post("/bookings/hold", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const providerId = typeof body?.providerId === "string" ? body.providerId : undefined;
     const slotStartsAt = typeof body?.slotStartsAt === "number" ? body.slotStartsAt : undefined;
@@ -2032,16 +2071,20 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       return c.json({ code: "invalid_request", message: "slotStartsAt must be an integer number of epoch seconds." }, 400);
     }
     try {
-      const result = await holdSlot(db, {
-        providerProfileId: providerId,
-        clientWalletAddress: c.get("walletAddress"),
-        slotStartsAt,
-        tzOffsetMinutes,
-        clientEmail,
-        renewExpired,
-        intakeAnswers,
-        staffId,
-      });
+      const result = await holdSlot(
+        db,
+        {
+          providerProfileId: providerId,
+          clientWalletAddress: c.get("walletAddress"),
+          slotStartsAt,
+          tzOffsetMinutes,
+          clientEmail,
+          renewExpired,
+          intakeAnswers,
+          staffId,
+        },
+        { clock },
+      );
       return c.json(result, 201);
     } catch (error) {
       if (error instanceof ProviderNotFoundError) {
@@ -2073,7 +2116,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * its free-cancellation window, moves to another open slot of the same
    * shop. Only the slot and cancellation deadline change -- the escrow
    * contract id, amount and parties stay put, so there is no second escrow. */
-  app.post("/bookings/:id/reschedule", requirePactlyAuth, idempotency, async (c) => {
+  app.post("/bookings/:id/reschedule", requireAuth, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2084,7 +2127,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       return c.json({ code: "invalid_request", message: "slotStartsAt must be an integer number of epoch seconds." }, 400);
     }
     try {
-      const view = await rescheduleLockedBooking(db, bookingId, c.get("walletAddress"), slotStartsAt);
+      const view = await rescheduleLockedBooking(db, bookingId, c.get("walletAddress"), slotStartsAt, clock.nowSeconds());
       // The change is already complete: a failing mail transport must not
       // turn it into an error.
       await notifyBooking(db, emailTransport, "booking-rescheduled", bookingId).catch((error: unknown) => {
@@ -2111,13 +2154,13 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   /** A client releases their own still-unfunded hold. An expired hold and
    * one that already reached escrow are distinct refusals, never a silent
    * "ok" that would leave the client staring at a stale screen. */
-  app.delete("/bookings/:id/hold", requirePactlyAuth, async (c) => {
+  app.delete("/bookings/:id/hold", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     try {
-      await cancelHold(db, bookingId, c.get("walletAddress"));
+      await cancelHold(db, bookingId, c.get("walletAddress"), clock.nowSeconds());
       return c.json({ ok: true });
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -2133,7 +2176,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.post("/bookings/:id/lock", requirePactlyAuth, idempotency, async (c) => {
+  app.post("/bookings/:id/lock", requireAuth, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2148,7 +2191,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         typeof body?.anchorQuoteId === "string" || typeof body?.anchorQuoteId === "number"
           ? String(body.anchorQuoteId)
           : undefined;
-      const result = await lockDeposit(db, bookingId, escrowAdapter, { rebuild, anchorQuoteId, usdcTrustline: usdcTrustlineDeps });
+      const result = await lockDeposit(db, bookingId, escrowAdapter, { clock, rebuild, anchorQuoteId, usdcTrustline: usdcTrustlineDeps });
       return c.json(result);
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -2205,7 +2248,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-  app.post("/bookings/:id/fund", requirePactlyAuth, requireFreshAssertion, idempotency, async (c) => {
+  app.post("/bookings/:id/fund", requireAuth, requireAssertion, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2214,7 +2257,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       await getBookingForClient(db, bookingId, c.get("walletAddress"));
       const blocked = await rejectIfCircuitOpen(c);
       if (blocked) return blocked;
-      const result = await fundDeposit(db, bookingId, escrowAdapter);
+      const result = await fundDeposit(db, bookingId, escrowAdapter, { clock });
       return c.json({ unsignedXdr: result.unsignedXdr });
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -2264,7 +2307,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
    * enumerable). Submit is allowed after the hold expires (the spec's own
    * "Never" rule) -- role resolution only ever checks existence and
    * ownership, never the hold's own clock. */
-  app.post("/bookings/:id/submit", requirePactlyAuth, idempotency, async (c) => {
+  app.post("/bookings/:id/submit", requireAuth, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2282,7 +2325,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       if (!signedXdr) {
         return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
       }
-      const result = await submitSignedTransaction(db, bookingId, signedXdr, role, escrowAdapter);
+      const result = await submitSignedTransaction(db, bookingId, signedXdr, role, escrowAdapter, clock.nowSeconds());
       return c.json(result);
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -2303,13 +2346,13 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
 
   /** Booking detail for the owning client. Includes `serverTime` for the
    * cancellation countdown and `lastReconciledAt` for chain-state freshness. */
-  app.get("/bookings/:id", requirePactlyAuth, async (c) => {
+  app.get("/bookings/:id", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     try {
-      const view = await getBookingView(db, bookingId, c.get("walletAddress"));
+      const view = await getBookingView(db, bookingId, c.get("walletAddress"), clock.nowSeconds());
       return c.json(view);
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -2320,7 +2363,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   });
 
   /** Issue #358: the booking's own client reviews a released booking, once. */
-  app.post("/bookings/:id/review", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/review", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2350,7 +2393,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   });
 
   /** Issue #358: the shop's one public reply to a review. */
-  app.post("/reviews/:id/reply", requirePactlyAuth, async (c) => {
+  app.post("/reviews/:id/reply", requireAuth, async (c) => {
     const reviewId = c.req.param("id");
     if (!reviewId) {
       return c.json({ code: "invalid_request", message: "review id is required." }, 400);
@@ -2377,7 +2420,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   });
 
   /** Issue #358: a signed-in wallet reports a review to the admins. */
-  app.post("/reviews/:id/report", requirePactlyAuth, async (c) => {
+  app.post("/reviews/:id/report", requireAuth, async (c) => {
     const reviewId = c.req.param("id");
     if (!reviewId) {
       return c.json({ code: "invalid_request", message: "review id is required." }, 400);
@@ -2401,7 +2444,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   });
 
   /** Issue #152: silence/unsilence reminder on one booking for the owning client. */
-  app.post("/bookings/:id/silence-reminder", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/silence-reminder", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2422,7 +2465,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   /** One authenticated, booking-scoped chain refresh. The timestamp is
    * advanced only by a successful reconciler read; a failed network request
    * leaves the booking's last known escrow state and timestamp untouched. */
-  app.post("/bookings/:id/reconcile", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/reconcile", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2433,7 +2476,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         return c.json({ code: "BOOKING_STATE", message: "This booking has no escrow to refresh." }, 409);
       }
 
-      const now = Math.floor(Date.now() / 1000);
+      const now = clock.nowSeconds();
       if (!claimEscrowReconcileSync(db, bookingId, now)) {
         c.header("Retry-After", "15");
         return c.json(
@@ -2449,6 +2492,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         await runNativeReconcilerOnce({
           db,
           bookingId,
+          clock,
           now,
           nativeContractId,
           readBookings: options.nativeReconcilerRead ?? liveReadNativeBookings(nativeContractId),
@@ -2457,6 +2501,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         await runReconcilerOnce({
           db,
           bookingId,
+          clock,
           now,
           listEscrows: options.reconcilerListEscrows ?? realListEscrows(),
           ...(options.reconcilerPlatformAddress !== undefined
@@ -2491,7 +2536,7 @@ function formatIcsTime(epochSeconds: number): string {
   return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
 }
 
-app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
+app.get("/bookings/:id/ics", requireAuth, async (c) => {
   const bookingId = c.req.param("id");
   if (!bookingId) {
     return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2511,7 +2556,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return c.json({ code: "BOOKING_STATE", message: "This booking has no appointment time on record." }, 409);
     }
     const endsAt = startsAt + profile.sessionLengthMinutes * 60;
-    const nowIcs = formatIcsTime(Math.floor(Date.now() / 1000));
+    const nowIcs = formatIcsTime(clock.nowSeconds());
     const ics = [
       "BEGIN:VCALENDAR",
       "VERSION:2.0",
@@ -2676,7 +2721,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   }
 
-  app.post("/bookings/:id/anchor/challenge", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/anchor/challenge", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2692,7 +2737,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/bookings/:id/anchor/verify", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/anchor/verify", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2712,7 +2757,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/bookings/:id/deposit/local", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/deposit/local", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2739,7 +2784,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // Issue #254: open the interactive (SEP-24) deposit rail explicitly for a
   // held booking. Stores the anchor transaction id and rail kind on the
   // booking; an already-open SEP-6 transfer is returned unchanged.
-  app.post("/bookings/:id/deposit/local/interactive", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/deposit/local/interactive", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2764,7 +2809,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   });
 
   // Story #19: retry a failed anchor deposit without starting a new hold
-  app.post("/bookings/:id/deposit/local/retry", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/deposit/local/retry", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2784,7 +2829,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/bookings/:id/deposit/local/trustline", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/deposit/local/trustline", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2811,7 +2856,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.get("/bookings/:id/deposit/local", requirePactlyAuth, async (c) => {
+  app.get("/bookings/:id/deposit/local", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2826,7 +2871,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/bookings/:id/deposit/local/simulate", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/deposit/local/simulate", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2845,7 +2890,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // Issue #258: SEP-12 identity fields for the local-currency deposit.
   // ---------------------------------------------------------------------
 
-  app.get("/bookings/:id/deposit/local/identity", requirePactlyAuth, async (c) => {
+  app.get("/bookings/:id/deposit/local/identity", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2862,7 +2907,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/bookings/:id/deposit/local/identity", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/deposit/local/identity", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -2891,30 +2936,33 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // a caller to substitute someone else's for.
   // ---------------------------------------------------------------------
 
-  /** "My bookings": every booking the caller's own wallet is the client on,
-   * across every provider, ordered by appointment date (AC2). An empty
-   * list is a plain `200` with `bookings: []` -- the "No bookings yet."
-   * empty state is the frontend's own job, not an error case here. */
-  app.get("/me/bookings", requirePactlyAuth, async (c) => {
-    const bookingsList = await listBookingsForClient(db, c.get("walletAddress"));
-    return c.json({ bookings: bookingsList });
+  /** "My bookings": paginated bookings the caller's own wallet is the client
+   * on, across every provider, ordered by appointment date (AC2, issue #332).
+   * Returns `{ items, nextCursor }` (and keeps `bookings` for compatibility). */
+  app.get("/me/bookings", requireAuth, async (c) => {
+    const pagination = parsePaginationParams(c.req.query("limit"), c.req.query("cursor"));
+    const page = await listBookingsForClientPage(db, c.get("walletAddress"), pagination, clock.nowSeconds());
+    return c.json({ items: page.items, nextCursor: page.nextCursor, bookings: page.items });
   });
 
-  /** Issue #31: the signed-in wallet's own escrow timeline, newest first.
-   * Only bookings where the wallet is a client or the provider are read -- a
-   * stranger to a booking sees no events for it. */
-  app.get("/me/events", requirePactlyAuth, async (c) => {
+  /** Issue #31 / #332: the signed-in wallet's own escrow timeline, newest first,
+   * cursor-paginated. Only bookings where the wallet is a client or the
+   * provider are read -- a stranger to a booking sees no events for it. */
+  app.get("/me/events", requireAuth, async (c) => {
     const walletAddress = c.get("walletAddress");
-    const clientBookings = await listBookingsForClient(db, walletAddress);
-    let providerBookings: Array<{ id: string }> = [];
-    try {
-      providerBookings = await listBookingsForProvider(db, walletAddress);
-    } catch (error) {
-      if (!(error instanceof NotAProviderError)) throw error;
-    }
-    const bookingIds = [...new Set([...clientBookings, ...providerBookings].map((booking) => booking.id))];
-    const events = await listEscrowEventsForParties(db, walletAddress, bookingIds);
-    return c.json({ events });
+    const pagination = parsePaginationParams(c.req.query("limit"), c.req.query("cursor"));
+    const scope = `me:events:${walletAddress}`;
+    const after = pagination.cursor
+      ? decodeCursor(pagination.cursor, scope, isTimestampIdCursorKey)
+      : undefined;
+    const { rows, hasMore } = await listEscrowEventsForWalletPage(db, walletAddress, {
+      limit: pagination.limit,
+      after,
+    });
+    const last = rows.at(-1);
+    const nextCursor =
+      hasMore && last ? encodeCursor(scope, { ts: last.createdAt, id: last.id }) : null;
+    return c.json({ items: rows, nextCursor, events: rows });
   });
 
   // Issue #277: server-sent events. EventSource cannot send an Authorization
@@ -2982,13 +3030,13 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   });
 
   // Issue #278: notification preferences and signed unsubscribe link.
-  app.get("/me/notifications/preferences", requirePactlyAuth, async (c) => {
+  app.get("/me/notifications/preferences", requireAuth, async (c) => {
     return c.json(await getNotificationPreferences(db, c.get("walletAddress")));
   });
-  app.get("/me/notification-preferences", requirePactlyAuth, async (c) => {
+  app.get("/me/notification-preferences", requireAuth, async (c) => {
     return c.json(await getNotificationPreferences(db, c.get("walletAddress")));
   });
-  app.put("/me/notifications/preferences", requirePactlyAuth, async (c) => {
+  app.put("/me/notifications/preferences", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const kind = typeof body?.kind === "string" ? body.kind : undefined;
     const enabled = typeof body?.enabled === "boolean" ? body.enabled : undefined;
@@ -3005,7 +3053,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       throw error;
     }
   });
-  app.put("/me/notification-preferences", requirePactlyAuth, async (c) => {
+  app.put("/me/notification-preferences", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const kind = typeof body?.kind === "string" ? body.kind : undefined;
     const enabled = typeof body?.enabled === "boolean" ? body.enabled : undefined;
@@ -3039,7 +3087,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   /** Issue #67: the signed-in shop downloads its own bookings as CSV for a
    * from/to range. An inverted range is a `400 INVALID_RANGE`; another
    * shop's bookings are never read. */
-  app.get("/me/provider/bookings/export", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/bookings/export", requireAuth, async (c) => {
     let range;
     try {
       range = parseExportRange(c.req.query("from"), c.req.query("to"));
@@ -3050,7 +3098,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       throw error;
     }
     try {
-      const { csv, fileName } = await exportProviderBookings(db, c.get("walletAddress"), range);
+      const { csv, fileName } = await exportProviderBookings(db, c.get("walletAddress"), range, clock.nowSeconds());
       return c.body(csv, 200, {
         "content-type": "text/csv; charset=utf-8",
         "content-disposition": `attachment; filename="${fileName}"`,
@@ -3090,14 +3138,14 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
     throw error;
   }
-  app.get("/me/provider/staff", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/staff", requireAuth, async (c) => {
     try {
       return c.json({ staff: await listOwnStaff(db, c.get("walletAddress")) });
     } catch (error) {
       return staffErrorResponse(error, c);
     }
   });
-  app.post("/me/provider/staff", requirePactlyAuth, async (c) => {
+  app.post("/me/provider/staff", requireAuth, async (c) => {
     try {
       const body = await c.req.json().catch(() => undefined);
       return c.json({ staff: await createStaff(db, c.get("walletAddress"), body) }, 201);
@@ -3105,7 +3153,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return staffErrorResponse(error, c);
     }
   });
-  app.patch("/me/provider/staff/:id", requirePactlyAuth, async (c) => {
+  app.patch("/me/provider/staff/:id", requireAuth, async (c) => {
     try {
       const body = await c.req.json().catch(() => undefined);
       return c.json(await updateStaff(db, c.get("walletAddress"), c.req.param("id") ?? "", body));
@@ -3113,7 +3161,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return staffErrorResponse(error, c);
     }
   });
-  app.put("/me/provider/staff/:id/availability", requirePactlyAuth, async (c) => {
+  app.put("/me/provider/staff/:id/availability", requireAuth, async (c) => {
     try {
       const body = await c.req.json().catch(() => undefined);
       return c.json({ staff: await setStaffAvailability(db, c.get("walletAddress"), c.req.param("id") ?? "", body?.slots) });
@@ -3121,16 +3169,23 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       return staffErrorResponse(error, c);
     }
   });
-  app.get("/me/staff/bookings", requirePactlyAuth, async (c) => {
+  app.get("/me/staff/bookings", requireAuth, async (c) => {
     return c.json({ bookings: await listBookingsForStaffWallet(db, c.get("walletAddress")) });
   });
 
-  app.get("/me/provider/bookings", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/bookings", requireAuth, async (c) => {
     const walletAddress = c.get("walletAddress");
+    const pagination = parsePaginationParams(c.req.query("limit"), c.req.query("cursor"));
     try {
-      const bookingsList = await listBookingsForProvider(db, walletAddress, undefined, c.req.query("staffId") || undefined);
+      const page = await listBookingsForProviderPage(
+        db,
+        walletAddress,
+        pagination,
+        clock.nowSeconds(),
+        c.req.query("staffId") || undefined,
+      );
       const trustline = await getProviderTrustlineStatus(walletAddress, usdcTrustlineDeps);
-      return c.json({ bookings: bookingsList, trustline });
+      return c.json({ items: page.items, nextCursor: page.nextCursor, bookings: page.items, trustline });
     } catch (error) {
       if (error instanceof NotAProviderError) {
         return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
@@ -3213,7 +3268,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     return undefined;
   }
 
-  app.post("/me/provider/anchor/challenge", requirePactlyAuth, async (c) => {
+  app.post("/me/provider/anchor/challenge", requireAuth, async (c) => {
     try {
       return c.json(await beginCashOutAnchorAuth(db, c.get("walletAddress"), cashOutDeps));
     } catch (error) {
@@ -3223,7 +3278,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/me/provider/anchor/verify", requirePactlyAuth, async (c) => {
+  app.post("/me/provider/anchor/verify", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const signedXdr = typeof body?.signedXdr === "string" ? body.signedXdr : "";
     if (!signedXdr) {
@@ -3239,7 +3294,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.get("/me/provider/cash-out/balance", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/cash-out/balance", requireAuth, async (c) => {
     try {
       return c.json(await getCashOutBalance(db, c.get("walletAddress"), cashOutDeps));
     } catch (error) {
@@ -3249,7 +3304,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.get("/me/provider/cash-outs", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/cash-outs", requireAuth, async (c) => {
     try {
       return c.json({ cashOuts: await listCashOuts(db, c.get("walletAddress")) });
     } catch (error) {
@@ -3259,7 +3314,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/me/provider/cash-out", requirePactlyAuth, idempotency, async (c) => {
+  app.post("/me/provider/cash-out", requireAuth, idempotency, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const amount = typeof body?.amount === "string" ? body.amount.trim() : "";
     if (!amount) {
@@ -3279,7 +3334,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // before `/:id` so the literal `/identity` route is never shadowed.
   // ---------------------------------------------------------------------
 
-  app.get("/me/provider/cash-out/identity", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/cash-out/identity", requireAuth, async (c) => {
     try {
       const token = await requireFreshAnchorJwt(db, c.get("walletAddress"), cashOutDeps);
       const customer = await readCustomer({ token, account: c.get("walletAddress") }, { fetchImpl: cashOutDeps.fetchImpl });
@@ -3291,7 +3346,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/me/provider/cash-out/identity", requirePactlyAuth, idempotency, async (c) => {
+  app.post("/me/provider/cash-out/identity", requireAuth, idempotency, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const amount = typeof body?.amount === "string" ? body.amount.trim() : "";
     const fields = typeof body?.fields === "object" && body.fields !== null ? (body.fields as Record<string, string>) : {};
@@ -3313,7 +3368,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/me/provider/cash-out/:id/submit", requirePactlyAuth, idempotency, async (c) => {
+  app.post("/me/provider/cash-out/:id/submit", requireAuth, idempotency, async (c) => {
     const id = c.req.param("id");
     const body = await c.req.json().catch(() => undefined);
     const signedXdr = typeof body?.signedXdr === "string" ? body.signedXdr : "";
@@ -3332,7 +3387,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.get("/me/provider/cash-out/:id", requirePactlyAuth, async (c) => {
+  app.get("/me/provider/cash-out/:id", requireAuth, async (c) => {
     const id = c.req.param("id");
     if (!id) {
       return c.json({ code: "invalid_request", message: "cash-out id is required." }, 400);
@@ -3363,7 +3418,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       if (!row.paymentBuiltHash || row.paymentTxHash || row.status === "paid_out") {
         return c.json({ code: "CASH_OUT_STATE", message: "No cash-out transfer is waiting for confirmation." }, 409);
       }
-      const now = Math.floor(Date.now() / 1000);
+      const now = clock.nowSeconds();
       if (!claimCashOutReconcileSync(db, id, now)) {
         c.header("Retry-After", "15");
         return c.json(
@@ -3388,8 +3443,8 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       throw error;
     }
   }
-  app.post("/me/provider/cash-out/:id/reconcile", requirePactlyAuth, handleCashOutReconcile);
-  app.post("/me/provider/cash-out/:id/check", requirePactlyAuth, handleCashOutReconcile);
+  app.post("/me/provider/cash-out/:id/reconcile", requireAuth, handleCashOutReconcile);
+  app.post("/me/provider/cash-out/:id/check", requireAuth, handleCashOutReconcile);
 
   // ---------------------------------------------------------------------
   // Story 3.6: appointment completion, release and resolution. Every
@@ -3400,7 +3455,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // `escrowErrorResponse` helper Story 3.4 already defined above.
   // ---------------------------------------------------------------------
 
-  app.post("/bookings/:id/complete", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/complete", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -3429,13 +3484,13 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   /** A shop declines an unlocked hold on its own slot. The slot is free
    * again and the client's views report the hold as declined. */
-  app.post("/bookings/:id/decline", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/decline", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     try {
-      await declineHold(db, bookingId, c.get("walletAddress"));
+      await declineHold(db, bookingId, c.get("walletAddress"), clock.nowSeconds());
       // The change is already complete: a failing mail transport must not
       // turn it into an error.
       await notifyBooking(db, emailTransport, "booking-cancelled", bookingId).catch((error: unknown) => {
@@ -3453,7 +3508,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/bookings/:id/approve", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/approve", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -3480,7 +3535,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/bookings/:id/release", requirePactlyAuth, requireFreshAssertion, idempotency, async (c) => {
+  app.post("/bookings/:id/release", requireAuth, requireAssertion, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -3516,7 +3571,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * whitelist (Story 3.6 review round), so an unknown reason *or* one that
    * belongs to the other role never reaches the adapter, both surfacing as
    * the identical `400 INVALID_REASON`. */
-  app.post("/bookings/:id/dispute", requirePactlyAuth, requireFreshAssertion, idempotency, async (c) => {
+  app.post("/bookings/:id/dispute", requireAuth, requireAssertion, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -3540,7 +3595,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
         c.get("walletAddress"),
         reason as DisputeReason,
         escrowAdapter,
-        undefined,
+        clock.nowSeconds(),
         note,
         evidenceHash,
       );
@@ -3578,9 +3633,9 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * success building an XDR nobody can actually sign as the resolver. */
   app.post(
     "/admin/bookings/:id/resolve",
-    requirePactlyAuth,
+    requireAuth,
     requireAdmin,
-    requireFreshAssertion,
+    requireAssertion,
     idempotency,
     async (c) => {
     const bookingId = c.req.param("id");
@@ -3634,6 +3689,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
         escrowAdapter,
         { adminWallet: c.get("walletAddress"), reason },
         split,
+        clock,
       );
       return c.json(result);
     } catch (error) {
@@ -3659,14 +3715,15 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * Boundaries: "The admin may pick either outcome"). Any admin wallet may
    * view this, whether or not it is also the dispute resolver -- only
    * `/admin/bookings/:id/resolve` itself needs that stricter check. */
-  app.get("/admin/disputes", requirePactlyAuth, requireAdmin, async (c) => {
-    const [disputes, pending] = await Promise.all([listOpenDisputes(db), listPendingDisputes(db)]);
-    return c.json({ disputes, pending });
+  app.get("/admin/disputes", requireAuth, requireAdmin, async (c) => {
+    const pagination = parsePaginationParams(c.req.query("limit"), c.req.query("cursor"));
+    const [page, pending] = await Promise.all([listOpenDisputesPage(db, pagination), listPendingDisputes(db)]);
+    return c.json({ items: page.items, nextCursor: page.nextCursor, disputes: page.items, pending });
   });
 
   /** Issue #248: the open reconciler anomalies, with filters. Any admin may
    * read them; an acknowledgement is recorded in `admin_decision_audit`. */
-  app.get("/admin/escrow-anomalies", requirePactlyAuth, requireAdmin, async (c) => {
+  app.get("/admin/escrow-anomalies", requireAuth, requireAdmin, async (c) => {
     const stateParam = c.req.query("state");
     const state = stateParam === "all" || stateParam === "resolved" ? stateParam : "open";
     const kind = c.req.query("kind") || undefined;
@@ -3675,7 +3732,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     return c.json({ anomalies });
   });
 
-  app.post("/admin/escrow-anomalies/:id/acknowledge", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/escrow-anomalies/:id/acknowledge", requireAuth, requireAdmin, async (c) => {
     const id = c.req.param("id") ?? "";
     const anomaly = await getEscrowAnomaly(db, id);
     if (!anomaly) {
@@ -3684,13 +3741,14 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const note = typeof body?.note === "string" ? body.note.trim() : "";
     const adminWallet = c.get("walletAddress");
-    await acknowledgeEscrowAnomaly(db, id, adminWallet, note.length > 0 ? note : null, Date.now());
+    const nowMs = clock.nowMs();
+    await acknowledgeEscrowAnomaly(db, id, adminWallet, note.length > 0 ? note : null, nowMs);
     insertAdminDecisionAuditSync(db, {
       adminWallet,
       action: "acknowledge-anomaly",
       targetId: id,
       reason: note.length > 0 ? note : null,
-      decidedAt: Date.now(),
+      decidedAt: nowMs,
     });
     return c.json({ acknowledged: true });
   });
@@ -3698,9 +3756,9 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   /** Issue #246: conflicted bookings, with the booking that holds the same
    * slot beside them, so an admin can start a refund through the existing
    * dispute path. */
-  app.get("/admin/bookings/conflicts", requirePactlyAuth, requireAdmin, async (c) => {
+  app.get("/admin/bookings/conflicts", requireAuth, requireAdmin, async (c) => {
     const conflicts = await listConflictedBookings(db);
-    const now = Math.floor(Date.now() / 1000);
+    const now = clock.nowSeconds();
     return c.json({
       conflicts: conflicts.map((booking) => ({
         bookingId: booking.id,
@@ -3721,20 +3779,33 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // any admin wallet may decide an application.
   // ---------------------------------------------------------------------
 
-  app.get("/admin/applications", requirePactlyAuth, requireAdmin, async (c) => {
-    return c.json({ applications: await listPendingApplications(db) });
+  app.get("/admin/applications", requireAuth, requireAdmin, async (c) => {
+    const pagination = parsePaginationParams(c.req.query("limit"), c.req.query("cursor"));
+    const page = await listPendingApplicationsPage(db, pagination);
+    return c.json({ items: page.items, nextCursor: page.nextCursor, applications: page.items });
   });
 
-  app.get("/admin/audit", requirePactlyAuth, requireAdmin, async (c) => {
-    const rows = await listAdminDecisionAudit(db);
-    return c.json({ audit: rows });
+  app.get("/admin/audit", requireAuth, requireAdmin, async (c) => {
+    const pagination = parsePaginationParams(c.req.query("limit"), c.req.query("cursor"));
+    const scope = "admin:audit";
+    const after = pagination.cursor
+      ? decodeCursor(pagination.cursor, scope, isTimestampIdCursorKey)
+      : undefined;
+    const { rows, hasMore } = await listAdminDecisionAuditPage(db, {
+      limit: pagination.limit,
+      after,
+    });
+    const last = rows.at(-1);
+    const nextCursor =
+      hasMore && last ? encodeCursor(scope, { ts: last.decidedAt, id: last.id }) : null;
+    return c.json({ items: rows, nextCursor, audit: rows });
   });
 
   // ---------------------------------------------------------------------
   // Issue #280: admin operations -- stuck bookings and failed submissions.
   // No action below moves funds or builds a transaction for a user.
   // ---------------------------------------------------------------------
-  app.get("/admin/operations", requirePactlyAuth, requireAdmin, async (c) => {
+  app.get("/admin/operations", requireAuth, requireAdmin, async (c) => {
     const causeRaw = c.req.query("cause");
     if (causeRaw && !(OPERATIONS_CAUSES as readonly string[]).includes(causeRaw)) {
       return c.json({ code: "INVALID_CAUSE", message: `cause must be one of ${OPERATIONS_CAUSES.join(", ")}.` }, 400);
@@ -3750,7 +3821,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     return c.json(view);
   });
 
-  app.post("/admin/operations/bookings/:id/reconcile", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/operations/bookings/:id/reconcile", requireAuth, requireAdmin, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     const body = await c.req.json().catch(() => ({}));
@@ -3772,7 +3843,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/admin/operations/bookings/:id/recheck-submission", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/operations/bookings/:id/recheck-submission", requireAuth, requireAdmin, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     const body = await c.req.json().catch(() => ({}));
@@ -3794,7 +3865,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/admin/operations/bookings/:id/release-hold", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/operations/bookings/:id/release-hold", requireAuth, requireAdmin, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     const body = await c.req.json().catch(() => ({}));
@@ -3814,7 +3885,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/admin/operations/anomalies/:id/acknowledge", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/operations/anomalies/:id/acknowledge", requireAuth, requireAdmin, async (c) => {
     const anomalyId = c.req.param("id");
     if (!anomalyId) return c.json({ code: "invalid_request", message: "anomaly id is required." }, 400);
     const body = await c.req.json().catch(() => ({}));
@@ -3831,7 +3902,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   /** Issue #249: one-off duplicate balance payment audit for pre-existing
    * affected bookings. */
-  app.get("/admin/balance-payments/duplicates", requirePactlyAuth, requireAdmin, async (c) => {
+  app.get("/admin/balance-payments/duplicates", requireAuth, requireAdmin, async (c) => {
     try {
       return c.json({ duplicates: await findDuplicateBalancePayments(db, options.duplicateBalancePaymentDeps) });
     } catch (error) {
@@ -3845,13 +3916,13 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   /** The newest link of the audit chain. Noting it down somewhere outside this
    * database is what later reveals a log that was cut short or replaced
    * (`npm run -w backend audit:verify -- --expect <seq>:<hash>`). */
-  app.get("/admin/audit/head", requirePactlyAuth, requireAdmin, async (c) => {
+  app.get("/admin/audit/head", requireAuth, requireAdmin, async (c) => {
     return c.json({ head: (await getAuditHead(db)) ?? null });
   });
 
   /** One booking's full audit trail, oldest first. A cancelled hold's booking
    * row is gone, but its entries are not, so an unknown id is an empty list. */
-  app.get("/admin/bookings/:id/audit", requirePactlyAuth, requireAdmin, async (c) => {
+  app.get("/admin/bookings/:id/audit", requireAuth, requireAdmin, async (c) => {
     const { rows, nextAfter } = await auditTrailPage(c, c.req.param("id") ?? "");
     return c.json({ entries: rows.map((row) => ({ ...row, detail: JSON.parse(row.detail) as unknown })), nextAfter });
   });
@@ -3859,7 +3930,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   /** What a party may see of the same trail: what happened and when, by which
    * side, and the public transaction. Never a wallet, a request id or a
    * detail. */
-  app.get("/bookings/:id/audit", requirePactlyAuth, async (c) => {
+  app.get("/bookings/:id/audit", requireAuth, async (c) => {
     const bookingId = c.req.param("id") ?? "";
     try {
       await getBookingForClientOrProvider(db, bookingId, c.get("walletAddress"));
@@ -3885,11 +3956,11 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // Issue #264: every background job's lease and history -- registered
   // jobs that have never run are listed too, and rows left by a job since
   // removed from the code are flagged `registered: false`.
-  app.get("/admin/jobs", requirePactlyAuth, requireAdmin, (c) => {
-    return c.json({ jobs: listJobStatus(db, JOB_NAMES) });
+  app.get("/admin/jobs", requireAuth, requireAdmin, (c) => {
+    return c.json({ jobs: listJobStatus(db, JOB_NAMES, clock.nowMs()) });
   });
 
-  app.post("/admin/applications/:id/decide", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/applications/:id/decide", requireAuth, requireAdmin, async (c) => {
     const id = c.req.param("id");
     if (!id) {
       return c.json({ code: "invalid_request", message: "application id is required." }, 400);
@@ -3906,7 +3977,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
         outcome,
         c.get("walletAddress"),
         typeof body?.reason === "string" ? body.reason : undefined,
-        { usdcTrustline: usdcTrustlineDeps },
+        { usdcTrustline: usdcTrustlineDeps, clock },
       );
       return c.json({ application });
     } catch (error) {
@@ -3936,7 +4007,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   /** Admin-only note on a pending application. Body `{ note }`; an empty
    * or null note clears it. Non-admins get `requireAdmin`'s `404 NOT_ADMIN`
    * and never see a note. */
-  app.put("/admin/applications/:id/note", requirePactlyAuth, requireAdmin, async (c) => {
+  app.put("/admin/applications/:id/note", requireAuth, requireAdmin, async (c) => {
     const id = c.req.param("id");
     if (!id) {
       return c.json({ code: "invalid_request", message: "application id is required." }, 400);
@@ -3969,7 +4040,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // audit chain records who did it and when; the reason stays on the profile.
   // ---------------------------------------------------------------------
 
-  app.get("/admin/review-reports", requirePactlyAuth, requireAdmin, async (c) => {
+  app.get("/admin/review-reports", requireAuth, requireAdmin, async (c) => {
     const limit = Number(c.req.query("limit") ?? "50");
     const offset = Number(c.req.query("offset") ?? "0");
     return c.json({
@@ -3980,7 +4051,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     });
   });
 
-  app.post("/admin/reviews/:id/hide", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/reviews/:id/hide", requireAuth, requireAdmin, async (c) => {
     const reviewId = c.req.param("id");
     if (!reviewId) {
       return c.json({ code: "invalid_request", message: "review id is required." }, 400);
@@ -4000,7 +4071,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/admin/reviews/:id/unhide", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/reviews/:id/unhide", requireAuth, requireAdmin, async (c) => {
     const reviewId = c.req.param("id");
     if (!reviewId) {
       return c.json({ code: "invalid_request", message: "review id is required." }, 400);
@@ -4016,14 +4087,20 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/admin/providers/:id/suspend", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/providers/:id/suspend", requireAuth, requireAdmin, async (c) => {
     const id = c.req.param("id");
     if (!id) {
       return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
     }
     const body = await c.req.json().catch(() => undefined);
     try {
-      const profile = await suspendProviderProfile(db, id, typeof body?.reason === "string" ? body.reason : "", c.get("walletAddress"));
+      const profile = await suspendProviderProfile(
+        db,
+        id,
+        typeof body?.reason === "string" ? body.reason : "",
+        c.get("walletAddress"),
+        clock.nowMs(),
+      );
       return c.json({ profile });
     } catch (error) {
       if (error instanceof ProviderNotFoundError) {
@@ -4039,7 +4116,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     }
   });
 
-  app.post("/admin/providers/:id/unsuspend", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/providers/:id/unsuspend", requireAuth, requireAdmin, async (c) => {
     const id = c.req.param("id");
     if (!id) {
       return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
@@ -4080,7 +4157,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     };
   }
 
-  app.post("/bookings/:id/balance/pay", requirePactlyAuth, idempotency, async (c) => {
+  app.post("/bookings/:id/balance/pay", requireAuth, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4122,7 +4199,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       if (booking.balanceState !== "unpaid" || !booking.balancePaymentBuiltHash) {
         return c.json({ code: "BOOKING_STATE", message: "No balance payment is waiting for confirmation." }, 409);
       }
-      const now = Math.floor(Date.now() / 1000);
+      const now = clock.nowSeconds();
       if (!claimBalanceReconcileSync(db, bookingId, now)) {
         c.header("Retry-After", "15");
         return c.json(
@@ -4139,10 +4216,10 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       throw error;
     }
   }
-  app.post("/bookings/:id/balance/reconcile", requirePactlyAuth, handleBalanceReconcile);
-  app.post("/bookings/:id/balance/check", requirePactlyAuth, handleBalanceReconcile);
+  app.post("/bookings/:id/balance/reconcile", requireAuth, handleBalanceReconcile);
+  app.post("/bookings/:id/balance/check", requireAuth, handleBalanceReconcile);
 
-  app.post("/bookings/:id/balance/submit", requirePactlyAuth, idempotency, async (c) => {
+  app.post("/bookings/:id/balance/submit", requireAuth, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4156,7 +4233,14 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       if (!signedXdr) {
         return c.json({ code: "invalid_request", message: "signedXdr is required." }, 400);
       }
-      const result = await submitBalancePayment(db, bookingId, c.get("walletAddress"), signedXdr, submitBalancePaymentDeps);
+      const result = await submitBalancePayment(
+        db,
+        bookingId,
+        c.get("walletAddress"),
+        signedXdr,
+        submitBalancePaymentDeps,
+        clock.nowSeconds(),
+      );
       return c.json(result);
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -4255,7 +4339,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * passkey assertion (`requireFreshAssertion`) and idempotency key protect
    * the money action.
    */
-  app.post("/bookings/:id/balance/swap", requirePactlyAuth, requireFreshAssertion, idempotency, async (c) => {
+  app.post("/bookings/:id/balance/swap", requireAuth, requireAssertion, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4294,7 +4378,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * each would need. Native XLM keeps the minimum reserve back and open
    * offers' selling liabilities are deducted; the destination USDC and
    * assets with nothing spendable are omitted. */
-  app.get("/bookings/:id/balance/swap/convertible-assets", requirePactlyAuth, async (c) => {
+  app.get("/bookings/:id/balance/swap/convertible-assets", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4320,7 +4404,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * be expired (`409 SWAP_QUOTE_EXPIRED`) and the envelope hash must match
    * the built swap. A failed path moves no funds and clears the stale quote
    * so the client can request a new one. */
-  app.post("/bookings/:id/balance/swap/submit", requirePactlyAuth, idempotency, async (c) => {
+  app.post("/bookings/:id/balance/swap/submit", requireAuth, idempotency, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4346,7 +4430,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * profile) calling this on someone else's booking gets the same
    * `404 BOOKING_NOT_FOUND` every other ownership check in this file
    * gives. */
-  app.post("/bookings/:id/balance/mark-cash", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/balance/mark-cash", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4371,14 +4455,14 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   /** Issue #147: the booking's own client changes their intake answers while
    * the booking is still a hold. Body: `{ answers: { [questionId]: string } }`.
    * Another client's booking is the same `404` every ownership check gives. */
-  app.put("/bookings/:id/intake", requirePactlyAuth, async (c) => {
+  app.put("/bookings/:id/intake", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     const body = await c.req.json().catch(() => undefined);
     try {
-      const intakeAnswers = await updateIntakeAnswers(db, bookingId, c.get("walletAddress"), body?.answers);
+      const intakeAnswers = await updateIntakeAnswers(db, bookingId, c.get("walletAddress"), body?.answers, clock.nowSeconds());
       return c.json({ intakeAnswers });
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -4403,14 +4487,14 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   /** Issue #149: the shop corrects a cancelled booking's recorded in-person
    * balance, once. Body: `{ amount: "<integer string, smallest unit>" }`.
    * The old figure is kept and returned as `replaced`. */
-  app.post("/bookings/:id/balance/in-person/correct", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/balance/in-person/correct", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     const body = await c.req.json().catch(() => undefined);
     try {
-      const inPersonBalance = await correctInPersonBalance(db, bookingId, c.get("walletAddress"), body?.amount);
+      const inPersonBalance = await correctInPersonBalance(db, bookingId, c.get("walletAddress"), body?.amount, clock.nowSeconds());
       return c.json({ inPersonBalance });
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
@@ -4431,13 +4515,13 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * after the appointment start. A client (or anyone else with no provider
    * profile) calling this on someone else's booking gets the same
    * `404 BOOKING_NOT_FOUND` every other ownership check in this file gives. */
-  app.post("/bookings/:id/arrived", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/arrived", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
     }
     try {
-      const now = Math.floor(Date.now() / 1000);
+      const now = clock.nowSeconds();
       await markArrived(db, bookingId, c.get("walletAddress"), now);
       return c.json({ ok: true });
     } catch (error) {
@@ -4456,7 +4540,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // category or hide/show an existing one.
   // ---------------------------------------------------------------------
 
-  app.post("/admin/categories", requirePactlyAuth, requireAdmin, async (c) => {
+  app.post("/admin/categories", requireAuth, requireAdmin, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const name = typeof body?.name === "string" ? body.name.trim() : "";
     const slug = typeof body?.slug === "string" ? body.slug.trim() : "";
@@ -4479,13 +4563,14 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
         role: "admin",
         action: "admin.create-category",
         target: { type: "category", id },
+        createdAt: clock.nowMs(),
       });
     });
     // Return the category we just created
     return c.json({ category: { id, name, slug, visible: true, parentCategoryId: null } }, 201);
   });
 
-  app.patch("/admin/categories/:id/visibility", requirePactlyAuth, requireAdmin, async (c) => {
+  app.patch("/admin/categories/:id/visibility", requireAuth, requireAdmin, async (c) => {
     const id = c.req.param("id");
     if (!id) {
       return c.json({ code: "invalid_request", message: "category id is required." }, 400);
@@ -4509,6 +4594,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
         role: "admin",
         action: visible ? "admin.show-category" : "admin.hide-category",
         target: { type: "category", id },
+        createdAt: clock.nowMs(),
       });
     });
     const updated = await getCategoryById(db, id);
@@ -4521,7 +4607,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   /** A signed-in client submits a report against an approved shop. Rate
    * limited to once per day per shop. */
-  app.post("/providers/:id/report", requirePactlyAuth, async (c) => {
+  app.post("/providers/:id/report", requireAuth, async (c) => {
     const providerProfileId = c.req.param("id");
     if (!providerProfileId) {
       return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
@@ -4530,7 +4616,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     const reason = typeof body?.reason === "string" ? body.reason : "";
 
     try {
-      const now = Math.floor(Date.now() / 1000);
+      const now = clock.nowSeconds();
       const result = await submitShopReport(
         db,
         {
@@ -4560,14 +4646,14 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // ---------------------------------------------------------------------
 
   /** A signed-in client saves an approved shop. Idempotent. */
-  app.post("/providers/:id/save", requirePactlyAuth, async (c) => {
+  app.post("/providers/:id/save", requireAuth, async (c) => {
     const providerProfileId = c.req.param("id");
     if (!providerProfileId) {
       return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
     }
 
     try {
-      const now = Math.floor(Date.now() / 1000);
+      const now = clock.nowSeconds();
       const result = await saveShop(db, c.get("walletAddress"), providerProfileId, now);
       return c.json(result, 201);
     } catch (error) {
@@ -4582,7 +4668,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   });
 
   /** A signed-in client unsaves a shop. */
-  app.delete("/providers/:id/save", requirePactlyAuth, async (c) => {
+  app.delete("/providers/:id/save", requireAuth, async (c) => {
     const providerProfileId = c.req.param("id");
     if (!providerProfileId) {
       return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
@@ -4593,7 +4679,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   });
 
   /** Check if a shop is saved by the signed-in client. */
-  app.get("/providers/:id/saved", requirePactlyAuth, async (c) => {
+  app.get("/providers/:id/saved", requireAuth, async (c) => {
     const providerProfileId = c.req.param("id");
     if (!providerProfileId) {
       return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
@@ -4604,20 +4690,21 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   });
 
   /** List all saved shops for the signed-in client. */
-  app.get("/me/saved-shops", requirePactlyAuth, async (c) => {
+  app.get("/me/saved-shops", requireAuth, async (c) => {
     const shops = await getSavedShopsForClient(db, c.get("walletAddress"));
     return c.json({ shops });
   });
 
-  /** Admins list all shop reports, newest first. */
-  app.get("/admin/shop-reports", requirePactlyAuth, requireAdmin, async (c) => {
-    const reports = await getShopReportsForAdmin(db);
-    return c.json({ reports });
+  /** Admins list all shop reports, newest first, cursor-paginated. */
+  app.get("/admin/shop-reports", requireAuth, requireAdmin, async (c) => {
+    const pagination = parsePaginationParams(c.req.query("limit"), c.req.query("cursor"));
+    const page = await getShopReportsForAdminPage(db, pagination);
+    return c.json({ items: page.items, nextCursor: page.nextCursor, reports: page.items });
   });
 
   /** Story 3.8: get the private note on a booking. Visible only to the
    * booking's owner and the shop. */
-  app.get("/bookings/:id/note", requirePactlyAuth, async (c) => {
+  app.get("/bookings/:id/note", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4636,7 +4723,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   /** Story 3.8: set/update the private note on a booking (up to 500 chars).
    * An empty note clears the previous note. Only the booking's client
    * can set the note. */
-  app.post("/bookings/:id/note", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/note", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4665,7 +4752,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   /** Issue #77: get the shop's late note on a locked booking. Visible to
    * the booking's client and provider, never on the public profile. */
-  app.get("/bookings/:id/late-note", requirePactlyAuth, async (c) => {
+  app.get("/bookings/:id/late-note", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4683,7 +4770,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
 
   /** Issue #77: set or clear the shop's late note on a locked booking.
    * Only the booking's provider may set it. Note is up to 140 characters. */
-  app.post("/bookings/:id/late-note", requirePactlyAuth, async (c) => {
+  app.post("/bookings/:id/late-note", requireAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
       return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
@@ -4713,7 +4800,7 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   // Issue #364: verified email addresses, unsubscribe links and the
   // bounce/complaint webhook.
   // ---------------------------------------------------------------------
-  app.post("/me/email/verification", requirePactlyAuth, async (c) => {
+  app.post("/me/email/verification", requireAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     const email = typeof body?.email === "string" ? body.email : "";
     const locale = typeof body?.locale === "string" ? body.locale : undefined;
@@ -4814,12 +4901,12 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   app.post("/webhooks/email/bounce", emailWebhookHandler);
   app.post("/webhooks/email/complaint", emailWebhookHandler);
 
-  app.get("/me/email/notices", requirePactlyAuth, async (c) => {
+  app.get("/me/email/notices", requireAuth, async (c) => {
     const notices = await listEmailNotices(db, c.get("walletAddress"));
     return c.json({ notices });
   });
 
-  app.post("/me/email/notices/:id/ack", requirePactlyAuth, async (c) => {
+  app.post("/me/email/notices/:id/ack", requireAuth, async (c) => {
     const id = c.req.param("id");
     if (!id) return c.json({ code: "invalid_request", message: "notice id is required." }, 400);
     const ok = await acknowledgeEmailNotice(db, c.get("walletAddress"), id);

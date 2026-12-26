@@ -9,6 +9,7 @@
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
 
 import type { AnchorFetchLike } from "../anchor/http.js";
+import type { Clock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { runReconcilerOnce } from "../escrow/trustless-work/reconciler.js";
 import { pollAnchorTransfersOnce } from "../services/anchorPoller.js";
@@ -98,6 +99,7 @@ export const PAYMENT_RECONCILER_INTERVAL_MS = 15_000;
 
 export interface JobRegistryDeps {
   db: Db;
+  clock: Clock;
   log: (message: string) => void;
   listEscrows: (params: ListEscrowsParams) => Promise<ListEscrowsResponse>;
   reconcilerConfigComplete: () => boolean;
@@ -148,7 +150,7 @@ function definition(name: JobName, intervalMs: number, timeoutMs: number, run: J
  * while its config is incomplete), the hold-expiry double-sale sweep, and
  * the anchor poll for open deposits and cash-outs. */
 export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
-  const { db, log } = deps;
+  const { db, clock, log } = deps;
   let warnedConfigIncomplete = false;
 
   const reconciler = definition("reconciler", deps.reconcilerIntervalMs ?? RECONCILER_INTERVAL_MS, 60_000, async (context) => {
@@ -171,6 +173,7 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
     }
     const result = await runReconcilerOnce({
       db,
+      clock,
       // The reconciler reads every page from Trustless Work before it
       // writes anything, so checking the lease after each read stops a
       // run that lost its lease before its first write.
@@ -196,15 +199,17 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
   const holdExpiry = definition("hold-expiry", deps.holdExpiryIntervalMs ?? HOLD_EXPIRY_INTERVAL_MS, 30_000, (context) => {
     context.assertNotStopping();
     context.assertLease();
-    expireHolds(db, Math.floor(Date.now() / 1000), log);
-    revokeIdlePactlySessions(db);
+    const nowSeconds = clock.nowSeconds();
+    expireHolds(db, nowSeconds, log);
+    revokeIdlePactlySessions(db, clock.nowMs());
     purgeRotatedRenewals(db);
-    purgeExpiredIdempotencyResponses(db);
+    purgeExpiredIdempotencyResponses(db, nowSeconds);
   });
 
   const anchorPoll = definition("anchor-poll", deps.anchorPollIntervalMs ?? ANCHOR_POLL_INTERVAL_MS, 60_000, async (context) => {
     context.assertLease();
     await pollAnchorTransfersOnce(db, {
+      clock,
       ...(deps.anchorFetch ? { fetchImpl: deps.anchorFetch } : {}),
       ...(deps.now ? { now: deps.now } : {}),
     });
@@ -264,7 +269,7 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
       }
       const summary = await reconcilePendingPaymentsOnce(db, {
         ...(deps.paymentReconcilerDeps ?? {}),
-        now: Math.floor((deps.now?.() ?? Date.now()) / 1000),
+        now: Math.floor((deps.now?.() ?? clock.nowMs()) / 1000),
         log,
       });
       if (summary.bookingsChecked + summary.cashOutsChecked > 0) {

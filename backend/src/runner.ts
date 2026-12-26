@@ -15,9 +15,10 @@
  */
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
 
-import type { AnchorFetchLike } from "./anchor/http.js";
 import type BetterSqlite3 from "better-sqlite3";
 
+import type { AnchorFetchLike } from "./anchor/http.js";
+import { clockFromMsFn, systemClock, type Clock } from "./clock.js";
 import { config } from "./config.js";
 import type { Db } from "./db/client.js";
 import { releaseJobLease } from "./db/jobs.js";
@@ -130,6 +131,10 @@ export interface StartRunnerOptions {
   /** How long past expiry another instance waits before taking a lease
    * over (default 5 s), absorbing clock differences between instances. */
   skewToleranceMs?: number;
+  /** Injectable wall clock -- defaults to {@link systemClock} at this
+   * composition root. */
+  clock?: Clock;
+  /** Legacy epoch-ms callback -- prefer `clock`. */
   now?: () => number;
   random?: () => number;
   /** Issue #263: database upkeep (backups, integrity checks). Only the
@@ -210,21 +215,28 @@ function maintenanceJobs(maintenance: RunnerMaintenanceOptions | undefined, log:
   return jobs;
 }
 
+function runnerClock(options: StartRunnerOptions): Clock {
+  if (options.now) return clockFromMsFn(options.now);
+  if (options.clock) return options.clock;
+  return systemClock;
+}
+
 export interface RunnerHandle {
   /** Stops scheduling and resolves once any job that is running right now
    * has finished, reached its next batch boundary or timed out. Its leases are released. */
   stop: () => Promise<void>;
 }
 
-function resolveJobs(db: Db, options: StartRunnerOptions, log: (message: string) => void): JobDefinition[] {
-  return [...resolveRegistryJobs(db, options, log), ...maintenanceJobs(options.maintenance, log)];
+function resolveJobs(db: Db, options: StartRunnerOptions, clock: Clock, log: (message: string) => void): JobDefinition[] {
+  return [...resolveRegistryJobs(db, options, clock, log), ...maintenanceJobs(options.maintenance, log)];
 }
 
-function resolveRegistryJobs(db: Db, options: StartRunnerOptions, log: (message: string) => void): JobDefinition[] {
+function resolveRegistryJobs(db: Db, options: StartRunnerOptions, clock: Clock, log: (message: string) => void): JobDefinition[] {
   return (
     options.jobs ??
     buildJobRegistry({
       db,
+      clock,
       log,
       listEscrows: options.listEscrows ?? realListEscrows(),
       reconcilerConfigComplete: options.reconcilerConfigComplete ?? defaultTrustlessWorkConfigComplete,
@@ -260,11 +272,11 @@ function resolveRegistryJobs(db: Db, options: StartRunnerOptions, log: (message:
   );
 }
 
-function schedulerOptions(options: StartRunnerOptions, log: (message: string) => void): SchedulerOptions {
+function schedulerOptions(options: StartRunnerOptions, clock: Clock, log: (message: string) => void): SchedulerOptions {
   return {
     owner: options.owner ?? newOwnerId(),
     log,
-    ...(options.now ? { now: options.now } : {}),
+    clock,
     ...(options.random ? { random: options.random } : {}),
     ...(options.leaseMs !== undefined ? { leaseMs: () => options.leaseMs! } : {}),
     ...(options.skewToleranceMs !== undefined ? { skewToleranceMs: options.skewToleranceMs } : {}),
@@ -280,9 +292,10 @@ function schedulerOptions(options: StartRunnerOptions, log: (message: string) =>
  */
 export function startRunner(db: Db, options: StartRunnerOptions = {}): RunnerHandle {
   const log = options.log ?? defaultLog;
-  const jobs = resolveJobs(db, options, log);
+  const clock = runnerClock(options);
+  const jobs = resolveJobs(db, options, clock, log);
   let stopped = false;
-  const scheduler: SchedulerOptions = { ...schedulerOptions(options, log), isStopping: () => stopped };
+  const scheduler: SchedulerOptions = { ...schedulerOptions(options, clock, log), isStopping: () => stopped };
   const timers = new Map<string, NodeJS.Timeout>();
   const running = new Set<Promise<void>>();
 
@@ -354,13 +367,14 @@ export interface RunJobsOnceResult {
  */
 export async function runRunnerTicksOnce(db: Db, options: RunJobsOnceOptions = {}): Promise<RunJobsOnceResult> {
   const log = options.log ?? defaultLog;
-  const jobs = resolveJobs(db, options, log);
-  const scheduler = schedulerOptions(options, log);
-  const clock = options.now ?? Date.now;
-  const deadline = clock() + (options.budgetMs ?? 10_000);
+  const clock = runnerClock(options);
+  const jobs = resolveJobs(db, options, clock, log);
+  const scheduler = schedulerOptions(options, clock, log);
+  const budgetMs = options.budgetMs ?? 10_000;
+  const deadline = clock.nowMs() + budgetMs;
   const result: RunJobsOnceResult = { ran: [], skipped: [] };
   for (const job of jobs) {
-    const remaining = deadline - clock();
+    const remaining = Math.min(budgetMs, deadline - clock.nowMs());
     if (remaining <= 0) {
       result.skipped.push(job.name);
       continue;

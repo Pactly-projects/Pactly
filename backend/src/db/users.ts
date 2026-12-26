@@ -6,6 +6,7 @@
  */
 import { and, eq, lt } from "drizzle-orm";
 
+import { systemClock, type Clock } from "../clock.js";
 import type { Db, DbOrTx } from "./client.js";
 import { passkeyCredentials, users, webauthnChallenges, type WebauthnChallengeKind } from "./schema.js";
 
@@ -125,8 +126,12 @@ export interface InsertWebauthnChallengeInput {
   credentialId?: string;
 }
 
-export async function insertWebauthnChallenge(db: Db, input: InsertWebauthnChallengeInput): Promise<void> {
-  db.delete(webauthnChallenges).where(lt(webauthnChallenges.expiresAt, Date.now())).run();
+export async function insertWebauthnChallenge(
+  db: Db,
+  input: InsertWebauthnChallengeInput,
+  clock: Clock = systemClock,
+): Promise<void> {
+  db.delete(webauthnChallenges).where(lt(webauthnChallenges.expiresAt, clock.nowMs())).run();
   await db.insert(webauthnChallenges).values({
     id: input.id,
     kind: input.kind,

@@ -1,6 +1,8 @@
 import type { Context, Env, Hono, MiddlewareHandler } from "hono";
 import { getConnInfo } from "@hono/node-server/conninfo";
 
+import { systemClock, type Clock } from "../clock.js";
+
 /**
  * Per-IP request limits for the public discovery reads and the signed-in
  * booking routes.
@@ -35,7 +37,14 @@ export interface RateLimitSettings {
   /** Tests inject their own store and clock; production shares
    * {@link defaultRateLimitStore}. */
   store?: RateLimitStore;
+  clock?: Clock;
+  /** Legacy epoch-ms callback; prefer `clock`. */
   now?: () => number;
+}
+
+function rateLimitNowMs(settings: RateLimitSettings): number {
+  if (settings.now) return settings.now();
+  return (settings.clock ?? systemClock).nowMs();
 }
 
 interface Window {
@@ -104,7 +113,7 @@ export function sponsorshipLimit(c: Context, settings: RateLimitSettings, wallet
   const rule = wallet ? settings.sponsorWallet : settings.sponsorDeployment;
   if (!rule) return undefined;
   const key = wallet ? `sponsor-wallet:${wallet}` : `sponsor-deploy:${clientIp(c, settings.trustProxy)}`;
-  const now = (settings.now ?? Date.now)();
+  const now = rateLimitNowMs(settings);
   const window = (settings.store ?? defaultRateLimitStore).hit(key, rule.windowSeconds * 1000, now);
   return window.count > rule.max ? Math.max(1, Math.ceil((window.resetAtMs - now) / 1000)) : undefined;
 }
@@ -115,11 +124,10 @@ function rateLimit(
   settings: RateLimitSettings,
 ): MiddlewareHandler {
   const store = settings.store ?? defaultRateLimitStore;
-  const now = settings.now ?? Date.now;
   const windowMs = rule.windowSeconds * 1000;
 
   return async (c, next) => {
-    const nowMs = now();
+    const nowMs = rateLimitNowMs(settings);
     const key = `${bucket}:${clientIp(c, settings.trustProxy)}`;
     const window = store.hit(key, windowMs, nowMs);
     if (window.count > rule.max) {

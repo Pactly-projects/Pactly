@@ -19,9 +19,14 @@ export const queryKeys = {
   me: {
     provider: (wallet: string | undefined) => ["me", "provider", wallet] as const,
     closedDates: (wallet: string | undefined) => ["me", "provider", "closed-dates", wallet] as const,
-    bookings: (wallet: string | undefined) => ["me", "bookings", wallet] as const,
-    events: (wallet: string | undefined) => ["me", "events", wallet] as const,
-    providerBookings: (wallet: string | undefined) => ["me", "provider", "bookings", wallet] as const,
+    bookings: (wallet: string | undefined, limit?: number) =>
+      limit === undefined ? (["me", "bookings", wallet] as const) : (["me", "bookings", wallet, limit] as const),
+    events: (wallet: string | undefined, limit?: number) =>
+      limit === undefined ? (["me", "events", wallet] as const) : (["me", "events", wallet, limit] as const),
+    providerBookings: (wallet: string | undefined, limit?: number) =>
+      limit === undefined
+        ? (["me", "provider", "bookings", wallet] as const)
+        : (["me", "provider", "bookings", wallet, limit] as const),
     cashOut: (wallet: string | undefined) => ["me", "provider", "cash-out", wallet] as const,
     cashOutBalance: (wallet: string | undefined) =>
       ["me", "provider", "cash-out", wallet, "balance"] as const,
@@ -41,8 +46,12 @@ export const queryKeys = {
   booking: (bookingId: string | undefined, wallet?: string) =>
     ["bookings", bookingId, wallet] as const,
   admin: {
-    disputes: (wallet: string | undefined) => ["admin", "disputes", wallet] as const,
-    applications: (wallet: string | undefined) => ["admin", "applications", wallet] as const,
+    disputes: (wallet: string | undefined, limit?: number) =>
+      limit === undefined ? (["admin", "disputes", wallet] as const) : (["admin", "disputes", wallet, limit] as const),
+    applications: (wallet: string | undefined, limit?: number) =>
+      limit === undefined
+        ? (["admin", "applications", wallet] as const)
+        : (["admin", "applications", wallet, limit] as const),
   },
 } as const;
 

@@ -90,7 +90,7 @@ export function EventsPage() {
     );
   }
 
-  const events = eventsQuery.data?.events ?? [];
+  const events = eventsQuery.items;
 
   return (
     <div className="page">
@@ -134,6 +134,19 @@ export function EventsPage() {
               </div>
             </article>
           ))}
+        </div>
+      )}
+
+      {eventsQuery.hasNextPage && (
+        <div style={{ marginTop: "var(--space-6)", display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="button-ghost"
+            disabled={eventsQuery.isFetchingNextPage}
+            onClick={() => void eventsQuery.fetchNextPage()}
+          >
+            {eventsQuery.isFetchingNextPage ? "Loading more…" : "Load more"}
+          </button>
         </div>
       )}
     </div>

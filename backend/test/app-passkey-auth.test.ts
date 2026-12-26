@@ -13,9 +13,10 @@ import { randomUUID } from "node:crypto";
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 
 import { createApp, type App } from "../src/app.js";
+import { createFakeClock } from "../src/clock.js";
 import { issuePactlyJwt, verifyPactlyJwt } from "../src/auth/challenge.js";
 import { createPactlySession } from "../src/auth/sessions.js";
-import { getPasskeyCredentialById, getUserByWalletAddress, insertWebauthnChallenge } from "../src/db/users.js";
+import { getPasskeyCredentialById, getUserByWalletAddress } from "../src/db/users.js";
 import { FakeAuthenticator } from "./fakeAuthenticator.js";
 import { openTestDatabase, closeDatabase } from "./helpers.js";
 
@@ -120,17 +121,13 @@ test("POST /auth/passkey/register/options returns a ceremony id and discoverable
 test("register/verify: an expired or unknown challenge is 410 CHALLENGE_EXPIRED; a live one with a bad response is 401 PASSKEY_INVALID", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const clock = createFakeClock(1_700_000_000_000);
+    const app = createApp(result.db, { clock });
 
-    const expiredId = randomUUID();
-    await insertWebauthnChallenge(result.db, {
-      id: expiredId,
-      kind: "register",
-      challenge: "stale",
-      userId: randomUUID(),
-      displayName: "Old",
-      expiresAt: Date.now() - 1,
-    });
+    const expiringOptions = await postJson(app, "/auth/passkey/register/options", { displayName: "Old" });
+    const { registrationId: expiredId } = (await expiringOptions.json()) as { registrationId: string };
+    // Advance fake clock past the 5-minute registration challenge TTL.
+    clock.advanceSeconds(5 * 60);
     const expired = await postJson(app, "/auth/passkey/register/verify", { registrationId: expiredId, response: {} });
     assert.equal(expired.status, 410);
     assert.equal(((await expired.json()) as { code: string }).code, "CHALLENGE_EXPIRED");
@@ -218,9 +215,9 @@ test("POST /auth/passkey/login/options returns a ceremony id and username-less r
 test("login/verify: unknown credential is 404 PASSKEY_UNKNOWN; a registered passkey signs in, advances its counter, and cannot replay the ceremony", async () => {
   const result = openTestDatabase();
   try {
-    let now = Date.now();
+    const clock = createFakeClock(1_700_000_000_000);
     const app = createApp(result.db, {
-      passkeyDeps: { now: () => now },
+      clock,
       accountReadyDeps: { fetchImpl: async () => { throw new Error("offline"); } },
     });
     const registered = await registerWithPasskey(app);
@@ -243,7 +240,7 @@ test("login/verify: unknown credential is 404 PASSKEY_UNKNOWN; a registered pass
     assert.equal(login.status, 200, loginText);
     const session = JSON.parse(loginText) as { token: string; walletAddress: string };
     assert.equal(session.walletAddress, registered.walletAddress);
-    assert.equal((await verifyPactlyJwt(session.token)).walletAddress, registered.walletAddress);
+    assert.equal((await verifyPactlyJwt(session.token, { clock })).walletAddress, registered.walletAddress);
     const credential = await getPasskeyCredentialById(result.db, registered.authenticator.credentialIdBase64Url);
     assert.equal(credential?.counter, registered.authenticator.counter);
 
@@ -265,7 +262,7 @@ test("login/verify: unknown credential is 404 PASSKEY_UNKNOWN; a registered pass
 
     // An expired login challenge is invalid too.
     const optionsC = (await (await postJson(app, "/auth/passkey/login/options", {})).json()) as { loginId: string; options: { challenge: string } };
-    now += 6 * 60 * 1000;
+    clock.advanceSeconds(6 * 60);
     const expired = await postJson(app, "/auth/passkey/login/verify", {
       loginId: optionsC.loginId,
       response: registered.authenticator.createAuthenticationResponse(optionsC.options.challenge),

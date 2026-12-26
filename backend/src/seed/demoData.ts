@@ -18,6 +18,7 @@
  */
 import { eq } from "drizzle-orm";
 
+import { systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import { categories, providerProfiles } from "../db/schema.js";
 import { getProviderProfileByWallet, insertProviderProfile, type NewProviderProfile } from "../db/providerProfiles.js";
@@ -214,7 +215,12 @@ async function upsertCategory(db: Db, category: DemoCategory): Promise<string> {
   return category.id;
 }
 
-async function upsertProvider(db: Db, categoryIdBySlug: Map<string, string>, provider: DemoProvider): Promise<string> {
+async function upsertProvider(
+  db: Db,
+  categoryIdBySlug: Map<string, string>,
+  provider: DemoProvider,
+  clock: Clock,
+): Promise<string> {
   const categoryId = categoryIdBySlug.get(provider.categorySlug);
   if (!categoryId) {
     throw new Error(`No seeded category for slug "${provider.categorySlug}"`);
@@ -245,7 +251,7 @@ async function upsertProvider(db: Db, categoryIdBySlug: Map<string, string>, pro
   // the SEED_PROVIDER_WALLET profile, which is only ever looked up by
   // wallet, never linked to by id.
   const id = provider.id;
-  const values: NewProviderProfile = { id, walletAddress: provider.walletAddress, createdAt: Date.now(), ...fields };
+  const values: NewProviderProfile = { id, walletAddress: provider.walletAddress, createdAt: clock.nowMs(), ...fields };
   await insertProviderProfile(db, values);
   return id;
 }
@@ -255,16 +261,16 @@ async function upsertProvider(db: Db, categoryIdBySlug: Map<string, string>, pro
  * `SEED_ADMIN_WALLET` expectations check -- against an already-open,
  * already-migrated `db`. Never opens, migrates or closes a database itself;
  * that is each caller's own job (`demo.ts` and `reset.ts`). */
-export async function seedDemoData(db: Db, logPrefix = "[seed:demo]"): Promise<void> {
+export async function seedDemoData(db: Db, logPrefix = "[seed:demo]", clock: Clock = systemClock): Promise<void> {
   const categoryIdBySlug = new Map<string, string>();
   for (const category of DEMO_CATEGORIES) {
     categoryIdBySlug.set(category.slug, await upsertCategory(db, category));
   }
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = clock.nowSeconds();
   for (const provider of DEMO_PROVIDERS) {
-    const providerProfileId = await upsertProvider(db, categoryIdBySlug, provider);
-    await replaceFutureSlots(db, providerProfileId, demoSlots(now, provider.dailySlotHours), now);
+    const providerProfileId = await upsertProvider(db, categoryIdBySlug, provider, clock);
+    await replaceFutureSlots(db, providerProfileId, demoSlots(now, provider.dailySlotHours), now, null, clock);
   }
   console.log(`${logPrefix} upserted ${DEMO_CATEGORIES.length} categories and ${DEMO_PROVIDERS.length} providers`);
 
@@ -284,8 +290,8 @@ export async function seedDemoData(db: Db, logPrefix = "[seed:demo]"): Promise<v
       cancellationWindowHours: 24,
       dailySlotHours: [10, 14, 18],
     };
-    const providerProfileId = await upsertProvider(db, categoryIdBySlug, yourProvider);
-    await replaceFutureSlots(db, providerProfileId, demoSlots(now, yourProvider.dailySlotHours), now);
+    const providerProfileId = await upsertProvider(db, categoryIdBySlug, yourProvider, clock);
+    await replaceFutureSlots(db, providerProfileId, demoSlots(now, yourProvider.dailySlotHours), now, null, clock);
     console.log(`${logPrefix} upserted SEED_PROVIDER_WALLET profile for ${seedWallet}`);
   } else {
     console.log(`${logPrefix} SEED_PROVIDER_WALLET not set -- skipping the tester's own profile`);

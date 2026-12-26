@@ -10,6 +10,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, lte, or } from "drizzle-orm
 
 import { computeAuditHash, GENESIS_HASH } from "../audit/chain.js";
 import { currentRequestId } from "../audit/requestContext.js";
+import { systemClock } from "../clock.js";
 import type { Db, DbOrTx } from "./client.js";
 import { auditLog, type AdminDecisionAction, type AuditRole, type AuditTargetType } from "./schema.js";
 
@@ -93,7 +94,7 @@ export function appendAuditEntrySync(tx: DbOrTx, entry: NewAuditEntry): void {
     targetId: entry.target?.id ?? null,
     txHash: entry.txHash?.toLowerCase() ?? null,
     requestId: currentRequestId() ?? null,
-    createdAt: entry.createdAt ?? Date.now(),
+    createdAt: entry.createdAt ?? systemClock.nowMs(),
     detail: JSON.stringify(entry.detail ?? {}),
   };
   tx.insert(auditLog).values({ ...fields, hash: computeAuditHash(fields) }).run();

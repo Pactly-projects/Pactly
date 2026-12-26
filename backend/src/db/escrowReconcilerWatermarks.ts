@@ -10,6 +10,7 @@
  */
 import { eq } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db } from "./client.js";
 import { escrowReconcilerWatermarks } from "./schema.js";
 
@@ -27,7 +28,7 @@ export async function setEscrowWatermark(
   db: Db,
   contractId: string,
   lastLedgerSeq: string,
-  now: number = Date.now(),
+  now: number = systemClock.nowMs(),
 ): Promise<void> {
   await db
     .insert(escrowReconcilerWatermarks)

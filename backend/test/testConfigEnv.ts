@@ -27,6 +27,7 @@ const envFile = join(mkdtempSync(join(tmpdir(), "pactly-test-config-")), "fixtur
 writeFileSync(
   envFile,
   [
+    "PACTLY_ENV=test",
     "BACKEND_PORT=3001",
     'STELLAR_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"',
     "SOROBAN_RPC_URL=https://soroban-testnet.stellar.org",

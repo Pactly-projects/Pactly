@@ -20,141 +20,220 @@ if (existsSync(envFile)) {
   process.loadEnvFile(envFile);
 }
 
-class ConfigError extends Error {
+export class ConfigError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ConfigError";
   }
 }
 
-/** A variable that must be set to a non-empty value. */
-function required(name: string): string {
-  const value = process.env[name];
-  if (value === undefined || value.trim() === "") {
-    throw new ConfigError(`Missing required environment variable ${name} (see .env.example)`);
-  }
-  return value.trim();
+export type PactlyEnvironment = "development" | "test" | "production";
+
+const VALID_ENVIRONMENTS: readonly PactlyEnvironment[] = ["development", "test", "production"];
+
+/** Default public Stellar network passphrase expected when `PACTLY_ENV=production`
+ * unless `PACTLY_EXPECTED_NETWORK_PASSPHRASE` is explicitly configured (e.g. for
+ * a production-like testnet deployment). */
+export const PUBLIC_STELLAR_NETWORK_PASSPHRASE = "Public Global Stellar Network ; September 2015";
+
+/** Returns `true` when `value` selects a SQLite in-memory database. */
+export function isInMemoryDatabasePath(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === ":memory:") return true;
+  if (/^file::memory:(?:[?#]|$)/i.test(trimmed)) return true;
+  if (/^file:.*[?&]mode=memory(?:&|$)/i.test(trimmed)) return true;
+  return false;
 }
 
-/**
- * A variable that must be declared but may be empty, because its value only exists
- * after a later setup step (for example the contract id, written by Story 1.7).
- */
-function declared(name: string): string {
-  const value = process.env[name];
-  if (value === undefined) {
-    throw new ConfigError(
-      `Missing required environment variable ${name} (see .env.example; it may be empty for now)`,
-    );
-  }
-  return value.trim();
-}
-
-function port(name: string): number {
-  const raw = required(name);
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1 || value > 65535) {
-    throw new ConfigError(`Environment variable ${name} must be a TCP port, got "${raw}"`);
-  }
-  return value;
-}
-
-function list(name: string): string[] {
-  return declared(name)
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
-}
-
-/** A variable that may be absent or empty, falling back to `fallback` --
- * for the passkey/custodial-account knobs (see `.env.example`), every one
- * of which has a local-dev default so an existing `.env` (and every test
- * fixture's temp env file) keeps working without being touched. */
-function optional(name: string, fallback: string): string {
-  const value = process.env[name];
-  if (value === undefined || value.trim() === "") {
-    return fallback;
-  }
-  return value.trim();
-}
-
-/** {@link optional}, split on commas like {@link list}. */
-function optionalList(name: string, fallback: string): string[] {
-  return optional(name, fallback)
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
+function isLocalHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return (
+    lower === "localhost" ||
+    lower === "127.0.0.1" ||
+    lower === "::1" ||
+    lower === "[::1]" ||
+    lower.endsWith(".localhost") ||
+    lower.endsWith(".local")
+  );
 }
 
 /** Vite's dev server, under both names a browser may use for it. */
 const LOCAL_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
 
 function isLocalOrigin(origin: string): boolean {
-  return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(origin).hostname);
+  return isLocalHost(new URL(origin).hostname);
 }
 
-/** Origins of other sites that may call the API: the variable's own list, or
- * the passkey origins when it is not set. Local origins count only while the
- * passkey relying party is `localhost`. */
-function allowedOrigins(name: string, passkeyRpId: string, passkeyRpOrigins: string[]): string[] {
-  const origins = optionalList(name, passkeyRpOrigins.join(",")).map((value) => {
-    const url = URL.canParse(value) ? new URL(value) : undefined;
-    if (!url || !["http:", "https:"].includes(url.protocol) || url.href !== `${url.origin}/`) {
-      throw new ConfigError(`Environment variable ${name} must list origins such as https://app.example, got "${value}"`);
+type EnvMap = Record<string, string | undefined>;
+
+function makeReaders(env: EnvMap) {
+  /** A variable that must be set to a non-empty value. */
+  function required(name: string): string {
+    const value = env[name];
+    if (value === undefined || value.trim() === "") {
+      throw new ConfigError(`Missing required environment variable ${name} (see .env.example)`);
     }
-    return url.origin;
-  });
-  return passkeyRpId === "localhost"
-    ? [...new Set([...origins, ...LOCAL_ORIGINS])]
-    : [...new Set(origins)].filter((origin) => !isLocalOrigin(origin));
-}
-
-/** An optional positive integer, falling back to `fallback` when absent or
- * empty -- for the rate-limit knobs, so an existing `.env` keeps booting. */
-function optionalPositiveInt(name: string, fallback: number): number {
-  const raw = optional(name, String(fallback));
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1) {
-    throw new ConfigError(`Environment variable ${name} must be a positive integer, got "${raw}"`);
+    return value.trim();
   }
-  return value;
-}
 
-/** An optional `true`/`false`, falling back to `fallback`. */
-function optionalBoolean(name: string, fallback: boolean): boolean {
-  const raw = optional(name, String(fallback)).toLowerCase();
-  if (raw === "true" || raw === "1") return true;
-  if (raw === "false" || raw === "0") return false;
-  throw new ConfigError(`Environment variable ${name} must be true or false, got "${raw}"`);
-}
-
-/** An optional path, resolved against backend/ when relative; `""` when unset. */
-function optionalPath(name: string): string {
-  const value = optional(name, "");
-  if (value === "") return "";
-  return isAbsolute(value) ? value : resolve(backendDir, value);
-}
-
-function databasePath(name: string): string {
-  const value = required(name);
-  return isAbsolute(value) ? value : resolve(backendDir, value);
-}
-
-/** Same as {@link required}, plus a minimum length -- for a secret this
- * codebase derives cryptographic key material from directly (both the
- * Pactly JWT's HMAC key and its own SEP-10 server keypair; see
- * `auth/challenge.ts`), a short value is a full authentication bypass on
- * both, not merely a weak one. 32 characters is a reasonable floor for an
- * HMAC-256 key. */
-function secret(name: string, minLength: number): string {
-  const value = required(name);
-  if (value.length < minLength) {
-    throw new ConfigError(`Environment variable ${name} must be at least ${minLength} characters long`);
+  /**
+   * A variable that must be declared but may be empty, because its value only exists
+   * after a later setup step (for example the contract id, written by Story 1.7).
+   */
+  function declared(name: string): string {
+    const value = env[name];
+    if (value === undefined) {
+      throw new ConfigError(
+        `Missing required environment variable ${name} (see .env.example; it may be empty for now)`,
+      );
+    }
+    return value.trim();
   }
-  return value;
+
+  function environment(name: string): PactlyEnvironment {
+    const raw = env[name];
+    if (raw === undefined || raw.trim() === "") {
+      throw new ConfigError(
+        `Missing required environment variable ${name} (must be "development", "test", or "production"; see .env.example)`,
+      );
+    }
+    const value = raw.trim();
+    if (!VALID_ENVIRONMENTS.includes(value as PactlyEnvironment)) {
+      throw new ConfigError(
+        `Environment variable ${name} must be "development", "test", or "production", got "${value}"`,
+      );
+    }
+    return value as PactlyEnvironment;
+  }
+
+  function port(name: string): number {
+    const raw = required(name);
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 1 || value > 65535) {
+      throw new ConfigError(`Environment variable ${name} must be a TCP port, got "${raw}"`);
+    }
+    return value;
+  }
+
+  function list(name: string): string[] {
+    return declared(name)
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+
+  /** A variable that may be absent or empty, falling back to `fallback`. */
+  function optional(name: string, fallback: string): string {
+    const value = env[name];
+    if (value === undefined || value.trim() === "") {
+      return fallback;
+    }
+    return value.trim();
+  }
+
+  /** {@link optional}, split on commas like {@link list}. */
+  function optionalList(name: string, fallback: string): string[] {
+    return optional(name, fallback)
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+
+  /** Origins of other sites that may call the API: the variable's own list, or
+   * the passkey origins when it is not set. Local origins count only while the
+   * passkey relying party is `localhost`. */
+  function allowedOrigins(name: string, passkeyRpId: string, passkeyRpOrigins: string[]): string[] {
+    const origins = optionalList(name, passkeyRpOrigins.join(",")).map((value) => {
+      const url = URL.canParse(value) ? new URL(value) : undefined;
+      if (!url || !["http:", "https:"].includes(url.protocol) || url.href !== `${url.origin}/`) {
+        throw new ConfigError(`Environment variable ${name} must list origins such as https://app.example, got "${value}"`);
+      }
+      return url.origin;
+    });
+    return passkeyRpId === "localhost"
+      ? [...new Set([...origins, ...LOCAL_ORIGINS])]
+      : [...new Set(origins)].filter((origin) => !isLocalOrigin(origin));
+  }
+
+  /** An optional positive integer, falling back to `fallback` when absent or
+   * empty -- for the rate-limit knobs, so an existing `.env` keeps booting. */
+  function optionalPositiveInt(name: string, fallback: number): number {
+    const raw = optional(name, String(fallback));
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 1) {
+      throw new ConfigError(`Environment variable ${name} must be a positive integer, got "${raw}"`);
+    }
+    return value;
+  }
+
+  /** An optional `true`/`false`, falling back to `fallback`. */
+  function optionalBoolean(name: string, fallback: boolean): boolean {
+    const raw = optional(name, String(fallback)).toLowerCase();
+    if (raw === "true" || raw === "1") return true;
+    if (raw === "false" || raw === "0") return false;
+    throw new ConfigError(`Environment variable ${name} must be true or false, got "${raw}"`);
+  }
+
+  /** An optional path, resolved against backend/ when relative; `""` when unset. */
+  function optionalPath(name: string): string {
+    const value = optional(name, "");
+    if (value === "") return "";
+    return isAbsolute(value) ? value : resolve(backendDir, value);
+  }
+
+  function databasePath(name: string): { raw: string; resolved: string } {
+    const raw = required(name);
+    if (isInMemoryDatabasePath(raw)) {
+      return { raw, resolved: raw };
+    }
+    return { raw, resolved: isAbsolute(raw) ? raw : resolve(backendDir, raw) };
+  }
+
+  /** Same as {@link required}, plus a minimum length -- for a secret this
+   * codebase derives cryptographic key material from directly (both the
+   * Pactly JWT's HMAC key and its own SEP-10 server keypair; see
+   * `auth/challenge.ts`), a short value is a full authentication bypass on
+   * both, not merely a weak one. 32 characters is a reasonable floor for an
+   * HMAC-256 key. */
+  function secret(name: string, minLength: number): string {
+    const value = required(name);
+    if (value.length < minLength) {
+      throw new ConfigError(`Environment variable ${name} must be at least ${minLength} characters long`);
+    }
+    return value;
+  }
+
+  return {
+    required,
+    declared,
+    environment,
+    port,
+    list,
+    optional,
+    optionalList,
+    allowedOrigins,
+    optionalPositiveInt,
+    optionalBoolean,
+    optionalPath,
+    databasePath,
+    secret,
+  };
 }
 
 export interface Config {
+  /** Explicit deployment profile: `development`, `test`, or `production`
+   * (issue #330). Read once from `PACTLY_ENV`. */
+  environment: PactlyEnvironment;
+  /** Whether empty-database boot may seed the demo catalog. Defaults to
+   * `true` in `development` and `false` in `test`/`production`; may be
+   * overridden explicitly with `PACTLY_SEED_DEMO`. Never seeds silently in
+   * production or on read-only serverless cold starts. */
+  seedDemoData: boolean;
+  /** Public Stellar network passphrase enforced when `environment === "production"`.
+   * Defaults to {@link PUBLIC_STELLAR_NETWORK_PASSPHRASE}; set
+   * `PACTLY_EXPECTED_NETWORK_PASSPHRASE` explicitly for a production-like
+   * testnet deployment. */
+  expectedNetworkPassphrase: string;
   backendPort: number;
   stellarNetworkPassphrase: string;
   sorobanRpcUrl: string;
@@ -301,14 +380,124 @@ export interface Config {
   emailWebhookSecret: string;
 }
 
-function loadConfig(): Config {
-  const passkeyRpId = optional("PACTLY_RP_ID", "localhost");
-  const passkeyRpOrigins = optionalList("PACTLY_RP_ORIGIN", "http://localhost:5173");
+export function shouldSeedDemoData(cfg: Pick<Config, "environment" | "seedDemoData">): boolean {
+  return cfg.seedDemoData;
+}
+
+/** One-line startup summary showing the active profile and which optional
+ * integrations are enabled, without printing any secret values. */
+export function formatStartupSummary(cfg: Config): string {
+  const trustlessWorkOn = Boolean(
+    cfg.trustlessWorkApiUrl && cfg.trustlessWorkApiKey && cfg.trustlessWorkPlatformAddress,
+  );
+  const passkeySponsorOn = Boolean(cfg.passkeySponsorSecret);
+  const ttlKeeperOn = cfg.escrowProvider === "native" && Boolean(cfg.escrowOpsSecret);
+  const backupsOn = Boolean(cfg.backupDir);
+  const friendbotOn = Boolean(cfg.friendbotUrl);
+  return (
+    `[config] profile=${cfg.environment}` +
+    ` escrowProvider=${cfg.escrowProvider}` +
+    ` demoSeed=${cfg.seedDemoData ? "on" : "off"}` +
+    ` trustlessWork=${trustlessWorkOn ? "on" : "off"}` +
+    ` passkeySponsor=${passkeySponsorOn ? "on" : "off"}` +
+    ` ttlKeeper=${ttlKeeperOn ? "on" : "off"}` +
+    ` backups=${backupsOn ? "on" : "off"}` +
+    ` friendbot=${friendbotOn ? "on" : "off"}` +
+    ` trustProxy=${cfg.trustProxy ? "on" : "off"}`
+  );
+}
+
+/** Validates production-only deployment invariants so a misconfigured
+ * production process fails fast naming the offending variable instead of
+ * quietly running with local-development defaults (issue #330). */
+function validateProductionConfig(
+  env: EnvMap,
+  cfg: Config,
+  rawDatabasePath: string,
+): void {
+  const rawRpId = env.PACTLY_RP_ID?.trim() ?? "";
+  if (rawRpId === "" || isLocalHost(rawRpId)) {
+    throw new ConfigError(
+      `In production (PACTLY_ENV=production), PACTLY_RP_ID must be explicitly set to a non-local domain (got "${rawRpId || "empty"}")`,
+    );
+  }
+
+  const rawRpOrigin = env.PACTLY_RP_ORIGIN?.trim() ?? "";
+  if (rawRpOrigin === "") {
+    throw new ConfigError(
+      "In production (PACTLY_ENV=production), PACTLY_RP_ORIGIN must be explicitly set to non-local https:// origin(s)",
+    );
+  }
+  for (const origin of cfg.passkeyRpOrigins) {
+    const parsed = URL.canParse(origin) ? new URL(origin) : undefined;
+    if (!parsed || parsed.protocol !== "https:" || isLocalHost(parsed.hostname)) {
+      throw new ConfigError(
+        `In production (PACTLY_ENV=production), PACTLY_RP_ORIGIN must contain only non-local https:// origins (got "${origin}")`,
+      );
+    }
+  }
+
+  if (cfg.custodialEncryptionKey === "") {
+    throw new ConfigError(
+      "In production (PACTLY_ENV=production), PACTLY_CUSTODIAL_ENCRYPTION_KEY must be set and non-empty",
+    );
+  }
+
+  if (cfg.stellarNetworkPassphrase !== cfg.expectedNetworkPassphrase) {
+    throw new ConfigError(
+      `In production (PACTLY_ENV=production), STELLAR_NETWORK_PASSPHRASE ("${cfg.stellarNetworkPassphrase}") must match the configured public network passphrase ("${cfg.expectedNetworkPassphrase}"); set PACTLY_EXPECTED_NETWORK_PASSPHRASE explicitly for a production-like testnet deployment`,
+    );
+  }
+
+  if (isInMemoryDatabasePath(rawDatabasePath)) {
+    throw new ConfigError(
+      `In production (PACTLY_ENV=production), DATABASE_PATH must point to a persistent file, not an in-memory database (got "${rawDatabasePath}")`,
+    );
+  }
+
+  if (cfg.adminWallets.length === 0) {
+    throw new ConfigError(
+      "In production (PACTLY_ENV=production), PACTLY_ADMIN_WALLETS must list at least one admin wallet",
+    );
+  }
+}
+
+export function loadConfigFromEnv(env: EnvMap = process.env): Config {
+  const {
+    required,
+    declared,
+    environment: readEnvironment,
+    port,
+    list,
+    optional,
+    optionalList,
+    allowedOrigins,
+    optionalPositiveInt,
+    optionalBoolean,
+    optionalPath,
+    databasePath,
+    secret,
+  } = makeReaders(env);
+
+  const environment = readEnvironment("PACTLY_ENV");
+  const isProd = environment === "production";
+  const expectedNetworkPassphrase = optional(
+    "PACTLY_EXPECTED_NETWORK_PASSPHRASE",
+    PUBLIC_STELLAR_NETWORK_PASSPHRASE,
+  );
+  const seedDemoData = optionalBoolean("PACTLY_SEED_DEMO", environment === "development");
+  const passkeyRpId = optional("PACTLY_RP_ID", isProd ? "" : "localhost");
+  const passkeyRpOrigins = optionalList("PACTLY_RP_ORIGIN", isProd ? "" : "http://localhost:5173");
+  const dbPath = databasePath("DATABASE_PATH");
   const stellarNetworkPassphrase = required("STELLAR_NETWORK_PASSPHRASE");
   const defaultHorizonUrl = stellarNetworkPassphrase.startsWith("Public Global Stellar Network")
     ? "https://horizon.stellar.org"
     : "https://horizon-testnet.stellar.org";
-  return {
+
+  const cfg: Config = {
+    environment,
+    seedDemoData,
+    expectedNetworkPassphrase,
     backendPort: port("BACKEND_PORT"),
     stellarNetworkPassphrase,
     sorobanRpcUrl: required("SOROBAN_RPC_URL"),
@@ -329,12 +518,14 @@ function loadConfig(): Config {
     trustlessWorkApiKey: declared("TRUSTLESS_WORK_API_KEY"),
     trustlessWorkPlatformId: declared("TRUSTLESS_WORK_PLATFORM_ID"),
     trustlessWorkPlatformAddress: declared("TRUSTLESS_WORK_PLATFORM_ADDRESS"),
-    databasePath: databasePath("DATABASE_PATH"),
+    databasePath: dbPath.resolved,
     custodialEncryptionKey: optional("PACTLY_CUSTODIAL_ENCRYPTION_KEY", ""),
-    friendbotUrl: optional("FRIENDBOT_URL", "https://friendbot.stellar.org"),
+    friendbotUrl: optional("FRIENDBOT_URL", isProd ? "" : "https://friendbot.stellar.org"),
     passkeyRpId,
     passkeyRpOrigins,
-    allowedOrigins: allowedOrigins("PACTLY_ALLOWED_ORIGINS", passkeyRpId, passkeyRpOrigins),
+    allowedOrigins: isProd && passkeyRpOrigins.length === 0
+      ? []
+      : allowedOrigins("PACTLY_ALLOWED_ORIGINS", passkeyRpId, passkeyRpOrigins),
     passkeyWalletWasmHash: optional("PASSKEY_WALLET_WASM_HASH", "97ce047884106b1c6c3bb40b8973cc48db1c4dad95c9e20462bf2c701daa764e").toLowerCase(),
     passkeyDeployFactory: optional("PASSKEY_DEPLOY_FACTORY", "GC2C7AWLS2FMFTQAHW3IBUB4ZXVP4E37XNLEF2IK7IVXBB6CMEPCSXFO"),
     passkeySponsoredCalls: optionalList("PASSKEY_SPONSORED_CALLS", ""),
@@ -347,7 +538,7 @@ function loadConfig(): Config {
     idempotencyRetentionSeconds: optionalPositiveInt("PACTLY_IDEMPOTENCY_RETENTION_SECONDS", 86400),
     rateLimitDiscoveryMax: optionalPositiveInt("PACTLY_RATE_LIMIT_DISCOVERY_MAX", 120),
     rateLimitBookingMax: optionalPositiveInt("PACTLY_RATE_LIMIT_BOOKING_MAX", 300),
-    trustProxy: optionalBoolean("PACTLY_TRUST_PROXY", process.env.VERCEL === "1"),
+    trustProxy: optionalBoolean("PACTLY_TRUST_PROXY", env.VERCEL === "1"),
     outboundRequestTimeoutMs: optionalPositiveInt("PACTLY_OUTBOUND_TIMEOUT_MS", 10_000),
     outboundMaxRequestTimeoutMs: optionalPositiveInt("PACTLY_OUTBOUND_MAX_TIMEOUT_MS", 60_000),
     outboundMaxResponseBytes: optionalPositiveInt("PACTLY_OUTBOUND_MAX_RESPONSE_BYTES", 2_000_000),
@@ -383,12 +574,18 @@ function loadConfig(): Config {
     emailWebhookUrl: optional("EMAIL_WEBHOOK_URL", ""),
     emailWebhookSecret: optional("EMAIL_WEBHOOK_SECRET", ""),
   };
+
+  if (isProd) {
+    validateProductionConfig(env, cfg, dbPath.raw);
+  }
+
+  return cfg;
 }
 
 /** Refuse to start half-configured: name the offending variable and exit. */
 function loadConfigOrExit(): Config {
   try {
-    return loadConfig();
+    return loadConfigFromEnv();
   } catch (error) {
     if (error instanceof ConfigError) {
       console.error(`[config] ${error.message}`);

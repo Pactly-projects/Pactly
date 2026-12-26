@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import { streamSSE } from "hono/streaming";
 
+import { systemClock } from "../clock.js";
 import type { Db, DbOrTx } from "../db/client.js";
 import {
   insertStreamEventSync,
@@ -62,7 +63,7 @@ export function publishStreamEventSync(
   bookingId: string,
   type: string,
   state: Record<string, unknown>,
-  createdAt = Date.now(),
+  createdAt: number = systemClock.nowMs(),
 ): number {
   const id = insertStreamEventSync(db, bookingId, type, state, createdAt);
   notifyStreamSubscribers(bookingId);
@@ -134,7 +135,7 @@ export function createStreamResponse(c: Context, options: StreamSubscriptionOpti
     heartbeatIntervalMs = 15_000,
     maxQueueEvents = 200,
     maxConnectionsPerWallet = 5,
-    now = () => Date.now(),
+    now = () => systemClock.nowMs(),
   } = options;
   const lastEventId = parseLastEventId(c);
 

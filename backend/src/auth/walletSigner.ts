@@ -1,11 +1,12 @@
 import { Address, rpc, xdr } from "@stellar/stellar-sdk";
+import { systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 
-export type ReadWalletSigner = (contractId: string, id: string) => Promise<Uint8Array | null>;
+export type ReadWalletSigner = (contractId: string, id: string, clock?: Clock) => Promise<Uint8Array | null>;
 
 /** Passkey Kit's storage encodes a Secp256r1 SignerKey as [symbol, credential ID].
  * Read the same contract instance and both key durabilities at one ledger. */
-export const readWalletSigner: ReadWalletSigner = async (contractId, id) => {
+export const readWalletSigner: ReadWalletSigner = async (contractId, id, clock = systemClock) => {
   const server = new rpc.Server(config.sorobanRpcUrl, { timeout: 2_000 });
   const contract = Address.fromString(contractId).toScAddress();
   const signerKey = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Secp256r1"), xdr.ScVal.scvBytes(Buffer.from(id, "base64url"))]);
@@ -43,7 +44,7 @@ export const readWalletSigner: ReadWalletSigner = async (contractId, id) => {
         expiration?.type !== "scvVec" || expiration.vec?.length !== 1) return null;
     const expires = expiration.vec[0];
     if (!expires || (expires.type !== "scvVoid" &&
-        (expires.type !== "scvU64" || expires.u64 <= BigInt(Math.floor(Date.now() / 1000))))) return null;
+        (expires.type !== "scvU64" || expires.u64 <= BigInt(clock.nowSeconds())))) return null;
     return key.bytes.toBytes();
   }
   return null;

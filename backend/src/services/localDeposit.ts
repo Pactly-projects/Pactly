@@ -4,6 +4,7 @@
  * holds a key. Statuses are mapped to plain words here; SEP vocabulary
  * never leaves the route layer's JSON.
  */
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import {
   AmountOutOfRangeError,
@@ -225,7 +226,7 @@ async function confirmedQuoteAmount(
   try {
     serverQuote = await fetchIndicativePrice(
       { amount: booking.depositAmount },
-      { fetchImpl: deps.fetchImpl, now: deps.now, forceRefresh: true },
+      { fetchImpl: deps.fetchImpl, clock: resolveLocalDepositClock(deps), forceRefresh: true },
     );
   } catch (error) {
     if (error instanceof AnchorQuoteUnavailableError || error instanceof AnchorQuoteUnsupportedError) {
@@ -244,9 +245,15 @@ async function confirmedQuoteAmount(
   return serverAmount;
 }
 
+function resolveLocalDepositClock(deps: LocalDepositDeps): Clock {
+  if (deps.now) return clockFromMsFn(deps.now);
+  if (deps.clock) return deps.clock;
+  return systemClock;
+}
+
 function authDeps(deps: LocalDepositDeps): GetOrRefreshAnchorJwtDeps {
   return {
-    now: deps.now,
+    clock: resolveLocalDepositClock(deps),
     tomlFetch: deps.tomlFetch ?? deps.fetchImpl,
     sep10Fetch: deps.sep10Fetch ?? deps.fetchImpl,
   };
@@ -346,7 +353,7 @@ export async function beginBookingAnchorAuth(
   walletAddress: string,
   deps: LocalDepositDeps = {},
 ) {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   return beginAnchorSep10(db, walletAddress, authDeps(deps));
 }
@@ -358,7 +365,7 @@ export async function completeBookingAnchorAuth(
   signedXdr: string,
   deps: LocalDepositDeps = {},
 ): Promise<void> {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   await completeAnchorSep10(db, walletAddress, signedXdr, authDeps(deps));
 }
@@ -481,7 +488,8 @@ async function openAgainstAnchor(
   rail: LocalDepositRail,
   confirmedTryAmount?: string,
 ): Promise<LocalDepositView | { needsIdentity: true; fields: Sep12Field[]; existing: Record<string, unknown> }> {
-  const nowMs = deps.now?.() ?? Date.now();
+  const clock = resolveLocalDepositClock(deps);
+  const nowMs = clock.nowMs();
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
 
   // Issue #258: only an ACCEPTED customer may open a deposit. The anchor
@@ -496,7 +504,7 @@ async function openAgainstAnchor(
     throw error;
   }
 
-  const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl });
+  const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl, clock });
   const localAmount = toConfiguredDecimalPlaces(quote.fiat.amount, quote.fiat.decimals);
   if (rail === "sep24") {
     const opened = await openSep24Deposit(
@@ -528,7 +536,7 @@ export async function openLocalDeposit(
   walletAddress: string,
   deps: LocalDepositDeps = {},
 ): Promise<OpenLocalDepositResult> {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   if (booking.escrowState !== null) {
     throw new BookingEscrowStateError("This booking's deposit is already locked.");
@@ -602,7 +610,7 @@ export async function retryFailedDeposit(
   walletAddress: string,
   deps: LocalDepositDeps,
 ): Promise<OpenLocalDepositResult> {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   requireHoldNotExpired(booking, nowSeconds);
   if (booking.escrowState !== null) {
     throw new BookingEscrowStateError("This booking's deposit is already locked.");
@@ -628,7 +636,7 @@ export async function submitLocalDepositIdentity(
   fields: Record<string, string>,
   deps: LocalDepositDeps = {},
 ): Promise<OpenLocalDepositResult> {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   if (booking.escrowState !== null) {
     throw new BookingEscrowStateError("This booking's deposit is already locked.");
@@ -650,7 +658,7 @@ export async function submitLocalDepositTrustline(
   signedXdr: string,
   deps: LocalDepositDeps = {},
 ): Promise<OpenLocalDepositResult> {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   if (!booking.anchorTrustlineTxHash) {
     throw new XdrMismatchError();
@@ -680,8 +688,9 @@ export async function pollLocalDeposit(
   walletAddress: string,
   deps: LocalDepositDeps = {},
 ): Promise<LocalDepositView> {
-  const nowMs = deps.now?.() ?? Date.now();
-  const nowSeconds = Math.floor(nowMs / 1000);
+  const clock = resolveLocalDepositClock(deps);
+  const nowMs = clock.nowMs();
+  const nowSeconds = clock.nowSeconds();
   const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   if (!booking.anchorDepositId) {
     throw new BookingEscrowStateError("No local-currency transfer is in progress for this booking.");
@@ -727,7 +736,7 @@ export async function simulateLocalDeposit(
   if (!isSandboxAnchor()) {
     throw new SandboxOnlyError();
   }
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   if (!booking.anchorDepositId) {
     throw new BookingEscrowStateError("No local-currency transfer is in progress for this booking.");

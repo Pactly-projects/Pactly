@@ -9,6 +9,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
+
 import type { Db } from "../db/client.js";
 import {
   emailAddresses,
@@ -255,7 +257,7 @@ export function buildBookingCalendarAttachment(
     `X-WR-TIMEZONE:${booking.timezone}`,
     "BEGIN:VEVENT",
     `UID:pactly-${booking.bookingId}@pactly.test`,
-    `DTSTAMP:${formatIcsTime(Math.floor(Date.now() / 1000))}`,
+    `DTSTAMP:${formatIcsTime(systemClock.nowSeconds())}`,
     `DTSTART:${formatIcsTime(booking.startsAt)}`,
     `DTEND:${formatIcsTime(end)}`,
     `SUMMARY:${escapeIcsText(`${booking.shopName}${kind === "booking-cancelled" ? " (cancelled)" : ""}`)}`,
@@ -293,7 +295,7 @@ export async function requestEmailVerification(
   if (!isValidEmailAddress(input.email)) {
     throw new InvalidEmailAddressError();
   }
-  const now = input.now ?? Math.floor(Date.now() / 1000);
+  const now = input.now ?? systemClock.nowSeconds();
   const normalized = normalizeEmailAddress(input.email);
   const existingRows = await db
     .select()
@@ -370,7 +372,7 @@ export async function requestEmailVerification(
 export async function confirmEmailAddress(
   db: Db,
   token: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<{ walletAddress: string; email: string; locale: string }> {
   if (!token) throw new EmailTokenError();
   const rows = await db.select().from(emailAddresses).where(eq(emailAddresses.confirmationToken, token)).limit(1);
@@ -401,7 +403,7 @@ export async function unsubscribeEmail(
   db: Db,
   token: string,
   kind?: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<{ walletAddress: string; email: string; kind: string }> {
   if (!token) throw new EmailTokenError();
   const rows = await db.select().from(emailAddresses).where(eq(emailAddresses.unsubscribeToken, token)).limit(1);
@@ -546,7 +548,7 @@ export interface EmailWebhookPayload {
 export async function handleEmailWebhook(
   db: Db,
   payload: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<{ affected: number }> {
   if (typeof payload !== "object" || payload === null) {
     throw new EmailWebhookPayloadError("Webhook body must be a JSON object.");
@@ -589,7 +591,7 @@ export async function listEmailNotices(db: Db, walletAddress: string): Promise<t
   return db.select().from(emailNotices).where(eq(emailNotices.walletAddress, walletAddress));
 }
 
-export async function acknowledgeEmailNotice(db: Db, walletAddress: string, noticeId: string, now = Math.floor(Date.now() / 1000)): Promise<boolean> {
+export async function acknowledgeEmailNotice(db: Db, walletAddress: string, noticeId: string, now: number = systemClock.nowSeconds()): Promise<boolean> {
   const result = await db
     .update(emailNotices)
     .set({ acknowledgedAt: now })

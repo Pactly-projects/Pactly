@@ -50,6 +50,7 @@ const envPath = join(directory, "e2e.env");
 writeFileSync(
   envPath,
   [
+    "PACTLY_ENV=test",
     "BACKEND_PORT=3001",
     `STELLAR_NETWORK_PASSPHRASE="${NETWORK_PASSPHRASE}"`,
     `SOROBAN_RPC_URL=${fixture.rpcUrl}`,

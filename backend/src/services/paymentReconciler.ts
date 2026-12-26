@@ -2,6 +2,7 @@
  * Issue #249: runner tick that reconciles every built-but-unconfirmed
  * balance payment and cash-out transfer against the Stellar ledger.
  */
+import { systemClock, type Clock } from "../clock.js";
 import type { ResolveUsdcAssetOptions, UsdcAsset } from "../anchor/usdc.js";
 import { listBookingsWithUnconfirmedBalancePayment } from "../db/bookings.js";
 import type { Db } from "../db/client.js";
@@ -17,6 +18,7 @@ import { reconcileCashOutPayment } from "./cashOut.js";
 
 export interface PaymentReconcilerDeps extends TransactionLookupDeps {
   now?: number;
+  clock?: Clock;
   resolveUsdcAsset?: (options?: ResolveUsdcAssetOptions) => Promise<UsdcAsset>;
   log?: (message: string) => void;
 }
@@ -62,7 +64,7 @@ export async function reconcilePendingPaymentsOnce(
   db: Db,
   deps: PaymentReconcilerDeps = {},
 ): Promise<PaymentReconcilerSummary> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const now = deps.now ?? (deps.clock ?? systemClock).nowSeconds();
   const log = deps.log ?? ((message: string) => console.error(message));
   const summary: PaymentReconcilerSummary = {
     bookingsChecked: 0,

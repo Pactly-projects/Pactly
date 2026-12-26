@@ -4,6 +4,7 @@
  *
  * Overlap is prevented by the `anchor-poll` job lease in `jobs/registry.ts`.
  */
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { fetchSep6Transaction, type Sep6Transaction } from "../anchor/sep6-deposit.js";
 import { fetchSep24Transaction } from "../anchor/sep24.js";
 import type { AnchorFetchLike } from "../anchor/http.js";
@@ -31,8 +32,15 @@ const FINAL_DEPOSIT = new Set(["completed", "error", "expired", "refunded", "no_
 
 export interface AnchorPollDeps {
   fetchImpl?: AnchorFetchLike;
+  clock?: Clock;
   now?: () => number;
   callCap?: number;
+}
+
+function resolveAnchorPollClock(deps: AnchorPollDeps): Clock {
+  if (deps.now) return clockFromMsFn(deps.now);
+  if (deps.clock) return deps.clock;
+  return systemClock;
 }
 
 function pollIntervalSeconds(ageSeconds: number): number {
@@ -188,7 +196,7 @@ async function applyCashOutStatus(db: Db, row: CashOutRow, anchorStatus: string,
 }
 
 export async function pollAnchorTransfersOnce(db: Db, deps: AnchorPollDeps = {}): Promise<{ calls: number }> {
-  const nowMs = deps.now?.() ?? Date.now();
+  const nowMs = resolveAnchorPollClock(deps).nowMs();
   let calls = 0;
   const cap = deps.callCap ?? ANCHOR_POLL_CALL_CAP;
   const deposits = await listOpenAnchorDeposits(db);
@@ -242,7 +250,7 @@ export async function refreshDepositFromAnchor(
   token: string,
   deps: AnchorPollDeps = {},
 ): Promise<void> {
-  const nowMs = deps.now?.() ?? Date.now();
+  const nowMs = resolveAnchorPollClock(deps).nowMs();
   const tx = await fetchSep6Transaction(booking.anchorDepositId as string, token, { fetchImpl: deps.fetchImpl });
   await applyDepositStatus(db, booking, tx.status, nowMs, tx);
 }

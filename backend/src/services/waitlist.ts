@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 
+import { systemClock, type Clock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { providerProfiles, waitlistEntries } from "../db/schema.js";
 import { getProviderProfileById } from "../db/providerProfiles.js";
@@ -68,6 +69,7 @@ export interface JoinWaitlistInput {
 }
 
 export interface JoinWaitlistDeps {
+  clock?: Clock;
   now?: number;
 }
 
@@ -109,7 +111,7 @@ async function hasOpenSlotsOnDate(db: Db, providerProfileId: string, date: strin
  * - Does not hold a slot or take a deposit.
  */
 export async function joinWaitlist(db: Db, input: JoinWaitlistInput, deps: JoinWaitlistDeps = {}): Promise<WaitlistEntry> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const now = deps.now ?? (deps.clock ?? systemClock).nowSeconds();
 
   if (!isValidWaitlistDate(input.date)) {
     throw new InvalidWaitlistDateError(input.date);

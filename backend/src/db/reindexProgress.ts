@@ -5,6 +5,7 @@
  */
 import { eq } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db } from "./client.js";
 import { reindexProgress } from "./schema.js";
 
@@ -37,7 +38,7 @@ export async function getReindexProgress(db: Db): Promise<ReindexProgressRow | u
   };
 }
 
-export async function setReindexProgress(db: Db, values: ReindexProgressRow, now: number = Date.now()): Promise<void> {
+export async function setReindexProgress(db: Db, values: ReindexProgressRow, now: number = systemClock.nowMs()): Promise<void> {
   await db
     .insert(reindexProgress)
     .values({ id: SINGLETON_ID, ...values, updatedAt: now })

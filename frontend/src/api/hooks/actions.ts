@@ -1,7 +1,14 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiDelete, apiGet, apiPost, apiPostNeedsIdentity, apiPut, ApiError } from "../client";
 import { queryKeys, STALE_TIMES, pollWhile } from "../keys";
 import { applyMutationInvalidations } from "../mutations";
+import {
+  DEFAULT_LIST_PAGE_LIMIT,
+  buildPaginatedPath,
+  mergePaginatedPages,
+  type PaginatedListOptions,
+} from "../../lib/pagination";
 import type * as T from "../types";
 import type { Session } from "../../wallet";
 // Type aliases so the moved hook bodies keep their original names.
@@ -122,15 +129,25 @@ export function resolveDispute(
   );
 }
 
-/** `GET /admin/disputes` -- the admin "Resolutions" list. No retry: a
- * `404 NOT_ADMIN` will not become true by retrying the same wallet. */
-export function useAdminDisputes(session: Session | undefined) {
-  return useQuery({
-    queryKey: queryKeys.admin.disputes(session?.walletAddress),
-    queryFn: () => apiGet<AdminDisputesResponse>("/admin/disputes", session?.token),
+/** `GET /admin/disputes` -- cursor-paginated admin "Resolutions" list. No
+ * retry: a `404 NOT_ADMIN` will not become true by retrying the same wallet. */
+export function useAdminDisputes(session: Session | undefined, options: PaginatedListOptions = {}) {
+  const limit = options.limit ?? DEFAULT_LIST_PAGE_LIMIT;
+  const query = useInfiniteQuery({
+    queryKey: queryKeys.admin.disputes(session?.walletAddress, limit),
+    staleTime: STALE_TIMES.admin,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      apiGet<AdminDisputesResponse>(buildPaginatedPath("/admin/disputes", { limit, cursor: pageParam }), session?.token),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     enabled: Boolean(session),
     retry: false,
   });
+  const items = useMemo(
+    () => mergePaginatedPages(query.data?.pages, (dispute) => dispute.bookingId),
+    [query.data?.pages],
+  );
+  return { ...query, items, disputes: items };
 }
 
 // ---------------------------------------------------------------------------

@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
 
+import { systemClock, type Clock } from "../clock.js";
 import type { Db } from "./client.js";
 import { providerBreaks } from "./schema.js";
 import type { ProviderBreak } from "../services/availability.js";
@@ -27,8 +28,9 @@ export async function replaceProviderBreaks(
   db: Db,
   providerProfileId: string,
   breaks: ProviderBreak[],
+  clock: Clock = systemClock,
 ): Promise<void> {
-  const createdAt = Date.now();
+  const createdAt = clock.nowMs();
   db.transaction((tx) => {
     tx.delete(providerBreaks).where(eq(providerBreaks.providerProfileId, providerProfileId)).run();
     for (const providerBreak of breaks) {

@@ -9,6 +9,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { and, asc, eq } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { listFutureSlots, replaceFutureSlots } from "../db/availabilitySlots.js";
 import { availabilitySlots, bookings } from "../db/schema.js";
@@ -157,7 +158,7 @@ export interface StaffListItem extends StaffView {
   slots: number[];
 }
 
-export async function listOwnStaff(db: Db, walletAddress: string, now: number = Math.floor(Date.now() / 1000)): Promise<StaffListItem[]> {
+export async function listOwnStaff(db: Db, walletAddress: string, now: number = systemClock.nowSeconds()): Promise<StaffListItem[]> {
   const profile = await ownProfile(db, walletAddress);
   const members = await listStaffForProvider(db, profile.id);
   const result: StaffListItem[] = [];
@@ -172,7 +173,7 @@ export async function createStaff(
   db: Db,
   walletAddress: string,
   input: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<StaffView> {
   const profile = await ownProfile(db, walletAddress);
   const patch = parseStaffPatch(input, true, walletAddress);
@@ -204,7 +205,7 @@ export async function updateStaff(
   walletAddress: string,
   staffId: string,
   input: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<UpdateStaffResult> {
   const { member } = await ownMember(db, walletAddress, staffId);
   const patch = parseStaffPatch(input, false, walletAddress);
@@ -223,7 +224,7 @@ export async function setStaffAvailability(
   walletAddress: string,
   staffId: string,
   slots: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<StaffListItem> {
   const { profile, member } = await ownMember(db, walletAddress, staffId);
   if (!Array.isArray(slots) || slots.some((slot) => typeof slot !== "number")) {

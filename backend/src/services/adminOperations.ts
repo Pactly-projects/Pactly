@@ -4,6 +4,8 @@
  * moves funds or builds a transaction for a user.
  */
 import { and, eq, inArray, isNull } from "drizzle-orm";
+
+import { systemClock, type Clock } from "../clock.js";
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
 
 import { config } from "../config.js";
@@ -176,7 +178,7 @@ export async function buildAdminOperations(
   db: Db,
   options: BuildAdminOperationsOptions = {},
 ): Promise<AdminOperationsView> {
-  const now = options.now ?? Math.floor(Date.now() / 1000);
+  const now = options.now ?? systemClock.nowSeconds();
   const unconfirmedThreshold = options.unconfirmedSubmissionSeconds ?? 3600;
   const staleThreshold = options.staleReconcileSeconds ?? 3600;
   const page = Math.max(1, Math.floor(options.page ?? 1));
@@ -315,6 +317,7 @@ export interface AdminActionDeps {
   listEscrows?: (params: ListEscrowsParams) => Promise<ListEscrowsResponse>;
   platformAddress?: string;
   now?: number;
+  clock?: Clock;
   reason?: string;
 }
 
@@ -324,7 +327,8 @@ export async function adminReconcileBooking(
   adminWallet: string,
   deps: AdminActionDeps = {},
 ): Promise<{ applied: number; duplicates: number; anomalies: number; skipped: number }> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const clock = deps.clock ?? systemClock;
+  const now = deps.now ?? clock.nowSeconds();
   const booking = (await db.select().from(bookings).where(eq(bookings.id, bookingId)).limit(1))[0];
   if (!booking) {
     throw new Error("BOOKING_NOT_FOUND");
@@ -336,6 +340,7 @@ export async function adminReconcileBooking(
     db,
     bookingId,
     now,
+    clock,
     listEscrows: deps.listEscrows,
     platformAddress: deps.platformAddress ?? config.trustlessWorkPlatformAddress,
   });
@@ -344,7 +349,7 @@ export async function adminReconcileBooking(
     action: "reconcile-booking",
     targetId: bookingId,
     reason: deps.reason ?? "admin reconcile",
-    decidedAt: Date.now(),
+    decidedAt: clock.nowMs(),
   });
   return result;
 }
@@ -355,7 +360,8 @@ export async function adminRecheckSubmission(
   adminWallet: string,
   deps: AdminActionDeps = {},
 ): Promise<{ applied: number; duplicates: number; anomalies: number; skipped: number }> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const clock = deps.clock ?? systemClock;
+  const now = deps.now ?? clock.nowSeconds();
   const booking = (await db.select().from(bookings).where(eq(bookings.id, bookingId)).limit(1))[0];
   if (!booking) {
     throw new Error("BOOKING_NOT_FOUND");
@@ -367,6 +373,7 @@ export async function adminRecheckSubmission(
     db,
     bookingId,
     now,
+    clock,
     listEscrows: deps.listEscrows,
     platformAddress: deps.platformAddress ?? config.trustlessWorkPlatformAddress,
   });
@@ -375,7 +382,7 @@ export async function adminRecheckSubmission(
     action: "recheck-submission",
     targetId: bookingId,
     reason: deps.reason ?? "admin re-check submission",
-    decidedAt: Date.now(),
+    decidedAt: clock.nowMs(),
   });
   return result;
 }
@@ -388,7 +395,8 @@ export async function adminReleaseHold(
   adminWallet: string,
   deps: AdminActionDeps = {},
 ): Promise<boolean> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const clock = deps.clock ?? systemClock;
+  const now = deps.now ?? clock.nowSeconds();
   const booking = (await db.select().from(bookings).where(eq(bookings.id, bookingId)).limit(1))[0];
   if (!booking) {
     throw new Error("BOOKING_NOT_FOUND");
@@ -419,7 +427,7 @@ export async function adminReleaseHold(
         action: "release-hold",
         targetId: bookingId,
         reason: deps.reason ?? "admin released hold",
-        decidedAt: Date.now(),
+        decidedAt: clock.nowMs(),
       });
     }
     return result.changes > 0;
@@ -433,7 +441,8 @@ export async function adminAcknowledgeAnomaly(
   anomalyId: string,
   adminWallet: string,
   note: string,
-  now = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
+  clock: Clock = systemClock,
 ): Promise<ReturnType<typeof acknowledgeReconcilerAnomaly>> {
   const anomaly = (await db.select().from(reconcilerAnomalies).where(eq(reconcilerAnomalies.id, anomalyId)).limit(1))[0];
   if (!anomaly) return undefined;
@@ -444,7 +453,7 @@ export async function adminAcknowledgeAnomaly(
       action: "acknowledge-anomaly",
       targetId: anomalyId,
       reason: note,
-      decidedAt: Date.now(),
+      decidedAt: clock.nowMs(),
     });
   }
   return updated;

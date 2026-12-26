@@ -4,7 +4,14 @@
 import { randomBytes } from "node:crypto";
 import type { Db } from "../db/client.js";
 import { getProviderProfileById } from "../db/providerProfiles.js";
-import { hasReportedShopRecently, insertShopReport, listShopReports } from "../db/shopReports.js";
+import { hasReportedShopRecently, insertShopReport, listShopReports, listShopReportsPage } from "../db/shopReports.js";
+import {
+  decodeCursor,
+  encodeCursor,
+  isTimestampIdCursorKey,
+  type PaginatedResult,
+  type PaginationParams,
+} from "../http/pagination.js";
 
 export class ShopNotFoundError extends Error {
   constructor(message = "No shop was found with that id.") {
@@ -101,4 +108,31 @@ export async function getShopReportsForAdmin(db: Db): Promise<ShopReportListItem
     reportedByWallet: r.report.reportedByWallet,
     provider: r.provider,
   }));
+}
+
+/** Issue #332: bounded, cursor-paginated read of shop reports, newest first
+ * (`created_at DESC, id DESC`). */
+export async function getShopReportsForAdminPage(
+  db: Db,
+  pagination: PaginationParams,
+): Promise<PaginatedResult<ShopReportListItem>> {
+  const scope = "admin:shop-reports";
+  const after = pagination.cursor
+    ? decodeCursor(pagination.cursor, scope, isTimestampIdCursorKey)
+    : undefined;
+  const { rows, hasMore } = await listShopReportsPage(db, {
+    limit: pagination.limit,
+    after,
+  });
+  const items = rows.map((r) => ({
+    id: r.report.id,
+    reason: r.report.reason,
+    createdAt: r.report.createdAt,
+    reportedByWallet: r.report.reportedByWallet,
+    provider: r.provider,
+  }));
+  const last = rows.at(-1);
+  const nextCursor =
+    hasMore && last ? encodeCursor(scope, { ts: last.report.createdAt, id: last.report.id }) : null;
+  return { items, nextCursor };
 }

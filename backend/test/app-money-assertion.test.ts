@@ -14,6 +14,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 
 import { createApp } from "../src/app.js";
+import { createFakeClock, type Clock } from "../src/clock.js";
 import {
   MONEY_ASSERTION_TTL_SECONDS,
   issueMoneyAssertionToken,
@@ -76,8 +77,9 @@ async function release(
   bookingId: string,
   walletAddress: string,
   assertionToken?: string,
+  clock?: Clock,
 ) {
-  const token = await sessionJwt(walletAddress);
+  const token = await sessionJwt(walletAddress, clock ? { clock } : {});
   return app.request(`/bookings/${bookingId}/release`, {
     method: "POST",
     headers: {
@@ -91,40 +93,41 @@ async function release(
 test("release refuses a missing, stale, future-skewed, or other-wallet assertion and accepts a fresh one", async () => {
   const result = openTestDatabase();
   try {
+    const clock = createFakeClock(1_700_000_000_000);
     const seed = await seedApprovedBooking(result);
     const app = createApp(result.db, {
+      clock,
       escrowAdapter: fakeEscrowAdapter({ release: async () => ({ unsignedXdr: "x", txHash: "release-tx-hash" }) }),
     });
 
-    const missing = await release(app, seed.bookingId, seed.providerWalletAddress);
+    const missing = await release(app, seed.bookingId, seed.providerWalletAddress, undefined, clock);
     assert.equal(missing.status, 403);
     assert.equal(((await missing.json()) as { code: string }).code, "ASSERTION_REQUIRED");
 
-    const staleToken = await sessionAssertion(seed.providerWalletAddress, {
-      now: new Date(Date.now() - (MONEY_ASSERTION_TTL_SECONDS + 60) * 1000),
-    });
-    const stale = await release(app, seed.bookingId, seed.providerWalletAddress, staleToken);
+    // Mint an assertion at t0, then advance the fake clock past its 5-minute TTL.
+    const staleToken = await sessionAssertion(seed.providerWalletAddress, { clock });
+    clock.advanceSeconds(MONEY_ASSERTION_TTL_SECONDS + 60);
+    const stale = await release(app, seed.bookingId, seed.providerWalletAddress, staleToken, clock);
     assert.equal(stale.status, 403);
     assert.equal(((await stale.json()) as { code: string }).code, "ASSERTION_STALE");
 
     // A clock more than five minutes ahead is a rejection too, not a
     // longer-lived confirmation.
-    const futureToken = await sessionAssertion(seed.providerWalletAddress, {
-      now: new Date(Date.now() + (MONEY_ASSERTION_TTL_SECONDS + 60) * 1000),
-    });
-    const future = await release(app, seed.bookingId, seed.providerWalletAddress, futureToken);
+    const futureClock = createFakeClock(clock.nowMs() + (MONEY_ASSERTION_TTL_SECONDS + 60) * 1000);
+    const futureToken = await sessionAssertion(seed.providerWalletAddress, { clock: futureClock });
+    const future = await release(app, seed.bookingId, seed.providerWalletAddress, futureToken, clock);
     assert.equal(future.status, 403);
     assert.equal(((await future.json()) as { code: string }).code, "ASSERTION_STALE");
 
     // The assertion is for the wallet that owns the action, never just any
     // wallet with a session.
-    const otherWalletToken = await sessionAssertion(seed.clientWalletAddress);
-    const wrongWallet = await release(app, seed.bookingId, seed.providerWalletAddress, otherWalletToken);
+    const otherWalletToken = await sessionAssertion(seed.clientWalletAddress, { clock });
+    const wrongWallet = await release(app, seed.bookingId, seed.providerWalletAddress, otherWalletToken, clock);
     assert.equal(wrongWallet.status, 403);
     assert.equal(((await wrongWallet.json()) as { code: string }).code, "ASSERTION_STALE");
 
-    const freshToken = await sessionAssertion(seed.providerWalletAddress);
-    const accepted = await release(app, seed.bookingId, seed.providerWalletAddress, freshToken);
+    const freshToken = await sessionAssertion(seed.providerWalletAddress, { clock });
+    const accepted = await release(app, seed.bookingId, seed.providerWalletAddress, freshToken, clock);
     assert.equal(accepted.status, 200);
     assert.equal(((await accepted.json()) as { txHash: string }).txHash, "release-tx-hash");
 

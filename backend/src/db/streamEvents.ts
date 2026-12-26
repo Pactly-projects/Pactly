@@ -1,6 +1,7 @@
 /** Issue #277: durable stream event rows backing SSE reconnect replay. */
 import { and, asc, eq, gt, inArray } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db, DbOrTx } from "./client.js";
 import { bookings, providerProfiles, streamEvents } from "./schema.js";
 
@@ -19,7 +20,7 @@ export function insertStreamEventSync(
   bookingId: string,
   type: string,
   state: Record<string, unknown>,
-  createdAt = Date.now(),
+  createdAt: number = systemClock.nowMs(),
 ): number {
   const payload = JSON.stringify({ bookingId, type, ...state });
   const result = db
