@@ -9,10 +9,11 @@
 import { systemClock } from "../clock.js";
 import { getProviderProfileByWallet } from "../db/providerProfiles.js";
 import { listBookingRowsForProviderInRange, type BookingWithSlot } from "../db/bookings.js";
+import { listStaffForProvider } from "../db/shopStaff.js";
 import { NotAProviderError } from "./profile.js";
 import type { Db } from "../db/client.js";
 
-const CSV_HEADER = ["booking_id", "start", "status", "deposit_amount", "currency", "contract_id"];
+const CSV_HEADER = ["booking_id", "start", "status", "deposit_amount", "currency", "contract_id", "staff"];
 
 export class InvalidExportRangeError extends Error {
   constructor(message = "from and to must be integer epoch seconds, with from before to.") {
@@ -66,7 +67,12 @@ function bookingStatus(booking: BookingWithSlot["booking"], now: number): string
 
 /** The file's own body: the six named columns, in that order, one row per
  * booking whose slot starts inside the range. */
-export function buildProviderBookingsCsv(rows: BookingWithSlot[], now: number = systemClock.nowSeconds()): string {
+export function buildProviderBookingsCsv(
+  rows: BookingWithSlot[],
+  now: number = systemClock.nowSeconds(),
+  /** Issue #359: staff id -> name, for the `staff` column (empty for the shop's own calendar). */
+  staffNames: ReadonlyMap<string, string> = new Map(),
+): string {
   const lines = [CSV_HEADER.join(",")];
   for (const { booking, slotStartsAt } of rows) {
     const start = slotStartsAt === null ? "" : new Date(slotStartsAt * 1000).toISOString();
@@ -78,6 +84,7 @@ export function buildProviderBookingsCsv(rows: BookingWithSlot[], now: number = 
         csvField(booking.depositAmount),
         csvField("USDC"),
         csvField(booking.escrowContractId ?? ""),
+        csvField(booking.staffId ? (staffNames.get(booking.staffId) ?? "") : ""),
       ].join(","),
     );
   }
@@ -113,5 +120,6 @@ export async function exportProviderBookings(
     throw new NotAProviderError();
   }
   const rows = await listBookingRowsForProviderInRange(db, profile.id, range.from, range.to);
-  return { csv: buildProviderBookingsCsv(rows, now), fileName: exportFileName(profile.displayName) };
+  const staffNames = new Map((await listStaffForProvider(db, profile.id)).map((member) => [member.id, member.displayName]));
+  return { csv: buildProviderBookingsCsv(rows, now, staffNames), fileName: exportFileName(profile.displayName) };
 }

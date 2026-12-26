@@ -10,13 +10,14 @@
  * resumes from where it left off rather than from the first ledger.
  */
 import { systemClock, type Clock } from "../clock.js";
+import { logger } from "../observability/logger.js";
 import { getCursor, setCursor } from "../db/cursor.js";
 import { getBookingById, recordVerifiedSessionCountedSync, updateEscrowStateSync } from "../db/bookings.js";
-import { insertProcessedEventIfNewSync } from "../db/processedEvents.js";
+import { insertChainEventAnomalyIfNewSync, insertProcessedEventIfNewSync } from "../db/processedEvents.js";
 import { appendAuditEntrySync, auditedTransaction } from "../db/auditLog.js";
 import type { Db, DbOrTx } from "../db/client.js";
 import type { EscrowState } from "../db/schema.js";
-import type { ChainEvent, EventName, FetchEvents } from "./events.js";
+import type { ChainEvent, ChainEventAnomaly, EventName, FetchEvents } from "./events.js";
 
 /**
  * `released` and `forfeited` both end with the professional paid, so both
@@ -39,7 +40,13 @@ export function escrowStateForEvent(eventType: EventName, amount = "0"): EscrowS
     case "refunded":
     case "cancelled":
       return "refunded";
+    default:
+      return assertNever(eventType);
   }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`Unhandled escrow event: ${String(value)}`);
 }
 
 /** Prefer the structured payload's resulting state when the decoder supplied
@@ -138,7 +145,7 @@ export async function processEvent(
 }
 
 function defaultLog(message: string): void {
-  console.error(message);
+  logger.warn(message);
 }
 
 export interface EventWorkerDeps {
@@ -146,6 +153,18 @@ export interface EventWorkerDeps {
   fetchEvents: FetchEvents;
   log?: (message: string) => void;
   clock?: Clock;
+}
+
+function recordAnomaly(db: Db, anomaly: ChainEventAnomaly, log: (message: string) => void, clock: Clock): boolean {
+  const inserted = insertChainEventAnomalyIfNewSync(db, {
+    eventId: anomaly.id,
+    ledger: anomaly.ledger,
+    reason: anomaly.reason,
+    ...(anomaly.bookingId ? { bookingId: anomaly.bookingId } : {}),
+    firstSeenAt: clock.nowMs(),
+  });
+  if (inserted) log(`[event-worker] anomaly: ${anomaly.reason} event at ledger ${anomaly.ledger} (event id ${anomaly.id})`);
+  return inserted;
 }
 
 export interface RunEventWorkerResult {
@@ -163,11 +182,11 @@ export async function runEventWorkerOnce(deps: EventWorkerDeps): Promise<RunEven
   const { db, fetchEvents, log = defaultLog } = deps;
   const clock = deps.clock ?? systemClock;
   const cursor = await getCursor(db);
-  const { events, cursor: nextCursor } = await fetchEvents(cursor);
+  const { events, anomalies: decodeAnomalies = [], cursor: nextCursor } = await fetchEvents(cursor);
 
   let applied = 0;
   let duplicates = 0;
-  let anomalies = 0;
+  let anomalies = decodeAnomalies.reduce((count, anomaly) => count + (recordAnomaly(db, anomaly, log, clock) ? 1 : 0), 0);
   for (const event of events) {
     const outcome = await processEvent(db, event, log, { clock });
     if (outcome === "applied") applied += 1;

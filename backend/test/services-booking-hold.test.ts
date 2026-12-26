@@ -119,7 +119,7 @@ test("an expired, never-deployed hold frees the slot for a second client", async
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
     const clock = createFakeClock(1_000_000_000);
     const slotStartsAt = clock.nowSeconds() + 3600;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
     const originalWallet = Keypair.random().publicKey();
     const secondWallet = Keypair.random().publicKey();
     const first = await holdSlot(
@@ -698,7 +698,7 @@ test("expireHolds logs an anomaly only for an expired, unconfirmed hold whose sl
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
     const clock = createFakeClock(1_000_000_000);
     const slotStartsAt = clock.nowSeconds() + 7200;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
 
     const first = await holdSlot(
       result.db,
@@ -731,13 +731,13 @@ test("expireHolds logs an anomaly only for an expired, unconfirmed hold whose sl
   }
 });
 
-test("expireHolds also catches two bookings sharing one slot where one is locked and the other is locked or actively held, logging each pair once per process", async () => {
+test("expireHolds catches conflicting bookings and persists the warning dedupe", async () => {
   const result = openTestDatabase();
   try {
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
     const clock = createFakeClock(1_000_000_000);
     const slotStartsAt = clock.nowSeconds() + 7200;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
 
     const bookingA = await holdSlot(
       result.db,

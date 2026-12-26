@@ -270,7 +270,7 @@ export async function seedDemoData(db: Db, logPrefix = "[seed:demo]", clock: Clo
   const now = clock.nowSeconds();
   for (const provider of DEMO_PROVIDERS) {
     const providerProfileId = await upsertProvider(db, categoryIdBySlug, provider, clock);
-    await replaceFutureSlots(db, providerProfileId, demoSlots(now, provider.dailySlotHours), now, clock);
+    await replaceFutureSlots(db, providerProfileId, demoSlots(now, provider.dailySlotHours), now, null, clock);
   }
   console.log(`${logPrefix} upserted ${DEMO_CATEGORIES.length} categories and ${DEMO_PROVIDERS.length} providers`);
 
@@ -291,7 +291,7 @@ export async function seedDemoData(db: Db, logPrefix = "[seed:demo]", clock: Clo
       dailySlotHours: [10, 14, 18],
     };
     const providerProfileId = await upsertProvider(db, categoryIdBySlug, yourProvider, clock);
-    await replaceFutureSlots(db, providerProfileId, demoSlots(now, yourProvider.dailySlotHours), now, clock);
+    await replaceFutureSlots(db, providerProfileId, demoSlots(now, yourProvider.dailySlotHours), now, null, clock);
     console.log(`${logPrefix} upserted SEED_PROVIDER_WALLET profile for ${seedWallet}`);
   } else {
     console.log(`${logPrefix} SEED_PROVIDER_WALLET not set -- skipping the tester's own profile`);

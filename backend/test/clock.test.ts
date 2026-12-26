@@ -147,19 +147,19 @@ test("backward-moving clock invalidates rate cache and keeps runner job duration
   };
 
   const first = await getTryRate({ fetchImpl: fakeFetch, clock });
-  assert.equal(first.rate, "41.00");
+  assert.equal(first.value.rate, "41.00");
   assert.equal(priceCalls, 1);
 
   // Still inside TTL -> served from cache.
   clock.advanceSeconds(10);
   const cached = await getTryRate({ fetchImpl: fakeFetch, clock });
-  assert.equal(cached.rate, "41.00");
+  assert.equal(cached.value.rate, "41.00");
   assert.equal(priceCalls, 1);
 
   // Clock jumps backwards before fetchedAtMs -> must not treat future entry as permanently fresh.
   clock.setMs(1_700_000_050_000);
   const refreshed = await getTryRate({ fetchImpl: fakeFetch, clock });
-  assert.equal(refreshed.rate, "42.00");
+  assert.equal(refreshed.value.rate, "42.00");
   assert.equal(priceCalls, 2);
   resetRateCacheForTests();
 
@@ -253,7 +253,7 @@ test("serverless per-request app composition respects each request's injected cl
     const clock = createFakeClock(1_700_000_000_000);
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
     const slotStartsAt = clock.nowSeconds() + 3600;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
 
     const clientWallet = "GSERVERLESSCLIENT000000000000000000000000000000000000000";
     const hold = await holdSlot(

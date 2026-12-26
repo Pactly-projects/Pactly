@@ -14,6 +14,7 @@ import { inArray } from "drizzle-orm";
 
 import { createApp, type App } from "./app.js";
 import { systemClock, type Clock } from "./clock.js";
+import { AnchorCacheStore } from "./cache/store.js";
 import { config, formatStartupSummary, shouldSeedDemoData, type Config } from "./config.js";
 import { closeDatabase, openDatabase, type Db, type OpenDatabaseResult } from "./db/client.js";
 import { listCategories } from "./db/categories.js";
@@ -111,8 +112,9 @@ export function boot(clock: Clock = systemClock): Promise<BootedServer> {
             integrityIntervalMs: config.integrityCheckIntervalMinutes * 60_000,
           },
         });
+        console.info("[runner] started; see docs/runbooks/workers.md for scheduled-job checks");
         let shuttingDown = false;
-        const app = createApp(db, { clock, isShuttingDown: () => shuttingDown });
+        const app = createApp(db, { clock, isShuttingDown: () => shuttingDown, cacheStore: new AnchorCacheStore(sqlite) });
         const shutdown = createShutdown({
           runner,
           refuseRequests: () => {

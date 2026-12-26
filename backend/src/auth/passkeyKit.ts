@@ -25,6 +25,7 @@ import {
 
 import { systemClock, toUtcDayString, type Clock } from "../clock.js";
 import { config } from "../config.js";
+import { outboundFetch } from "../http/outbound.js";
 import { encryptSecret, passkeyKitRailKeypair } from "../custodial/keys.js";
 import type { Db } from "../db/client.js";
 import { getUserByWalletAddress, insertUser, updateUserWalletAndSecret, saveVerifiedWalletCredential, deleteWalletCredential } from "../db/users.js";
@@ -35,7 +36,6 @@ import { SponsorPolicyError, type SponsoredCall } from "./sponsorPolicy.js";
 /** Stored on `users.encrypted_secret` so `/me/sign` knows there is no seed. */
 export const PASSKEY_KIT_SECRET_MARKER = "passkey-kit";
 
-const FRIENDBOT_TIMEOUT_MS = 20_000;
 const SUBMIT_POLL_MS = 2_000;
 const SUBMIT_POLL_ATTEMPTS = 20;
 
@@ -90,8 +90,10 @@ async function loadFeePayer(payer: Keypair, server: StellarRpc.Server) {
   }
   const url = new URL(config.friendbotUrl);
   url.searchParams.set("addr", payer.publicKey());
-  const response = await fetch(url, { signal: AbortSignal.timeout(FRIENDBOT_TIMEOUT_MS) });
-  if (!response.ok) throw new PasskeyKitSubmitError("Friendbot could not fund the testnet fee sponsor.");
+  const response = await outboundFetch(url);
+  if (!response.ok) {
+    throw new PasskeyKitSubmitError(`Friendbot refused to fund the passkey fee-payer (HTTP ${response.status}).`);
+  }
   return server.getAccount(payer.publicKey());
 }
 

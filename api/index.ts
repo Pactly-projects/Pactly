@@ -22,6 +22,7 @@ import { Hono } from "hono";
 import { createApp } from "../backend/src/app.js";
 import { systemClock, type Clock } from "../backend/src/clock.js";
 import { config as appConfig, shouldSeedDemoData, type Config } from "../backend/src/config.js";
+import { AnchorCacheStore } from "../backend/src/cache/store.js";
 import { closeDatabase, openDatabase } from "../backend/src/db/client.js";
 import { listCategories } from "../backend/src/db/categories.js";
 import { runRunnerTicksOnce } from "../backend/src/runner.js";
@@ -123,6 +124,15 @@ async function handle(
   rewritten.searchParams.delete("path");
   rewritten.pathname = `/api${path ? `/${path.replace(/^\/+/, "")}` : ""}`;
   req.url = `${rewritten.pathname}${rewritten.search}`;
+
+  // Issue #277: long-lived SSE responses are limited on the serverless
+  // deployment. Answer 503 so the browser falls back to polling at once.
+  if (/\/(me|bookings\/[^/]+)\/stream$/.test(rewritten.pathname)) {
+    res.statusCode = 503;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ code: "STREAM_UNAVAILABLE", message: "Live updates are not available in this deployment." }));
+    return;
+  }
   const method = (req.method ?? "GET").toUpperCase();
   const isReadOnly = READ_ONLY_METHODS.has(method);
   const host = req.headers.host ?? "localhost";
@@ -167,7 +177,15 @@ async function handle(
             });
           }
           const root = new Hono();
-          root.route("/api", createApp(database.db, { clock, passkeySponsorAvailable: false, walletLoginAvailable: false }));
+          root.route(
+            "/api",
+            createApp(database.db, {
+              clock,
+              passkeySponsorAvailable: false,
+              walletLoginAvailable: false,
+              cacheStore: new AnchorCacheStore(database.sqlite),
+            }),
+          );
           const response = await root.fetch(
             new Request(url, { method, headers, ...(body !== undefined ? { body: new Uint8Array(body) } : {}) }),
             // `getConnInfo` (rate limiting) reads the socket from here; the

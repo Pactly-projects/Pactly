@@ -380,7 +380,7 @@ test("public 30-day window and weekday update use shop-local calendar across fal
     assert.equal(zonedClock(monEveningNy, "America/New_York").weekday, 1); // Monday in NY
 
     const tueMorningNy = localDateToEpochSeconds("America/New_York", 2026, 11, 3, 9 * 60);
-    await replaceFutureSlots(result.db, providerId, [tueMorningNy], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerId, [tueMorningNy], clock.nowSeconds(), null, clock);
 
     // Updating weekday=1 (Monday) saves monEveningNy and preserves Tuesday's slot.
     const updated = await updateProviderAvailability(

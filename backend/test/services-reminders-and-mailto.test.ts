@@ -34,7 +34,7 @@ test("Issue #153: do not remind anyone about a booking that was cancelled", asyn
     const clientWallet = Keypair.random().publicKey();
     const providerProfileId = await seedProviderProfile(result, { isApproved: true, walletAddress: providerWallet });
     const slotStartsAt = clock.nowSeconds() + 3600; // 1 hour out (within 24h)
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
 
     const hold = await holdSlot(
       result.db,
@@ -84,7 +84,7 @@ test("Issue #153: returned deposit is treated as cancelled and reminder already 
     const clientWallet = Keypair.random().publicKey();
     const providerProfileId = await seedProviderProfile(result, { isApproved: true, walletAddress: providerWallet });
     const slotStartsAt = clock.nowSeconds() + 3600;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
 
     const hold = await holdSlot(
       result.db,
@@ -120,7 +120,7 @@ test("Issue #152: client can silence reminder on one booking", async () => {
     const otherClientWallet = Keypair.random().publicKey();
     const providerProfileId = await seedProviderProfile(result, { isApproved: true, walletAddress: providerWallet });
     const slotStartsAt = clock.nowSeconds() + 3600;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
 
     const hold = await holdSlot(
       result.db,
@@ -179,7 +179,7 @@ test("Issue #151: shop can use same-morning reminder instead of day-before", asy
     // Slot is tomorrow at 10:00 UTC (2026-06-15T10:00:00Z, epoch 1781517600)
     const slotStartsAt = 1781517600;
     const clock = createFakeClock((slotStartsAt - 24 * 3600) * 1000);
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
 
     const hold = await holdSlot(
       result.db,

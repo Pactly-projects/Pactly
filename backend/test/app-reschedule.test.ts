@@ -60,6 +60,7 @@ test("a locked booking moves inside the window, keeping its escrow, and is refus
       providerProfileId,
       [slotOld, slotNew, slotOutsideOld, slotOutsideNew, slotTaken],
       clock.nowSeconds(),
+      null,
       clock,
     );
 
@@ -70,7 +71,7 @@ test("a locked booking moves inside the window, keeping its escrow, and is refus
       sessionLengthMinutes: 60,
       isApproved: true,
     });
-    await replaceFutureSlots(result.db, otherProviderProfileId, [slotOtherProvider], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, otherProviderProfileId, [slotOtherProvider], clock.nowSeconds(), null, clock);
 
     // The booking that will move, locked inside its window.
     const moving = await holdSlot(

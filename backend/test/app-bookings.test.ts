@@ -518,7 +518,7 @@ test("POST /bookings/:id/lock gives 409 HOLD_EXPIRED once the hold's own clock h
     const clock = createFakeClock(1_700_000_000_000);
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
     const slotStartsAt = clock.nowSeconds() + 3600;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
     const clientWalletAddress = "GOWNERWALLETHOLDEXP";
     const hold = await holdSlot(result.db, { providerProfileId, clientWalletAddress, slotStartsAt }, { ...FAKE_USDC_DEPS, clock });
 
@@ -542,7 +542,7 @@ test("POST /bookings/:id/fund does not expire when a deploy contract id is alrea
     const clock = createFakeClock(1_700_000_000_000);
     const providerProfileId = await seedProviderProfile(result, { isApproved: true });
     const slotStartsAt = clock.nowSeconds() + 7200;
-    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), clock);
+    await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt], clock.nowSeconds(), null, clock);
     const clientWalletAddress = "GOWNERWALLETHOLDEXP2";
     const hold = await holdSlot(result.db, { providerProfileId, clientWalletAddress, slotStartsAt }, { ...FAKE_USDC_DEPS, clock });
 

@@ -309,7 +309,7 @@ test("GET /me/events, /admin/applications, /admin/audit, /admin/shop-reports, an
 
     // Seed one booking + 250 events (with timestamp ties across groups of 5).
     const eventBookingId = randomBookingId();
-    await replaceFutureSlots(result.db, providerId, [now + 7200], now, clock);
+    await replaceFutureSlots(result.db, providerId, [now + 7200], now, null, clock);
     await insertBooking(result.db, {
       id: eventBookingId,
       providerProfileId: providerId,
@@ -434,6 +434,7 @@ test("GET /me/events, /admin/applications, /admin/audit, /admin/shop-reports, an
             reason: "disagreement",
             txHash: `tx-dispute-${i}`,
             openedAt: now + Math.floor(i / 2) * 100,
+            confirmedAt: now + Math.floor(i / 2) * 100,
           })
           .run();
       }
