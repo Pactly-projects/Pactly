@@ -35,6 +35,6 @@
     "concurrently": "10.0.5"
   },
   "dependencies": {
-    "@vercel/blob": "^2.8.0"
+    "@vercel/blob": "^3.0.1"
   }
 }
