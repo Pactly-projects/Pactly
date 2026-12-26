@@ -84,6 +84,9 @@ export const BOOKING_PATHS = [
   "/providers/:id/waitlist",
   "/me/waitlist",
   "/me/provider/waitlist",
+  // Issue #358: review reports share the booking bucket, so one wallet or
+  // IP cannot flood the admin queue.
+  "/reviews/:id/report",
 ] as const;
 
 export function clientIp(c: Context, trustProxy: boolean): string {

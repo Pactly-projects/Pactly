@@ -1236,7 +1236,7 @@ test("an old-fixture database already stamped at version 1 is upgraded and self-
 
     runMigrations(sqlite);
 
-    // Upgraded past version 1 to the latest (migration 2 adds the
+    // Upgraded past version 1 to the latest (migration 5 adds the
     // waitlist/purge/field-encryption schema), and the missing later
     // baseline column was added by self-heal.
     assert.equal(getVersion(sqlite), LATEST);

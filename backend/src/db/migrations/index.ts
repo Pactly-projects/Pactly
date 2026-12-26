@@ -24,7 +24,10 @@ import type { Database } from "better-sqlite3";
 
 import { selfHealBaseline } from "./baseline.js";
 import { migration as initialMigration } from "./0001_initial.js";
-import { migration as waitlistPurgeFieldEncryptionMigration } from "./0002_waitlist_purge_field_encryption.js";
+import { migration as chainEventAnomaliesMigration } from "./0002_chain_event_anomalies.js";
+import { migration as conflictWarningPairsMigration } from "./0003_conflict_warning_pairs.js";
+import { migration as reviewRepliesMigration } from "./0004_review_replies_and_reports.js";
+import { migration as waitlistPurgeFieldEncryptionMigration } from "./0005_waitlist_purge_field_encryption.js";
 
 export interface Migration {
   /** Monotonically increasing version number. Applied in ascending order. */
@@ -39,7 +42,13 @@ export interface Migration {
 
 /** The schema version this code understands. Bump this and add a migration
  * file whenever the database schema changes. */
-export const MIGRATIONS: readonly Migration[] = [initialMigration, waitlistPurgeFieldEncryptionMigration];
+export const MIGRATIONS: readonly Migration[] = [
+  initialMigration,
+  chainEventAnomaliesMigration,
+  conflictWarningPairsMigration,
+  reviewRepliesMigration,
+  waitlistPurgeFieldEncryptionMigration,
+];
 export const LATEST = MIGRATIONS[MIGRATIONS.length - 1]!.version;
 
 export const SCHEMA_VERSION_TABLE = "schema_version";
@@ -117,6 +126,9 @@ export function runMigrations(sqlite: Database): void {
   if (current > LATEST) {
     throw new NewerDatabaseError(current, LATEST);
   }
+  // A later step may alter a baseline table, so an already stamped database
+  // that is missing one is repaired before the pending steps run.
+  if (current >= 1) selfHealBaseline(sqlite);
   for (const migration of MIGRATIONS.filter((m) => m.version > current)) {
     runMigration(sqlite, migration);
   }
