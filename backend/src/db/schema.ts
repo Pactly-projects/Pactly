@@ -310,6 +310,35 @@ export type DisputeReason = (typeof DISPUTE_REASONS)[number];
 export const DISPUTE_OPENER_ROLES = ["client", "provider"] as const;
 export type DisputeOpenerRole = (typeof DISPUTE_OPENER_ROLES)[number];
 
+/** Issue #347: a weekly series of appointments. Each occurrence is an
+ * ordinary `bookings` row whose `seriesId` points here; the series itself
+ * counts as one open hold against the per-wallet cap. */
+export const SERIES_STATES = ["held", "locked", "expired", "cancelled"] as const;
+export type SeriesState = (typeof SERIES_STATES)[number];
+
+export const bookingSeries = sqliteTable("booking_series", {
+  id: text("id").primaryKey(),
+  providerProfileId: text("provider_profile_id")
+    .notNull()
+    .references(() => providerProfiles.id),
+  clientWalletAddress: text("client_wallet_address").notNull(),
+  clientEmail: text("client_email"),
+  /** The shop's IANA zone at hold time; every recurrence keeps this local
+   * wall-clock start time across DST changes. */
+  timezone: text("timezone").notNull(),
+  /** Weekly interval in weeks (currently always 1; kept as a rule value). */
+  intervalWeeks: integer("interval_weeks").notNull().default(1),
+  occurrenceCount: integer("occurrence_count").notNull(),
+  /** UTC epoch seconds of the first occurrence. */
+  firstStartsAt: integer("first_starts_at").notNull(),
+  state: text("state", { enum: SERIES_STATES }).notNull().default("held"),
+  /** Shared hold expiry -- every occurrence of the series expires together. */
+  holdExpiresAt: integer("hold_expires_at").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
+export type BookingSeriesRow = typeof bookingSeries.$inferSelect;
+
 export const bookings = sqliteTable("bookings", {
   id: text("id").primaryKey(),
   providerProfileId: text("provider_profile_id")
@@ -403,6 +432,8 @@ export const bookings = sqliteTable("bookings", {
   /** Issue #359: the staff member this booking is with; null for the shop's
    * default calendar (every booking made before staff existed). */
   staffId: text("staff_id").references(() => shopStaff.id),
+  /** Issue #347: the booking series this occurrence belongs to, if any. */
+  seriesId: text("series_id").references(() => bookingSeries.id),
   /**
    * Story 3.4 (AD-13): the hold's own 10-minute expiry, UTC epoch seconds.
    * `null` for a pre-3.4 booking. Once this passes with `escrowState` still

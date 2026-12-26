@@ -22,7 +22,7 @@ backend/src/db/migrations/
 ## How to add a migration
 
 1. Create `backend/src/db/migrations/NNNN_description.ts` where `NNNN` is the
-   next number after the highest existing migration (currently `0011`).
+   next number after the highest existing migration (currently `0012`).
 
 2. Export a `migration` object with `version` (the new number) and an
    `up(sqlite)` function:

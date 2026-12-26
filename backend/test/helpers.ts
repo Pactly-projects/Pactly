@@ -12,7 +12,8 @@ import { openDatabase, closeDatabase as closeOpenDatabase, type OpenDatabaseResu
 import type { PactlyJwtOptions } from "../src/auth/challenge.js";
 
 export type { OpenDatabaseResult };
-import { availabilitySlots, categories, type BalanceState } from "../src/db/schema.js";
+import { eq } from "drizzle-orm";
+import { availabilitySlots, categories, providerProfiles, type BalanceState } from "../src/db/schema.js";
 import { insertProviderProfile } from "../src/db/providerProfiles.js";
 import { insertBooking, setAnchorDeposit } from "../src/db/bookings.js";
 import type { ChainEvent, EventName } from "../src/chain/events.js";
@@ -107,6 +108,12 @@ export interface SeedProviderProfileOptions {
   displayName?: string;
   title?: string;
   location?: string;
+  /** Issue #347: shop-local zone used for weekly series recurrence. */
+  timeZone?: string;
+  /** Alias of `timeZone`. */
+  timezone?: string;
+  /** Issue #36/#347: maximum days ahead a slot may start. */
+  maxBookingDaysAhead?: number | null;
   /** Story 3.3: search covers this too -- most tests never need it, so it
    * defaults to `''` (the schema's own default), same as every other
    * unspecified profile column here. */
@@ -138,6 +145,7 @@ export async function seedProviderProfile(
     displayName: options.displayName ?? "Test Provider",
     title: options.title ?? "Licensed Professional",
     location: options.location ?? "Istanbul",
+    ...(options.timeZone !== undefined ? { timeZone: options.timeZone } : {}),
     bio: options.bio ?? "",
     sessionFormat: options.sessionFormat ?? "video",
     sessionLengthMinutes: options.sessionLengthMinutes ?? 50,
@@ -146,9 +154,17 @@ export async function seedProviderProfile(
     cancellationWindowHours: options.cancellationWindowHours ?? 24,
     minimumNoticeMinutes: options.minimumNoticeMinutes ?? 0,
     bufferMinutes: options.bufferMinutes ?? 0,
+    maxBookingDaysAhead: options.maxBookingDaysAhead,
     isApproved: options.isApproved ?? false,
     createdAt: Date.now(),
   });
+  const shopTimezone = options.timezone ?? options.timeZone;
+  if (shopTimezone !== undefined) {
+    await result.db
+      .update(providerProfiles)
+      .set({ timezone: shopTimezone })
+      .where(eq(providerProfiles.id, id));
+  }
   return id;
 }
 
