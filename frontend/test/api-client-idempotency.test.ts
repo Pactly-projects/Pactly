@@ -10,7 +10,10 @@ const covered = [
   "/bookings/booking-1/reschedule",
   "/bookings/booking-1/balance/pay",
   "/bookings/booking-1/balance/submit",
+  "/bookings/booking-1/balance/swap",
+  "/bookings/booking-1/balance/swap/submit",
   "/me/provider/cash-out",
+  "/me/provider/cash-out/identity",
   "/me/provider/cash-out/withdrawal-1/submit",
   "/bookings/booking-1/dispute",
   "/bookings/booking-1/release",
@@ -39,15 +42,37 @@ test("a network retry reuses its action key, then a new action gets a fresh key"
   const keys: string[] = [];
   globalThis.fetch = async (_input, init) => {
     keys.push((init?.headers as Record<string, string>)["Idempotency-Key"]);
-    if (keys.length === 1) throw new Error("connection lost");
+    // The first attempt and its one internal resend both lose the connection.
+    if (keys.length <= 2) throw new Error("connection lost");
     return Response.json({ ok: true });
   };
   try {
-    await assert.rejects(apiPost("/bookings/booking-2/balance/pay", {}, "token"), (error: unknown) => error instanceof ApiError && error.code === "NETWORK");
+    await assert.rejects(
+      apiPost("/bookings/booking-2/balance/pay", {}, "token", { retryDelayMs: 1 }),
+      (error: unknown) => error instanceof ApiError && error.failureKind === "unknown-outcome",
+    );
     await apiPost("/bookings/booking-2/balance/pay", {}, "renewed-token");
     await apiPost("/bookings/booking-2/balance/pay", {}, "renewed-token");
+    assert.equal(keys.length, 4);
     assert.equal(keys[0], keys[1]);
-    assert.notEqual(keys[1], keys[2]);
+    assert.equal(keys[1], keys[2], "the user's retry reuses the key");
+    assert.notEqual(keys[2], keys[3]);
+  } finally { globalThis.fetch = original; }
+});
+
+test("a request the backend does not deduplicate is never resent after an unknown outcome", async () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    throw new Error("connection lost");
+  };
+  try {
+    await assert.rejects(
+      apiPost("/bookings/hold", { providerId: "p" }, "token", { retryDelayMs: 1 }),
+      (error: unknown) => error instanceof ApiError && error.failureKind === "unknown-outcome",
+    );
+    assert.equal(calls, 1);
   } finally { globalThis.fetch = original; }
 });
 

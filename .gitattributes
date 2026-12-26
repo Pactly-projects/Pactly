@@ -1,0 +1,10 @@
+# Generated files and snapshots. Mark them as generated so reviews collapse
+# them and contributors remember to regenerate instead of editing by hand.
+package-lock.json                         linguist-generated=true -diff
+contracts/escrow/Cargo.lock               linguist-generated=true -diff
+contracts/escrow/test_snapshots/**        linguist-generated=true -diff
+**/dist/**                                linguist-generated=true -diff
+**/*.wasm                                 binary linguist-generated=true
+docs/bmad/**                              linguist-generated=true -diff
+docs/bmad-output/**                       linguist-generated=true -diff
+docs/screenshots/**                       binary linguist-generated=true

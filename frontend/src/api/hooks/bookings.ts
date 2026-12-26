@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiDelete, apiGet, apiPost, apiPut, ApiError } from "../client";
+import { apiDelete, apiGet, apiPost, apiPut, ApiError, createIdempotencyKey } from "../client";
 import { queryKeys, STALE_TIMES, pollWhile } from "../keys";
 import { applyMutationInvalidations } from "../mutations";
 import type * as T from "../types";
@@ -75,6 +75,8 @@ export interface HoldSlotInput {
   /** Optional client contact email for the shop's post-release mailto draft. */
   clientEmail?: string;
   renewExpired?: boolean;
+  /** Issue #359: a staff member's id; omitted or "any" lets the shop assign one. */
+  staffId?: string;
 }
 
 /**
@@ -111,8 +113,13 @@ export function lockDeposit(bookingId: string, session: Session, rebuild = false
   return apiPost<LockResponse>(`/bookings/${bookingId}/lock`, { rebuild, anchorQuoteId }, session.token);
 }
 
-export function fundDeposit(bookingId: string, session: Session, assertionToken?: string): Promise<FundResponse> {
-  return apiPost<FundResponse>(`/bookings/${bookingId}/fund`, {}, session.token, { assertionToken });
+export function fundDeposit(
+  bookingId: string,
+  session: Session,
+  assertionToken?: string,
+  idempotencyKey?: string,
+): Promise<FundResponse> {
+  return apiPost<FundResponse>(`/bookings/${bookingId}/fund`, {}, session.token, { assertionToken, idempotencyKey });
 }
 
 /** `GET /bookings/:id` once, outside the poll -- what the booking screen
@@ -170,9 +177,12 @@ export async function fundDepositWithRetry(
   delayMs = 2500,
 ): Promise<FundResponse> {
   const REJECTED_RETRY_WINDOW_MS = 30_000;
+  // Issue #276: one idempotency key for this user action, reused on every
+  // retry so a replay returns the stored response of the first attempt.
+  const idempotencyKey = createIdempotencyKey();
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await fundDeposit(bookingId, session, assertionToken);
+      return await fundDeposit(bookingId, session, assertionToken, idempotencyKey);
     } catch (error) {
       const withinRejectedWindow = Date.now() - deploySubmittedAtMs < REJECTED_RETRY_WINDOW_MS;
       const retryable =
@@ -194,7 +204,7 @@ export async function fundDepositWithRetry(
 export function useProof(id: string | undefined) {
   return useQuery({
     queryKey: queryKeys.proof(id),
-    queryFn: () => apiGet<ProofResponse>(`/proof/${id}`),
+    queryFn: ({ signal }) => apiGet<ProofResponse>(`/proof/${id}`, undefined, { signal }),
     enabled: Boolean(id),
     retry: false,
   });
@@ -211,7 +221,7 @@ const BOOKING_POLL_INTERVAL_MS = 2000;
 export function useBooking(bookingId: string | undefined, session: Session | undefined, options: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: queryKeys.booking(bookingId, session?.walletAddress),
-    queryFn: () => apiGet<BookingView>(`/bookings/${bookingId}`, session?.token),
+    queryFn: ({ signal }) => apiGet<BookingView>(`/bookings/${bookingId}`, session?.token, { signal }),
     enabled: Boolean(bookingId && session) && (options.enabled ?? true),
     retry: false,
     // Review follow-up: stop polling once a terminal `escrowState` is seen
@@ -236,7 +246,7 @@ export function useMyBookings(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.bookings(session?.walletAddress),
     staleTime: STALE_TIMES.bookings,
-    queryFn: () => apiGet<MyBookingsResponse>("/me/bookings", session?.token),
+    queryFn: ({ signal }) => apiGet<MyBookingsResponse>("/me/bookings", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });
@@ -247,7 +257,7 @@ export function useMyBookings(session: Session | undefined) {
 export function useMyEvents(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.events(session?.walletAddress),
-    queryFn: () => apiGet<MyEventsResponse>("/me/events", session?.token),
+    queryFn: ({ signal }) => apiGet<MyEventsResponse>("/me/events", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });
@@ -258,9 +268,8 @@ export function useProviderBookings(session: Session | undefined) {
   return useQuery({
     queryKey: queryKeys.me.providerBookings(session?.walletAddress),
     staleTime: STALE_TIMES.bookings,
-    queryFn: () => apiGet<ProviderBookingsResponse>("/me/provider/bookings", session?.token),
+    queryFn: ({ signal }) => apiGet<ProviderBookingsResponse>("/me/provider/bookings", session?.token, { signal }),
     enabled: Boolean(session),
     retry: false,
   });
 }
-

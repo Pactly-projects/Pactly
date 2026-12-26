@@ -1,8 +1,8 @@
 node_modules
 .git
 .claude
-_bmad-output
-_bmad
+docs/bmad-output
+docs/bmad
 target
 contracts/escrow/target
 backend/data

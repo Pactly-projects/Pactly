@@ -14,6 +14,7 @@ import {
 } from "@stellar/stellar-sdk";
 
 import { config } from "../config.js";
+import { createRpcServer } from "./rpcServer.js";
 import type { NativeBookingRead, OnChainNativeBooking, ReadNativeBookings } from "./reconciler.js";
 
 const BOOKING_STATES = ["Locked", "Released", "Refunded", "Disputed"] as const;
@@ -51,10 +52,12 @@ function decodeBooking(native: {
 }
 
 export function liveReadNativeBookings(contractId: string): ReadNativeBookings {
-  const server = new rpc.Server(config.sorobanRpcUrl);
   return async (bookingIds) => {
     const reads = new Map<string, NativeBookingRead>();
     if (bookingIds.length === 0) return reads;
+    // Built on first use, not when the dependencies are composed: composing
+    // the app must not fail on an RPC URL this read never ends up using.
+    const server = createRpcServer(config.sorobanRpcUrl);
 
     const source = Keypair.random();
     const account = new Account(source.publicKey(), "0");

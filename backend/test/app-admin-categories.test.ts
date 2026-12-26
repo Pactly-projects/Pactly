@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { closeDatabase, openTestDatabase, seedCategory } from "./helpers.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { getCategoryById } from "../src/db/categories.js";
@@ -19,7 +19,7 @@ const TEST_ADMIN_WALLET = "GADMIN1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ123456";
 test("POST /admin/categories creates a new category with name and slug", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(TEST_ADMIN_WALLET);
 
     const response = await app.request("/admin/categories", {
@@ -43,7 +43,7 @@ test("POST /admin/categories creates a new category with name and slug", async (
 test("POST /admin/categories rejects duplicate slug with 409", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(TEST_ADMIN_WALLET);
 
     // First category
@@ -76,7 +76,7 @@ test("POST /admin/categories rejects duplicate slug with 409", async () => {
 test("POST /admin/categories requires admin wallet", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const nonAdminWallet = Keypair.random();
     const token = await sessionJwt(nonAdminWallet.publicKey());
 
@@ -99,7 +99,7 @@ test("POST /admin/categories requires admin wallet", async () => {
 test("PATCH /admin/categories/:id/visibility hides a category", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(TEST_ADMIN_WALLET);
 
     // Create a category
@@ -137,7 +137,7 @@ test("PATCH /admin/categories/:id/visibility hides a category", async () => {
 test("PATCH /admin/categories/:id/visibility shows a hidden category", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(TEST_ADMIN_WALLET);
 
     // Create and hide a category
@@ -179,7 +179,7 @@ test("PATCH /admin/categories/:id/visibility shows a hidden category", async () 
 test("GET /categories excludes hidden categories", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const token = await sessionJwt(TEST_ADMIN_WALLET);
 
     // Create a category and hide it
@@ -214,7 +214,7 @@ test("GET /categories excludes hidden categories", async () => {
 test("POST /me/provider/application rejects hidden category", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const adminToken = await sessionJwt(TEST_ADMIN_WALLET);
 
     // Create and hide a category

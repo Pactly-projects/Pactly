@@ -10,7 +10,7 @@ import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { getSlotByProviderAndStart, replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { getBookingById, insertBooking, updateEscrowState } from "../src/db/bookings.js";
@@ -87,7 +87,7 @@ test("closing a date releases its unpaid hold but not a funded booking or next w
       FAKE_USDC_DEPS,
     );
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const provider = await bearer(PROVIDER_WALLET);
     const response = await app.request("/me/provider/availability/close-date", {
       method: "POST",
@@ -189,7 +189,7 @@ test("a local calendar date becomes the right UTC window, and bad dates are refu
   const result = openTestDatabase();
   try {
     const providerProfileId = await seedProviderProfile(result, { walletAddress: PROVIDER_WALLET, isApproved: true });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const provider = await bearer(PROVIDER_WALLET);
     const invalid = await app.request("/me/provider/availability/close-date", {
       method: "POST",

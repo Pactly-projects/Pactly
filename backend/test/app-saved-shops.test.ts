@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
 
 import { issuePactlyJwt } from "../src/auth/challenge.js";
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { providerProfiles, savedShops } from "../src/db/schema.js";
 import { closeDatabase, openTestDatabase, seedCategory, seedProviderProfile, type OpenDatabaseResult } from "./helpers.js";
 
@@ -46,7 +46,7 @@ async function seedShop(
   });
 }
 
-async function save(app: ReturnType<typeof createApp>, id: string, token: string) {
+async function save(app: ReturnType<typeof createTestApp>, id: string, token: string) {
   return app.request(`/providers/${id}/save`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -57,7 +57,7 @@ describe("Saved shops", () => {
   test("Save shop successfully", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const providerId = await seedShop(result, PROVIDER_WALLET, "Test Shop");
       const clientToken = await sessionJwt(CLIENT_WALLET);
 
@@ -91,7 +91,7 @@ describe("Saved shops", () => {
   test("Saving twice is a no-op", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const providerId = await seedShop(result, PROVIDER_WALLET, "Test Shop");
       const clientToken = await sessionJwt(CLIENT_WALLET);
 
@@ -111,7 +111,7 @@ describe("Saved shops", () => {
   test("Unsave shop successfully", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const providerId = await seedShop(result, PROVIDER_WALLET, "Test Shop");
       const clientToken = await sessionJwt(CLIENT_WALLET);
       await save(app, providerId, clientToken);
@@ -142,7 +142,7 @@ describe("Saved shops", () => {
   test("Cannot save unapproved shop", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const providerId = await seedShop(result, PROVIDER_WALLET, "Unapproved Shop", false);
       const clientToken = await sessionJwt(CLIENT_WALLET);
 
@@ -157,7 +157,7 @@ describe("Saved shops", () => {
   test("Cannot save nonexistent shop", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const clientToken = await sessionJwt(CLIENT_WALLET);
 
       const res = await save(app, "nonexistent-shop-id", clientToken);
@@ -171,7 +171,7 @@ describe("Saved shops", () => {
   test("Another client does not see the list", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const providerId = await seedShop(result, PROVIDER_WALLET, "Test Shop");
       await save(app, providerId, await sessionJwt(CLIENT_WALLET));
 
@@ -189,7 +189,7 @@ describe("Saved shops", () => {
   test("Suspended shop stays on the list and is marked not taking bookings", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const providerId = await seedShop(result, PROVIDER_WALLET, "Test Shop");
       const clientToken = await sessionJwt(CLIENT_WALLET);
       await save(app, providerId, clientToken);
@@ -213,7 +213,7 @@ describe("Saved shops", () => {
   test("List saved shops newest first", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const provider1Id = await seedShop(result, PROVIDER_WALLET, "Shop One");
       const provider2Id = await seedShop(result, OTHER_WALLET, "Shop Two");
       const clientToken = await sessionJwt(THIRD_WALLET);
@@ -250,7 +250,7 @@ describe("Saved shops", () => {
   test("Unauthenticated user cannot save shop", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const providerId = await seedShop(result, PROVIDER_WALLET, "Test Shop");
 
       const res = await app.request(`/providers/${providerId}/save`, {
@@ -267,7 +267,7 @@ describe("Saved shops", () => {
   test("Unauthenticated user cannot list saved shops", async () => {
     const result = openTestDatabase();
     try {
-      const app = createApp(result.db);
+      const app = createTestApp(result.db);
       const res = await app.request("/me/saved-shops", { method: "GET" });
       assert.equal(res.status, 401);
       assert.equal(((await res.json()) as any).code, "unauthorized");

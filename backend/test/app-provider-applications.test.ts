@@ -9,7 +9,7 @@ import "./testConfigEnvAdmin.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { NON_RESOLVER_ADMIN_WALLET } from "./testConfigEnvAdmin.js";
@@ -47,7 +47,7 @@ test("deposit preview matches the deposit stored on apply; out-of-range rate is 
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-deposit-preview");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = await bearer(APPLICANT);
     const priceAmount = "20000000";
     const depositRateBps = 2500;
@@ -94,7 +94,7 @@ test("applying creates a pending application and an unlisted, unapproved profile
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-apply");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = await bearer(APPLICANT);
 
     const created = await app.request("/me/provider/application", {
@@ -135,7 +135,7 @@ test("an invalid application is refused with per-field details and nothing is sa
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-invalid");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = await bearer(APPLICANT);
 
     const response = await app.request("/me/provider/application", {
@@ -164,7 +164,7 @@ test("only an admin sees the queue; approving lists the profile immediately (4.2
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-approve");
-    const app = createApp(result.db, { usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
+    const app = createTestApp(result.db, { usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
     const applicant = await bearer(APPLICANT);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
 
@@ -221,7 +221,7 @@ test("approving a shop whose wallet cannot hold a deposit refuses, and leaves th
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-approve-not-ready");
-    const app = createApp(result.db, { usdcTrustlineDeps: USDC_MISSING_WALLET_DEPS });
+    const app = createTestApp(result.db, { usdcTrustlineDeps: USDC_MISSING_WALLET_DEPS });
     const applicant = await bearer(APPLICANT);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
 
@@ -258,7 +258,7 @@ test("approving while the wallet check cannot be reached is a retryable 503, not
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-approve-check-down");
-    const app = createApp(result.db, { usdcTrustlineDeps: USDC_CHECK_UNAVAILABLE_WALLET_DEPS });
+    const app = createTestApp(result.db, { usdcTrustlineDeps: USDC_CHECK_UNAVAILABLE_WALLET_DEPS });
     const applicant = await bearer(APPLICANT);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
 
@@ -276,7 +276,7 @@ test("approving while the wallet check cannot be reached is a retryable 503, not
     assert.doesNotMatch(body.message, /Horizon|trustline|issuer|fetch failed/i, body.message);
 
     // The same decision, once the answer comes back, does approve.
-    const readyApp = createApp(result.db, { usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
+    const readyApp = createTestApp(result.db, { usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
     const retried = await readyApp.request(`/admin/applications/${application.id}/decide`, {
       method: "POST",
       headers: admin,
@@ -293,7 +293,7 @@ test("rejecting needs a reason, tells the applicant why, and lets them apply aga
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-reject");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const applicant = await bearer(APPLICANT);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
 

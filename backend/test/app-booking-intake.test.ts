@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { config } from "../src/config.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
@@ -68,7 +68,7 @@ test("#146: the shop's bookings list includes the answers, with a blank answer s
   const result = openTestDatabase();
   try {
     const { bookingId, providerWalletAddress } = await seedHold(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/provider/bookings", { headers: await authHeader(providerWalletAddress) });
     assert.equal(response.status, 200);
     const body = (await response.json()) as { bookings: { id: string; intakeAnswers: { label: string; answer: string }[] }[] };
@@ -89,7 +89,7 @@ test("#146: the client reads their own answers on GET /bookings/:id; another cli
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedHold(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const own = await app.request(`/bookings/${bookingId}`, { headers: await authHeader(clientWalletAddress) });
     assert.equal(own.status, 200);
@@ -110,7 +110,7 @@ test("#146: the public proof page omits the answers", async () => {
     const { bookingId } = await seedHold(result);
     await updateEscrowContractId(result.db, bookingId, CONTRACT_ID);
     updateEscrowStateSync(result.db, bookingId, "locked");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const response = await app.request(`/proof/${bookingId}`);
     assert.equal(response.status, 200);
@@ -127,7 +127,7 @@ test("#146: discovery and the public profile omit the answers", async () => {
   const result = openTestDatabase();
   try {
     const { providerProfileId } = await seedHold(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     for (const path of ["/providers", `/providers/${providerProfileId}`]) {
       const response = await app.request(path);
@@ -156,7 +156,7 @@ test("#146: an admin resolving a dispute can read the answers", async () => {
       isAnomaly: false,
       processedAt: Date.now(),
     });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const adminWallet = config.adminWallets[0]!;
 
     const response = await app.request("/admin/disputes", { headers: await authHeader(adminWallet) });
@@ -177,7 +177,7 @@ test("#147: PUT /bookings/:id/intake edits a hold and the shop sees the edit", a
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress, providerWalletAddress } = await seedHold(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const response = await app.request(`/bookings/${bookingId}/intake`, {
       method: "PUT",
@@ -201,7 +201,7 @@ test("#147: PUT /bookings/:id/intake is refused 409 INTAKE_LOCKED on a locked bo
     const { bookingId, clientWalletAddress } = await seedHold(result);
     await updateEscrowContractId(result.db, bookingId, CONTRACT_ID);
     updateEscrowStateSync(result.db, bookingId, "locked");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const response = await app.request(`/bookings/${bookingId}/intake`, {
       method: "PUT",
@@ -220,7 +220,7 @@ test("#147: PUT /bookings/:id/intake refuses a blank required answer (400) and a
   const result = openTestDatabase();
   try {
     const { bookingId, clientWalletAddress } = await seedHold(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const blank = await app.request(`/bookings/${bookingId}/intake`, {
       method: "PUT",
@@ -253,7 +253,7 @@ test("#148: POST /bookings/:id/lock refuses 409 INTAKE_INCOMPLETE naming the que
   try {
     const { bookingId, clientWalletAddress } = await seedHold(result, { "q-name": "Sam" });
     const before = await getBookingById(result.db, bookingId);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
 
     const response = await app.request(`/bookings/${bookingId}/lock`, {
       method: "POST",

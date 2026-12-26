@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { StrKey } from "@stellar/stellar-sdk";
 import { randomBytes } from "node:crypto";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issueMoneyAssertionToken } from "../src/auth/assertion.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { updateEscrowContractId, updateEscrowStateSync } from "../src/db/bookings.js";
@@ -69,7 +69,7 @@ test("approving an application writes one audit row and a failed reject leaves t
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-audit-approve");
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: noopEscrowAdapter(),
       usdcTrustlineDeps: USDC_READY_WALLET_DEPS,
     });
@@ -147,7 +147,7 @@ test("admin audit endpoint returns latest rows newest-first and blocks non-admin
       },
     } as EscrowAdapter;
 
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createTestApp(result.db, { escrowAdapter: adapter });
     const resolver = await bearer(DISPUTE_RESOLVER_ADMIN_WALLET);
     const nonAdmin = await bearer(APPLICANT);
 
@@ -181,7 +181,7 @@ test("failed resolve does not write audit row", async () => {
   try {
     const bookingId = await seedBooking(result, { depositAmount: "5000000", cancelDeadline: 1_800_000_000 });
     // no contract/lifecycle/disputed evidence -> BOOKING_STATE, adapter never called, no audit
-    const app = createApp(result.db, { escrowAdapter: noopEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: noopEscrowAdapter() });
     const resolver = await bearer(DISPUTE_RESOLVER_ADMIN_WALLET);
 
     const response = await app.request(`/admin/bookings/${bookingId}/resolve`, {

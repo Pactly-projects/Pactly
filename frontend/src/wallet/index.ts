@@ -17,6 +17,8 @@ import { ApiError, apiGet, apiPost } from "../api/client";
 import { clearSession, readSession, writeSession, type StoredSession } from "../lib/pactlySession";
 import { RPC_URL } from "./endpoints";
 
+/** Dispatched after sign-in or sign-out so navigation can update itself. */
+export const SESSION_CHANGED_EVENT = "pactly:session-changed";
 export const SESSION_STORAGE_KEY = "pactly.session";
 const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
 /** Canonical smart-wallet WASM (passkey-kit docs/deployments-2026-09-01.md). */
@@ -39,6 +41,33 @@ export class SignInCancelledError extends Error {
     super("The passkey prompt was closed before it finished.");
     this.name = "SignInCancelledError";
   }
+}
+
+/** Issue #273: test seam. Tests swap the passkey kit for a fake that can
+ * succeed, be cancelled or fail at each call. Never set in production. */
+export interface WalletAdapter {
+  getSession: () => Session | undefined;
+  signIn: () => Promise<Session>;
+  signOut: () => void;
+  signXdr: (unsignedXdr: string, walletAddress: string) => Promise<string>;
+  assertMoneyAction: (session: Session) => Promise<string>;
+}
+
+let testAdapter: WalletAdapter | undefined;
+
+/** True in a production bundle (Vite sets `import.meta.env.PROD`); false
+ * under the Node test runner, where `import.meta.env` does not exist. */
+export function isProductionBuild(env: { PROD?: boolean } | undefined = import.meta.env): boolean {
+  return env?.PROD === true;
+}
+
+/** Test-only seam. A production bundle never accepts a substitute wallet:
+ * whoever could call this would sign in and sign as anyone. */
+export function setWalletAdapterForTests(adapter: WalletAdapter | undefined, env?: { PROD?: boolean }): void {
+  if (isProductionBuild(env ?? import.meta.env)) {
+    throw new Error("setWalletAdapterForTests is not available in a production build");
+  }
+  testAdapter = adapter;
 }
 
 let kitSingleton: PasskeyKit | undefined;
@@ -120,11 +149,19 @@ export function parseStoredSession(raw: string | null): Session | undefined {
  * localStorage so sign-in/out in one tab is reflected in the others via
  * the `storage` event, with upstream's renewable-session fields intact. */
 export function getSession(): Session | undefined {
+  if (testAdapter) return testAdapter.getSession();
   return readSession();
+}
+
+function notifySessionChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SESSION_CHANGED_EVENT));
+  }
 }
 
 export function saveSession(session: Session): void {
   writeSession(session);
+  notifySessionChanged();
 }
 
 export function clearStoredSession(): void {
@@ -132,10 +169,15 @@ export function clearStoredSession(): void {
 }
 
 export function signOut(): void {
+  if (testAdapter) {
+    testAdapter.signOut();
+    return;
+  }
   const token = getSession()?.token;
   clearSession();
   if (token) void fetch("/api/auth/sign-out", { method: "POST", keepalive: true, headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
   getKit().disconnect();
+  notifySessionChanged();
 }
 
 function isCancelled(error: unknown): boolean {
@@ -206,6 +248,7 @@ async function createAndDeploy(): Promise<Session> {
  * new visitor is not asked to "log in" to a wallet they do not have.
  */
 export async function signIn(): Promise<Session> {
+  if (testAdapter) return testAdapter.signIn();
   let session: Session;
   const stored = await storage.getAll();
   try {
@@ -275,6 +318,7 @@ async function signInvokeAuth(unsignedXdr: string): Promise<string> {
  * signs Soroban auth in the browser.
  */
 export async function signXdr(unsignedXdr: string, walletAddress: string, assertionToken?: string): Promise<string> {
+  if (testAdapter) return testAdapter.signXdr(unsignedXdr, walletAddress);
   let session = getSession();
   if (!session) {
     throw new ApiError({ code: "UNAUTHORIZED", message: "Your session ended. Sign in again to continue." }, 401);
@@ -340,6 +384,7 @@ async function requestMoneyAssertion(session: Session): Promise<string> {
  * again.
  */
 export async function assertMoneyAction(session: Session): Promise<string> {
+  if (testAdapter) return testAdapter.assertMoneyAction(session);
   try {
     return await requestMoneyAssertion(session);
   } catch (error) {

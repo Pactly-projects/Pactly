@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { Address, BASE_FEE, Contract, Keypair, nativeToScVal, rpc, scValToNative, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 
 import { resolveUsdcAsset } from "../src/anchor/usdc.js";
-import { createApp } from "../src/app.js";
+import { createTestApp } from "../test/appHelper.js";
 import * as escrow from "../src/chain/client.js";
 import { ChainContractError } from "../src/chain/errors.js";
 import { runEventWorkerOnce } from "../src/chain/event-worker.js";
@@ -30,12 +30,12 @@ const server = createRpcServer(fixture.rpcUrl);
 const fetchEvents = defaultFetchEvents(server, fixture.contractId, fixture.startLedger);
 
 let database: OpenDatabaseResult;
-let app: ReturnType<typeof createApp>;
+let app: ReturnType<typeof createTestApp>;
 let providerProfileId: string;
 
 before(async () => {
   database = openTestDatabase();
-  app = createApp(database.db);
+  app = createTestApp(database.db);
   providerProfileId = await seedProviderProfile(database, { walletAddress: provider.publicKey(), isApproved: true });
   // The anchor is the one part that is not on this network: a hold takes its
   // token from the anchor's toml, so this names the local one.
@@ -115,6 +115,7 @@ async function lockedBooking(options: { startsInSeconds: number; cancellationWin
       bookingId: booking.id,
       professional: provider.publicKey(),
       client: client.publicKey(),
+      payer: client.publicKey(),
       token: booking.tokenAddress,
       amount: booking.depositAmount,
       cancelDeadline: booking.cancelDeadline,

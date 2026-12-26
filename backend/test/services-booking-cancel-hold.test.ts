@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import {
   BookingEscrowStateError,
@@ -120,7 +120,7 @@ test("DELETE /bookings/:id/hold maps ok, not found and expired", async () => {
   const owner = Keypair.random().publicKey();
   const { result, hold } = await seedHold(owner, now);
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const ownerHeaders = { authorization: `Bearer ${await sessionJwt(owner)}` };
     const otherHeaders = { authorization: `Bearer ${await sessionJwt(Keypair.random().publicKey())}` };
 
@@ -141,7 +141,7 @@ test("DELETE /bookings/:id/hold answers 409 HOLD_EXPIRED for an expired hold and
   const owner = Keypair.random().publicKey();
   const { result, hold } = await seedHold(owner, now);
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = { authorization: `Bearer ${await sessionJwt(owner)}` };
 
     const { bookings } = await import("../src/db/schema.js");

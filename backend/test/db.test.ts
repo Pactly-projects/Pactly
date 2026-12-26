@@ -49,7 +49,7 @@ import {
   restoreDatabase,
   writeRotatingBackup,
 } from "../src/db/maintenance.js";
-import { startRunner } from "../src/runner.js";
+import { startTestRunner } from "./appHelper.js";
 import { closeDatabase, fakeChainEvent, openTestDatabase, randomBookingId, seedBooking, seedCategory } from "./helpers.js";
 
 /** 2^127 - 1: the top of the signed i128 range the contract's deposit
@@ -929,7 +929,7 @@ test("the runner's scheduled integrity check reports a damaged database, and its
     const sound = openDatabase(join(directory, "sound.db"));
     const backups = join(directory, "backups");
     const failures: IntegrityCheckError[] = [];
-    const runner = startRunner(sound.db, {
+    const runner = startTestRunner(sound.db, {
       log: () => undefined,
       reconcilerConfigComplete: () => false,
       reconcilerIntervalMs: 60_000,
@@ -944,7 +944,7 @@ test("the runner's scheduled integrity check reports a damaged database, and its
     const damagedPath = corruptedDatabase(directory);
     const damaged = new Database(damagedPath);
     const seen: IntegrityCheckError[] = [];
-    const watcher = startRunner(sound.db, {
+    const watcher = startTestRunner(sound.db, {
       log: () => undefined,
       reconcilerConfigComplete: () => false,
       reconcilerIntervalMs: 60_000,
@@ -1177,16 +1177,17 @@ test("an old-fixture database already stamped at version 1 is self-healed, not r
 
     runMigrations(sqlite);
 
-    // Upgraded to the latest (issue #347 adds booking_series), and the
-    // missing later column was added by self-heal.
+    // Brought to the latest version, and the missing later column was added by self-heal.
     assert.equal(getVersion(sqlite), LATEST);
     assert.ok(hasColumn(sqlite, "bookings", "client_reminder_silenced"));
     assert.ok(hasColumn(sqlite, "bookings", "escrow_entry_archived"));
+    assert.ok(hasColumn(sqlite, "bookings", "swap_quote_path"), "pending swap-path migration added its column");
+    assert.ok(hasColumn(sqlite, "bookings", "swap_max_send_amount"));
+    assert.ok(hasColumn(sqlite, "bookings", "swap_expires_at"));
+    assert.ok(hasColumn(sqlite, "bookings", "swap_built_hash"));
+    assert.ok(tableNames(sqlite).has("cache_entries"), "pending cache migration created its table");
     assert.ok(hasColumn(sqlite, "bookings", "series_id"));
-    assert.ok(
-      sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'booking_series'").get(),
-      "booking_series table is created by migration 2",
-    );
+    assert.ok(tableNames(sqlite).has("booking_series"), "booking_series table is created by its migration");
   } finally {
     sqlite.close();
   }

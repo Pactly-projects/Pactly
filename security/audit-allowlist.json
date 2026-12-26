@@ -1,0 +1,490 @@
+[
+  {
+    "ecosystem": "npm",
+    "package": "@hono/node-server",
+    "advisory": "GHSA-RMXM-3FG6-PX4F",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "@hono/node-server",
+    "advisory": "GHSA-JPVV-R467-5P4W",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "@hono/node-server",
+    "advisory": "GHSA-QV5M-9PM6-HQP3",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "@stellar/stellar-sdk",
+    "advisory": "transitive:axios,axios",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "@vercel/blob",
+    "advisory": "transitive:@vercel/oidc",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "@vercel/cli-config",
+    "advisory": "transitive:zod",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "@vercel/oidc",
+    "advisory": "transitive:@vercel/cli-config",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-VH66-26GQ-Q6X8",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-9FR6-4GFG-395G",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-C29M-XWM3-CM6R",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-MGHH-PGCX-3JJJ",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-X97P-JQ2G-JP4F",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-3PQ3-5FJ3-CG6V",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-542G-H47M-68V8",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-J8RH-479H-CP32",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-4HQW-QXG8-JXX2",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-M8M8-QJ5V-23W3",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-44G4-M2MJ-WPVX",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-R4GJ-5M52-G5WH",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-6746-99MH-37FC",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "axios",
+    "advisory": "GHSA-26PV-57R2-4G6R",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "concurrently",
+    "advisory": "transitive:shell-quote",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "cross-spawn",
+    "advisory": "GHSA-GHV9-86VM-4V8M",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "cross-spawn",
+    "advisory": "GHSA-M6QR-M48X-3XHH",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "cross-spawn",
+    "advisory": "GHSA-W3GC-668G-RF8F",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "follow-redirects",
+    "advisory": "GHSA-Q3JH-WRC6-JGQ8",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "follow-redirects",
+    "advisory": "GHSA-8R9P-F939-6H3C",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "follow-redirects",
+    "advisory": "GHSA-MRWP-F3Q8-3G9P",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "hono",
+    "advisory": "GHSA-5R4P-P66F-JHC7",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "hono",
+    "advisory": "GHSA-4M76-XFJ5-7975",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "hono",
+    "advisory": "GHSA-H7MG-CQ63-VHPQ",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "hono",
+    "advisory": "GHSA-46WX-V44X-9HH2",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "hono",
+    "advisory": "GHSA-4H7H-RV7C-7M2V",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "hono",
+    "advisory": "GHSA-3GG2-335M-RXC6",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "hono",
+    "advisory": "GHSA-FCHQ-XXFC-3C5M",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "passkey-kit",
+    "advisory": "transitive:passkey-kit-sdk,sac-sdk",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "passkey-kit-sdk",
+    "advisory": "transitive:@stellar/stellar-sdk",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "react-router",
+    "advisory": "GHSA-2RQ8-3RM6-2W8F",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "react-router",
+    "advisory": "GHSA-QHGM-JJ2J-75WJ",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "sac-sdk",
+    "advisory": "transitive:@stellar/stellar-sdk",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "shell-quote",
+    "advisory": "GHSA-PQG4-J6R4-53MV",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "smol-toml",
+    "advisory": "GHSA-R4XH-JQRQ-34V2",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "source-map-js",
+    "advisory": "GHSA-68FV-2MGG-JV7Q",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "undici",
+    "advisory": "GHSA-4QV8-2P9J-2685",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "undici",
+    "advisory": "GHSA-XJJ6-F33Q-929C",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "undici",
+    "advisory": "GHSA-2M5V-PCH6-74HX",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "undici",
+    "advisory": "GHSA-QRXM-FQHP-JWVM",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "undici",
+    "advisory": "GHSA-9FM3-97PX-RJF6",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "vite",
+    "advisory": "GHSA-698V-4R3X-3VCV",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "vite",
+    "advisory": "GHSA-R825-W8MM-5PXW",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "vite",
+    "advisory": "GHSA-587H-7WMJ-H5PM",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "vite",
+    "advisory": "GHSA-9JRQ-W75R-8GCW",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "vite",
+    "advisory": "GHSA-RQ7H-C2JC-7F22",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "vite",
+    "advisory": "GHSA-VFPM-58RQ-9QCG",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "vite",
+    "advisory": "GHSA-P4F5-76Q4-FFQ7",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "npm",
+    "package": "zod",
+    "advisory": "GHSA-MRHX-C7XC-M3W5",
+    "owner": "Pactly maintainers",
+    "reason": "Existing finding in the lockfile; upgrade tracked outside issue #336.",
+    "expires": "2027-03-31"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "crypto-bigint",
+    "advisory": "RUSTSEC-2026-0387",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "curve25519-dalek",
+    "advisory": "RUSTSEC-2026-0620",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "serde_json",
+    "advisory": "RUSTSEC-2026-0649",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "serde_json",
+    "advisory": "RUSTSEC-2026-0650",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
+  },
+  {
+    "ecosystem": "cargo",
+    "package": "serde_json",
+    "advisory": "RUSTSEC-2026-0659",
+    "owner": "Pactly maintainers",
+    "reason": "Transitive dependency of soroban-sdk in contracts/escrow/Cargo.lock; waived for 30 days until the lockfile is updated.",
+    "expires": "2027-01-25"
+  }
+]

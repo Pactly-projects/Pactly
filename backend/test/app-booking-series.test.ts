@@ -4,7 +4,7 @@ import "./testConfigEnv.js";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { getBookingSeriesById, listSeriesOccurrences } from "../src/db/bookingSeries.js";
 import { resetUsdcAssetCacheForTests, resolveUsdcAsset } from "../src/anchor/usdc.js";
@@ -48,7 +48,7 @@ test("POST /bookings/series/hold creates a series, GET returns it with occurrenc
     await replaceFutureSlots(result.db, providerProfileId, slots, now);
 
     const clientWallet = `GCLIENT${randomBytes(16).toString("hex").toUpperCase()}`;
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = { ...(await authHeader(clientWallet)), "content-type": "application/json" };
 
     const holdResponse = await app.request("/bookings/series/hold", {
@@ -111,7 +111,7 @@ test("POST /bookings/series/hold returns 409 SERIES_CONFLICT naming the conflict
     const slots = weeklyOccurrenceStarts(first, 4, "UTC");
     await replaceFutureSlots(result.db, providerProfileId, slots, now);
     const clientWallet = `GCLIENT${randomBytes(16).toString("hex").toUpperCase()}`;
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const headers = { ...(await authHeader(clientWallet)), "content-type": "application/json" };
 
     // Another wallet takes week three first.
