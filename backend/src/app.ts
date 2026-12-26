@@ -117,15 +117,23 @@ import {
   BookingNotFoundError,
   DisputeWindowClosedError,
   BookingsPausedError,
+  InvalidSeriesInputError,
   InvalidDisputeReasonError,
   NothingToPayError,
   ReleasedDepositError,
   ShortDepositError,
+  SlotInPastError,
   SlotTakenError,
   SlotUnavailableError,
   TooManyHoldsError,
   ProviderSelfBookingError,
   XdrMismatchError,
+  SeriesConflictError,
+  SeriesLockConfigError,
+  SeriesLockSignerRequiredError,
+  SeriesLockUnsupportedError,
+  SeriesNotFoundError,
+  SeriesTooLargeError,
   approveAppointment,
   buildBalancePayment,
   cancelHold,
@@ -134,12 +142,15 @@ import {
   fundDeposit,
   getBookingForClient,
   getBookingForClientOrProvider,
+  getBookingSeries,
   getBookingView,
+  holdSeries,
   holdSlot,
   listBookingsForClient,
   listBookingsForProvider,
   listOpenDisputes,
   lockDeposit,
+  lockSeries,
   markArrived,
   markBalancePaidCash,
   openDispute,
@@ -151,6 +162,7 @@ import {
   submitSignedTransaction,
   getProviderDepositWeekTotals,
   type BuildBalancePaymentDeps,
+  type LockSeriesDeps,
 } from "./services/booking.js";
 import { getProviderTrustlineStatus } from "./services/providerTrustline.js";
 import {
@@ -473,6 +485,14 @@ export interface CreateAppOptions {
   /** Overrides `config.allowedOrigins` and `config.trustProxy` (tests). */
   allowedOrigins?: string[];
   trustProxy?: boolean;
+  /** Issue #347: test seams for the native series batch lock route. The
+   * default path uses `config.escrowProvider`; on Trustless Work the route
+   * refuses before any escrow call. */
+  seriesNativeSigner?: LockSeriesDeps["signer"];
+  seriesNativeCreateBookings?: LockSeriesDeps["createBookings"];
+  seriesNativeChainDeps?: LockSeriesDeps["chainDeps"];
+  seriesNativeContractId?: string;
+  seriesEscrowProvider?: string;
 }
 
 /** TLS usually ends at a proxy, whose word counts only when it is trusted. */
@@ -1623,6 +1643,166 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       }
       if (error instanceof ProviderSelfBookingError) {
         return c.json({ code: "PROVIDER_SELF_BOOKING", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #347: holds every occurrence of a weekly series atomically and
+   * returns each occurrence's own deposit, balance and cancellation deadline. */
+  app.post("/bookings/series/hold", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    const providerId =
+      typeof body?.providerId === "string"
+        ? body.providerId
+        : typeof body?.providerProfileId === "string"
+          ? body.providerProfileId
+          : undefined;
+    const slotStartsAt =
+      typeof body?.slotStartsAt === "number"
+        ? body.slotStartsAt
+        : typeof body?.firstStartsAt === "number"
+          ? body.firstStartsAt
+          : undefined;
+    const occurrenceCount =
+      typeof body?.occurrenceCount === "number"
+        ? body.occurrenceCount
+        : typeof body?.weeks === "number"
+          ? body.weeks
+          : undefined;
+    const intervalWeeks = typeof body?.intervalWeeks === "number" ? body.intervalWeeks : undefined;
+    const clientEmail = typeof body?.clientEmail === "string" ? body.clientEmail : undefined;
+    const intakeAnswers: unknown = body?.intakeAnswers;
+    if (!providerId || slotStartsAt === undefined || occurrenceCount === undefined) {
+      return c.json(
+        { code: "invalid_request", message: "providerId, slotStartsAt and occurrenceCount are required." },
+        400,
+      );
+    }
+    if (!Number.isInteger(slotStartsAt)) {
+      return c.json({ code: "invalid_request", message: "slotStartsAt must be an integer number of epoch seconds." }, 400);
+    }
+    if (!Number.isInteger(occurrenceCount)) {
+      return c.json({ code: "invalid_request", message: "occurrenceCount must be an integer." }, 400);
+    }
+    if (intervalWeeks !== undefined && !Number.isInteger(intervalWeeks)) {
+      return c.json({ code: "invalid_request", message: "intervalWeeks must be an integer." }, 400);
+    }
+    try {
+      const result = await holdSeries(db, {
+        providerProfileId: providerId,
+        clientWalletAddress: c.get("walletAddress"),
+        slotStartsAt,
+        occurrenceCount,
+        intervalWeeks,
+        clientEmail,
+        intakeAnswers,
+      });
+      return c.json(result, 201);
+    } catch (error) {
+      if (error instanceof ProviderNotFoundError) {
+        return c.json({ code: "PROVIDER_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof BookingsPausedError) {
+        return c.json({ code: "BOOKINGS_PAUSED", message: error.message }, 409);
+      }
+      if (error instanceof InvalidSeriesInputError) {
+        return c.json({ code: "invalid_request", message: error.message }, 400);
+      }
+      if (error instanceof SeriesTooLargeError) {
+        return c.json({ code: "SERIES_TOO_LARGE", message: error.message }, 400);
+      }
+      if (error instanceof TooManyHoldsError) {
+        return c.json({ code: "TOO_MANY_HOLDS", message: error.message }, 429);
+      }
+      if (error instanceof SeriesConflictError) {
+        return c.json(
+          {
+            code: "SERIES_CONFLICT",
+            message: error.message,
+            details: { conflicts: error.conflicts, dates: error.dates },
+          },
+          409,
+        );
+      }
+      if (error instanceof SlotUnavailableError) {
+        return c.json({ code: "SLOT_UNAVAILABLE", message: error.message }, 409);
+      }
+      if (error instanceof SlotTakenError) {
+        return c.json({ code: "SLOT_TAKEN", message: error.message, details: { sameDaySlots: error.sameDaySlots } }, 409);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #347: the series and every occurrence's own state. */
+  app.get("/bookings/series/:id", requirePactlyAuth, async (c) => {
+    const seriesId = c.req.param("id");
+    if (!seriesId) {
+      return c.json({ code: "invalid_request", message: "series id is required." }, 400);
+    }
+    try {
+      const view = await getBookingSeries(db, seriesId, c.get("walletAddress"));
+      return c.json(view);
+    } catch (error) {
+      if (error instanceof SeriesNotFoundError) {
+        return c.json({ code: "SERIES_NOT_FOUND", message: error.message }, 404);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #347: one native `create_bookings` call locks every occurrence.
+   * On Trustless Work the route refuses with SERIES_LOCK_UNSUPPORTED before
+   * any escrow is built, so no partial series escrows can exist. */
+  app.post("/bookings/series/:id/lock", requirePactlyAuth, idempotency, async (c) => {
+    const seriesId = c.req.param("id");
+    if (!seriesId) {
+      return c.json({ code: "invalid_request", message: "series id is required." }, 400);
+    }
+    try {
+      const result = await lockSeries(db, seriesId, c.get("walletAddress"), {
+        ...(options.seriesEscrowProvider !== undefined ? { escrowProvider: options.seriesEscrowProvider } : {}),
+        ...(options.seriesNativeContractId !== undefined ? { nativeContractId: options.seriesNativeContractId } : {}),
+        ...(options.seriesNativeSigner !== undefined ? { signer: options.seriesNativeSigner } : {}),
+        ...(options.seriesNativeCreateBookings !== undefined ? { createBookings: options.seriesNativeCreateBookings } : {}),
+        ...(options.seriesNativeChainDeps !== undefined ? { chainDeps: options.seriesNativeChainDeps } : {}),
+      });
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof SeriesNotFoundError) {
+        return c.json({ code: "SERIES_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof SeriesLockUnsupportedError) {
+        return c.json({ code: "SERIES_LOCK_UNSUPPORTED", message: error.message }, 409);
+      }
+      if (error instanceof SeriesLockConfigError) {
+        return c.json({ code: "SERIES_LOCK_UNAVAILABLE", message: error.message }, 503);
+      }
+      if (error instanceof SeriesLockSignerRequiredError) {
+        return c.json({ code: "SERIES_LOCK_SIGNER_REQUIRED", message: error.message }, 409);
+      }
+      if (error instanceof BookingHoldExpiredError) {
+        return c.json({ code: "HOLD_EXPIRED", message: error.message }, 409);
+      }
+      if (error instanceof IntakeAnswersIncompleteError) {
+        return c.json({ code: "INTAKE_INCOMPLETE", message: error.message, details: { questions: error.questions } }, 409);
+      }
+      if (error instanceof SlotInPastError) {
+        return c.json({ code: "SLOT_IN_PAST", message: error.message }, 409);
+      }
+      if (error instanceof SeriesConflictError) {
+        return c.json(
+          {
+            code: "SERIES_CONFLICT",
+            message: error.message,
+            details: { conflicts: error.conflicts, dates: error.dates },
+          },
+          409,
+        );
+      }
+      if (error instanceof BookingEscrowStateError) {
+        return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
       }
       throw error;
     }
