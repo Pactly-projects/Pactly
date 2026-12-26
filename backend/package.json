@@ -25,21 +25,21 @@
     "search:rebuild": "tsx src/tools/rebuildSearch.ts"
   },
   "dependencies": {
-    "@hono/node-server": "2.1.1",
-    "@simplewebauthn/server": "^14.0.2",
+    "@hono/node-server": "2.1.13",
+    "@simplewebauthn/server": "^14.2.1",
     "@stellar/stellar-sdk": "17.1.0",
     "@trustless-work/escrow-js": "1.0.0-beta.1",
-    "better-sqlite3": "13.0.3",
-    "drizzle-orm": "0.45.2",
+    "better-sqlite3": "13.2.0",
+    "drizzle-orm": "0.45.4",
     "hono": "4.13.8",
-    "jose": "6.2.12",
-    "passkey-kit": "^0.19.1",
-    "smol-toml": "1.8.0"
+    "jose": "6.3.1",
+    "passkey-kit": "^0.20.1",
+    "smol-toml": "1.9.1"
   },
   "devDependencies": {
     "@types/better-sqlite3": "7.6.13",
     "@types/node": "22.20.3",
-    "tsx": "4.23.13",
+    "tsx": "4.23.16",
     "typescript": "5.9.3"
   }
 }
