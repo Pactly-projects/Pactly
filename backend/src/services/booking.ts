@@ -4225,6 +4225,18 @@ export function deriveResumeDescriptor(booking: ResumeDescriptorInput, now: numb
 
 export interface BookingView {
   id: string;
+  /** Issue #348: the booking series this occurrence belongs to, if any. */
+  seriesId?: string | null;
+  /** Issue #348: series link plus previous/next occurrence ids for the
+   * occurrence's booking page. `null` for a single booking. */
+  series?: {
+    id: string;
+    occurrenceCount: number;
+    intervalWeeks: number;
+    position: number;
+    previousBookingId: string | null;
+    nextBookingId: string | null;
+  } | null;
   escrowState: BookingRow["escrowState"];
   /** Issue #269: where this booking's own client resumes signing -- see
    * {@link deriveResumeDescriptor}. Built only inside this view, which
@@ -4442,6 +4454,32 @@ export async function getBookingView(
   const slot = booking.slotId ? await getSlotById(db, booking.slotId) : undefined;
   const slotStartsAt = slot?.startsAt ?? null;
 
+  // Issue #348: an occurrence's booking page links to its series and to the
+  // previous and next occurrence (ids only -- dates stay on one screen).
+  let seriesView: {
+    id: string;
+    occurrenceCount: number;
+    intervalWeeks: number;
+    position: number;
+    previousBookingId: string | null;
+    nextBookingId: string | null;
+  } | null = null;
+  if (booking.seriesId) {
+    const seriesRow = await getBookingSeriesById(db, booking.seriesId);
+    const occurrences = await listSeriesOccurrences(db, booking.seriesId);
+    const index = occurrences.findIndex((occurrence) => occurrence.booking.id === booking.id);
+    if (seriesRow) {
+      seriesView = {
+        id: seriesRow.id,
+        occurrenceCount: seriesRow.occurrenceCount,
+        intervalWeeks: seriesRow.intervalWeeks,
+        position: index >= 0 ? index + 1 : 1,
+        previousBookingId: index > 0 ? occurrences[index - 1]!.booking.id : null,
+        nextBookingId: index >= 0 && index < occurrences.length - 1 ? occurrences[index + 1]!.booking.id : null,
+      };
+    }
+  }
+
   // Issue #35 / #152 / #153: check and mark reminder
   let reminderShown = false;
   const isLocked = booking.escrowState === "locked";
@@ -4494,6 +4532,8 @@ export async function getBookingView(
 
   return {
     id: booking.id,
+    seriesId: booking.seriesId ?? null,
+    series: seriesView,
     escrowState: booking.escrowState,
     resume: deriveResumeDescriptor({ ...booking, lifecycleAction: lifecycle.action }, now),
     lifecycle: { contractId: lifecycle.contractId, action: lifecycle.action, outcome: lifecycle.outcome },
@@ -4843,6 +4883,8 @@ export function expireHolds(
 
 export interface BookingListItemBase {
   id: string;
+  /** Issue #348: the booking series this occurrence belongs to, if any. */
+  seriesId: string | null;
   /** UTC epoch seconds -- `null` only for a pre-3.4 booking with no
    * `slotId`. */
   slotStartsAt: number | null;
@@ -4981,6 +5023,7 @@ function toBookingListItemBase(
 ): BookingListItemBase {
   return {
     id: booking.id,
+    seriesId: booking.seriesId ?? null,
     slotStartsAt,
     disputeDeadline: getDisputeDeadline(slotStartsAt),
     deposit: { amount: booking.depositAmount, asset: ASSET },

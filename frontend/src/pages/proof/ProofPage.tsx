@@ -65,6 +65,12 @@ export function ProofPage() {
             : "No appointment time on record"}
         </p>
 
+        {data.series && (
+          <p className="booking-card__series-note" role="note">
+            Part of a booking series.
+          </p>
+        )}
+
         <dl className="booking-card__amounts">
           <div className="booking-card__amount-row">
             <dt>Deposit</dt>

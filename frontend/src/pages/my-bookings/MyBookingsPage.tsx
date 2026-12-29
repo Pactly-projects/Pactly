@@ -6,6 +6,8 @@ import { CalendarCheckIcon } from "@phosphor-icons/react";
 import { silenceBookingReminder, useMyAccount, useMyBookings } from "../../api/hooks";
 import type { ClientBookingListItem, ProviderReview } from "../../api/types";
 import { BookingCard } from "../../components/BookingCard";
+import { SeriesBookingGroup } from "../../components/SeriesBookingGroup";
+import { groupBookingsBySeries } from "../../lib/bookingSeries";
 import { PageMasthead } from "../../components/PageMasthead";
 import { SignInPanel } from "../../components/SignInPanel";
 import { type Session } from "../../wallet";
@@ -93,6 +95,7 @@ export function MyBookingsPage() {
   // (collapsed), never as a booking" -- the spec's own "Always" rule.
   const active = bookings.filter((booking) => !booking.isExpiredHold);
   const expired = bookings.filter((booking) => booking.isExpiredHold);
+  const groupedActive = groupBookingsBySeries(active);
 
   return (
     <div className="page">
@@ -118,49 +121,67 @@ export function MyBookingsPage() {
 
       {active.length > 0 && (
         <div className="booking-list">
-          {active.map((booking) => (
-            <BookingCard
-              key={booking.id}
-              viewer="client"
-              id={booking.id}
-              heading={booking.provider.displayName}
-              subheading={booking.provider.title}
-              slotStartsAt={booking.slotStartsAt}
-              disputeDeadline={booking.disputeDeadline}
-              deposit={booking.deposit}
-              balance={booking.balance}
-              escrowState={booking.escrowState}
-              lifecycle={booking.lifecycle}
-              pendingAction={booking.pendingAction}
-              balanceState={booking.balanceState}
-              cancelDeadline={booking.cancelDeadline}
-              serverTime={booking.serverTime}
-              arrivedAt={booking.arrivedAt}
-              holdReleasedReason={booking.holdReleasedReason}
-              contractId={booking.contractId}
-              balancePaymentTxHash={booking.balancePaymentTxHash}
+          {groupedActive.map((group) => {
+            const renderBookingCard = (booking: ClientBookingWithDetails, inSeries: boolean) => (
+              <BookingCard
+                key={booking.id}
+                viewer="client"
+                id={booking.id}
+                heading={booking.provider.displayName}
+                subheading={booking.provider.title}
+                slotStartsAt={booking.slotStartsAt}
+                disputeDeadline={booking.disputeDeadline}
+                deposit={booking.deposit}
+                balance={booking.balance}
+                escrowState={booking.escrowState}
+                lifecycle={booking.lifecycle}
+                pendingAction={booking.pendingAction}
+                balanceState={booking.balanceState}
+                cancelDeadline={booking.cancelDeadline}
+                serverTime={booking.serverTime}
+                arrivedAt={booking.arrivedAt}
+                holdReleasedReason={booking.holdReleasedReason}
+                contractId={booking.contractId}
+                balancePaymentTxHash={booking.balancePaymentTxHash}
                 anchorTransactionId={booking.anchorTransactionId}
-              session={session}
-              onActionSubmitted={() => bookingsQuery.refetch()}
-              onUnauthorized={handleSignOut}
-              review={booking.review}
-              onReviewSubmitted={() => bookingsQuery.refetch()}
-              declinedAt={booking.declinedAt}
-              noFurtherReminder={booking.noFurtherReminder}
-              clientReminderSilenced={booking.clientReminderSilenced}
-              onToggleSilence={() => void handleToggleSilence(booking.id, Boolean(booking.clientReminderSilenced))}
-              continueHref={
-                booking.escrowState === null && booking.declinedAt === null
-                  ? resumeUrl(booking.id)
-                  : undefined
-              }
-              continueLabel={
-                booking.contractId
-                  ? "Continue: sign to fund your escrow"
-                  : "Continue: finish locking your deposit"
-              }
-            />
-          ))}
+                session={session}
+                onActionSubmitted={() => bookingsQuery.refetch()}
+                onUnauthorized={handleSignOut}
+                review={booking.review}
+                onReviewSubmitted={() => bookingsQuery.refetch()}
+                declinedAt={booking.declinedAt}
+                noFurtherReminder={booking.noFurtherReminder}
+                clientReminderSilenced={booking.clientReminderSilenced}
+                onToggleSilence={() => void handleToggleSilence(booking.id, Boolean(booking.clientReminderSilenced))}
+                continueHref={
+                  booking.escrowState === null && booking.declinedAt === null
+                    ? resumeUrl(booking.id)
+                    : undefined
+                }
+                continueLabel={
+                  booking.contractId
+                    ? "Continue: sign to fund your escrow"
+                    : "Continue: finish locking your deposit"
+                }
+                seriesBadge={inSeries}
+              />
+            );
+            if (group.kind === "series") {
+              return (
+                <SeriesBookingGroup
+                  key={`series-${group.seriesId}`}
+                  seriesId={group.seriesId}
+                  items={group.items}
+                  summary={group.summary}
+                  session={session}
+                  renderOccurrence={(booking, inSeries) => renderBookingCard(booking, inSeries)}
+                  onChanged={() => bookingsQuery.refetch()}
+                  onUnauthorized={handleSignOut}
+                />
+              );
+            }
+            return renderBookingCard(group.item, false);
+          })}
         </div>
       )}
 

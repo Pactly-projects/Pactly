@@ -122,6 +122,7 @@ export const en = {
   "card.emailClient": "Email the client",
   "card.emailRecipientPlaceholder": "Recipient email",
   "card.depositHeld": "DEPOSIT HELD IN ESCROW BY TRUSTLESS WORK",
+  "card.seriesBadge": "Series",
 
   "actions.signingWalletChanged": "The signing wallet changed. Refresh and try again.",
   "actions.notSigned": "You didn't sign. Nothing changed -- try again whenever you're ready.",
@@ -345,6 +346,7 @@ export const tr: Record<MessageKey, string> = {
   "card.emailClient": "Müşteriye e-posta gönder",
   "card.emailRecipientPlaceholder": "Alıcı e-posta",
   "card.depositHeld": "DEPOZİTO TRUSTLESS WORK TARAFINDAN EMANETTE TUTULUYOR",
+  "card.seriesBadge": "Seri",
 
   "actions.signingWalletChanged": "İmzalayan cüzdan değişti. Yenileyip tekrar deneyin.",
   "actions.notSigned": "İmzalamadınız. Hiçbir şey değişmedi -- hazır olduğunuzda tekrar deneyin.",

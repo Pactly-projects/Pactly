@@ -5842,6 +5842,9 @@
                         }
                       ]
                     },
+                    "series": {
+                      "type": "boolean"
+                    },
                     "deposit": {
                       "type": "object",
                       "properties": {
@@ -5885,6 +5888,7 @@
                     "resolution",
                     "shop",
                     "slotStartsAt",
+                    "series",
                     "deposit",
                     "contractId",
                     "releaseTxHash"
@@ -10808,6 +10812,573 @@
                       "enum": [
                         "unauthorized",
                         "session_expired"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "SERIES_NOT_FOUND"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "RATE_LIMITED"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "internal_error"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/bookings/series/{id}/end/preview": {
+      "get": {
+        "operationId": "getBookingsSeriesByIdEndPreview",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesEndPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "invalid_request"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "unauthorized",
+                        "session_expired"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "SERIES_NOT_FOUND"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "RATE_LIMITED"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "internal_error"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postBookingsSeriesByIdEndPreview",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesEndPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "invalid_request"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "unauthorized",
+                        "session_expired"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "SERIES_NOT_FOUND"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "RATE_LIMITED"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "internal_error"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/bookings/series/{id}/end": {
+      "post": {
+        "operationId": "postBookingsSeriesByIdEnd",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "x-pactly-assertion",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndBookingSeriesResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "invalid_request"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "unauthorized",
+                        "session_expired"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Pactly API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "ASSERTION_REQUIRED",
+                        "ASSERTION_STALE"
                       ]
                     },
                     "message": {
@@ -38177,6 +38748,311 @@
           "isExpiredHold"
         ]
       },
+      "SeriesEndPreview": {
+        "type": "object",
+        "properties": {
+          "seriesId": {
+            "type": "string"
+          },
+          "serverTime": {
+            "type": "number"
+          },
+          "occurrences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeriesEndPreviewOccurrence"
+            }
+          },
+          "eligibleCount": {
+            "type": "number"
+          },
+          "refundCount": {
+            "type": "number"
+          },
+          "forfeitCount": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "seriesId",
+          "serverTime",
+          "occurrences",
+          "eligibleCount",
+          "refundCount",
+          "forfeitCount"
+        ]
+      },
+      "SeriesEndPreviewOccurrence": {
+        "type": "object",
+        "properties": {
+          "bookingId": {
+            "type": "string"
+          },
+          "slotStartsAt": {
+            "type": "number"
+          },
+          "deposit": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/SeriesEndOutcome"
+          },
+          "action": {
+            "$ref": "#/components/schemas/SeriesEndAction"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "disputed"
+              },
+              {
+                "type": "string",
+                "const": "released"
+              },
+              {
+                "type": "string",
+                "const": "refunded"
+              },
+              {
+                "type": "string",
+                "const": "expired"
+              },
+              {
+                "type": "string",
+                "const": "past"
+              },
+              {
+                "type": "string",
+                "const": "resolved"
+              },
+              {
+                "type": "string",
+                "const": "in-progress"
+              },
+              {
+                "type": "string",
+                "const": "declined"
+              },
+              {
+                "type": "string",
+                "const": "ended"
+              }
+            ]
+          },
+          "suggestedOutcome": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "split"
+              },
+              {
+                "type": "string",
+                "const": "refund-client"
+              },
+              {
+                "type": "string",
+                "const": "pay-provider"
+              }
+            ]
+          },
+          "escrowState": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "const": "locked"
+              },
+              {
+                "type": "string",
+                "const": "disputed"
+              },
+              {
+                "type": "string",
+                "const": "released"
+              },
+              {
+                "type": "string",
+                "const": "refunded"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bookingId",
+          "slotStartsAt",
+          "deposit",
+          "outcome",
+          "action",
+          "eligible",
+          "escrowState"
+        ]
+      },
+      "SeriesEndOutcome": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "none"
+          },
+          {
+            "type": "string",
+            "const": "refund"
+          },
+          {
+            "type": "string",
+            "const": "forfeit"
+          },
+          {
+            "type": "string",
+            "const": "hold"
+          }
+        ]
+      },
+      "SeriesEndAction": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "dispute"
+          },
+          {
+            "type": "string",
+            "const": "none"
+          },
+          {
+            "type": "string",
+            "const": "cancel-hold"
+          }
+        ]
+      },
+      "EndBookingSeriesResult": {
+        "type": "object",
+        "properties": {
+          "seriesId": {
+            "type": "string"
+          },
+          "serverTime": {
+            "type": "number"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeriesEndResultItem"
+            }
+          },
+          "succeeded": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "seriesId",
+          "serverTime",
+          "results",
+          "succeeded",
+          "failed",
+          "skipped"
+        ]
+      },
+      "SeriesEndResultItem": {
+        "type": "object",
+        "properties": {
+          "bookingId": {
+            "type": "string"
+          },
+          "slotStartsAt": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/SeriesEndOutcome"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SeriesEndResultStatus"
+          },
+          "unsignedXdr": {
+            "type": "string"
+          },
+          "txHash": {
+            "type": "string"
+          },
+          "suggestedOutcome": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "split"
+              },
+              {
+                "type": "string",
+                "const": "refund-client"
+              },
+              {
+                "type": "string",
+                "const": "pay-provider"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bookingId",
+          "slotStartsAt",
+          "outcome",
+          "status"
+        ]
+      },
+      "SeriesEndResultStatus": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "failed"
+          },
+          {
+            "type": "string",
+            "const": "skipped"
+          },
+          {
+            "type": "string",
+            "const": "built"
+          },
+          {
+            "type": "string",
+            "const": "hold-cancelled"
+          }
+        ]
+      },
       "LockSeriesResult": {
         "type": "object",
         "properties": {
@@ -38256,6 +39132,68 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "seriesId": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "series": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "occurrenceCount": {
+                    "type": "number"
+                  },
+                  "intervalWeeks": {
+                    "type": "number"
+                  },
+                  "position": {
+                    "type": "number"
+                  },
+                  "previousBookingId": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "nextBookingId": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "occurrenceCount",
+                  "intervalWeeks",
+                  "position",
+                  "previousBookingId",
+                  "nextBookingId"
+                ]
+              }
+            ]
           },
           "escrowState": {
             "anyOf": [
@@ -38721,6 +39659,10 @@
           },
           {
             "type": "string",
+            "const": "declined"
+          },
+          {
+            "type": "string",
             "const": "awaiting-payment"
           },
           {
@@ -38738,10 +39680,6 @@
           {
             "type": "string",
             "const": "terminal"
-          },
-          {
-            "type": "string",
-            "const": "declined"
           }
         ]
       },
@@ -38968,6 +39906,16 @@
           },
           "id": {
             "type": "string"
+          },
+          "seriesId": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "slotStartsAt": {
             "anyOf": [
@@ -39220,6 +40168,7 @@
         "required": [
           "provider",
           "id",
+          "seriesId",
           "slotStartsAt",
           "disputeDeadline",
           "deposit",
@@ -39530,6 +40479,16 @@
           "id": {
             "type": "string"
           },
+          "seriesId": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
           "slotStartsAt": {
             "anyOf": [
               {
@@ -39786,6 +40745,7 @@
           "intakeAnswers",
           "inPersonBalance",
           "id",
+          "seriesId",
           "slotStartsAt",
           "disputeDeadline",
           "deposit",

@@ -362,6 +362,17 @@ export interface ResumeDescriptor {
 
 export interface BookingView {
   id: string;
+  /** Issue #348: the booking series this occurrence belongs to, if any. */
+  seriesId?: string | null;
+  /** Issue #348: series link plus previous/next occurrence ids. */
+  series?: {
+    id: string;
+    occurrenceCount: number;
+    intervalWeeks: number;
+    position: number;
+    previousBookingId: string | null;
+    nextBookingId: string | null;
+  } | null;
   /** `null` until the reconciler confirms it -- the UI only ever shows
    * "locked" from here, never from a lock/fund/submit response. */
   escrowState: "locked" | "released" | "refunded" | null;
@@ -456,6 +467,8 @@ export interface BookingLifecycle {
 
 export interface BookingListItemBase {
   id: string;
+  /** Issue #348: the booking series this occurrence belongs to, if any. */
+  seriesId?: string | null;
   /** UTC epoch seconds -- `null` only for a pre-3.4 booking with no slot. */
   slotStartsAt: number | null;
   disputeDeadline: number | null;
@@ -1116,6 +1129,55 @@ export interface ProofShop {
   location: string;
 }
 
+// ---------------------------------------------------------------------------
+// Issue #348: managing a booking series (end the rest)
+// ---------------------------------------------------------------------------
+
+export type SeriesEndOutcome = "refund" | "forfeit" | "hold" | "none";
+
+export interface SeriesEndPreviewOccurrence {
+  bookingId: string;
+  slotStartsAt: number;
+  deposit: Money;
+  outcome: SeriesEndOutcome;
+  action: "dispute" | "cancel-hold" | "none";
+  eligible: boolean;
+  reason?: string;
+  suggestedOutcome?: DisputeOutcome;
+  escrowState: "locked" | "released" | "refunded" | null;
+}
+
+export interface SeriesEndPreview {
+  seriesId: string;
+  serverTime: number;
+  occurrences: SeriesEndPreviewOccurrence[];
+  eligibleCount: number;
+  refundCount: number;
+  forfeitCount: number;
+}
+
+export interface SeriesEndResultItem {
+  bookingId: string;
+  slotStartsAt: number | null;
+  outcome: SeriesEndOutcome;
+  status: "built" | "hold-cancelled" | "skipped" | "failed";
+  unsignedXdr?: string;
+  txHash?: string;
+  suggestedOutcome?: DisputeOutcome;
+  reason?: string;
+  code?: string;
+  message?: string;
+}
+
+export interface EndBookingSeriesResult {
+  seriesId: string;
+  serverTime: number;
+  results: SeriesEndResultItem[];
+  succeeded: string[];
+  failed: string[];
+  skipped: string[];
+}
+
 export interface ProofResponse {
   id: string;
   status: "locked" | "released" | "cancelled";
@@ -1123,6 +1185,9 @@ export interface ProofResponse {
   resolution?: { outcome: "split"; clientAmount: string | null; providerAmount: string | null } | null;
   shop: ProofShop;
   slotStartsAt: number | null;
+  /** Issue #348: true when this occurrence belongs to a series. The proof
+   * never lists the other dates. */
+  series?: boolean;
   deposit: Money;
   contractId: string;
   /** Issue #157: the transaction that moved the deposit, once the escrow

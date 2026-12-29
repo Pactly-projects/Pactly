@@ -706,6 +706,7 @@ export function BookingPage() {
   const lockInFlight = busy || waitingOn !== undefined;
   const actionLabel = phase === "deployed" ? "Continue funding" : undefined;
   const depositFacts = booking.data ?? bookingFacts;
+  const seriesInfo = booking.data?.series ?? bookingFacts?.series;
 
   return (
     <div className="page booking-page">
@@ -727,6 +728,21 @@ export function BookingPage() {
           <p className="booking-lane__meta">
             {SESSION_FORMAT_LABEL[profile.sessionFormat] ?? profile.sessionFormat} · {profile.sessionLengthMinutes} min
           </p>
+
+          {seriesInfo && (
+            <div className="booking-series-links">
+              <p>
+                Part of a series · session {seriesInfo.position} of {seriesInfo.occurrenceCount}
+              </p>
+              <Link to={`/me/bookings#series-${seriesInfo.id}`}>View series</Link>
+              {seriesInfo.previousBookingId && (
+                <Link to={resumeUrl(seriesInfo.previousBookingId)}>Previous occurrence</Link>
+              )}
+              {seriesInfo.nextBookingId && (
+                <Link to={resumeUrl(seriesInfo.nextBookingId)}>Next occurrence</Link>
+              )}
+            </div>
+          )}
 
           <div className="booking-summary">
             <div className="booking-summary__row">
