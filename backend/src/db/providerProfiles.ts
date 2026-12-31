@@ -4,6 +4,7 @@ import type { Db, DbOrTx } from "./client.js";
 import { categories, providerProfiles } from "./schema.js";
 import { syncProviderSearchRow, syncProviderSearchRowSync, searchProviderProfileIds } from "./providerSearch.js";
 import { providerRelevanceRank } from "../lib/searchText.js";
+import { policyFromCancellationWindow, serializeCancellationPolicy } from "../services/cancellationPolicy.js";
 
 export type ProviderProfileRow = typeof providerProfiles.$inferSelect;
 
@@ -25,6 +26,7 @@ export interface NewProviderProfile {
   priceAmount: string;
   depositRateBps: number;
   cancellationWindowHours: number;
+  cancellationPolicy?: string;
   bufferMinutes?: number;
   minimumNoticeMinutes?: number;
   maxBookingDaysAhead?: number | null;
@@ -53,6 +55,7 @@ export async function insertProviderProfile(db: Db, values: NewProviderProfile):
     priceAmount: values.priceAmount,
     depositRateBps: values.depositRateBps,
     cancellationWindowHours: values.cancellationWindowHours,
+    cancellationPolicy: values.cancellationPolicy ?? serializeCancellationPolicy(policyFromCancellationWindow(values.cancellationWindowHours)),
     bufferMinutes: values.bufferMinutes ?? 0,
     minimumNoticeMinutes: values.minimumNoticeMinutes ?? 0,
     maxBookingDaysAhead: values.maxBookingDaysAhead ?? null,
@@ -183,6 +186,7 @@ export async function listApprovedProviderProfilesForDiscover(
       priceAmount: providerProfiles.priceAmount,
       depositRateBps: providerProfiles.depositRateBps,
       cancellationWindowHours: providerProfiles.cancellationWindowHours,
+      cancellationPolicy: providerProfiles.cancellationPolicy,
       minimumNoticeMinutes: providerProfiles.minimumNoticeMinutes,
       maxBookingDaysAhead: providerProfiles.maxBookingDaysAhead,
       bufferMinutes: providerProfiles.bufferMinutes,
@@ -218,6 +222,7 @@ export interface ProviderRulesValues {
   priceAmount: string;
   depositRateBps: number;
   cancellationWindowHours: number;
+  cancellationPolicy?: string;
   /** Issue #36: minimum notice in minutes (0-10080). */
   minimumNoticeMinutes?: number;
   maxBookingDaysAhead?: number | null;
@@ -257,7 +262,11 @@ export async function updateProviderProfileFromApplication(
 ): Promise<void> {
   const result = await db
     .update(providerProfiles)
-    .set({ ...values, isApproved: false })
+    .set({
+      ...values,
+      cancellationPolicy: serializeCancellationPolicy(policyFromCancellationWindow(values.cancellationWindowHours)),
+      isApproved: false,
+    })
     .where(eq(providerProfiles.id, id));
   if (result.changes === 0) {
     throw new TypeError(`No provider profile exists with id "${id}"`);
@@ -364,6 +373,9 @@ export async function updateProviderProfileRules(db: Db, id: string, values: Pro
     depositRateBps: values.depositRateBps,
     cancellationWindowHours: values.cancellationWindowHours,
   };
+  if (values.cancellationPolicy !== undefined) {
+    updateFields.cancellationPolicy = values.cancellationPolicy;
+  }
   // Issue #36: only update minimum notice if provided
   if (values.minimumNoticeMinutes !== undefined) {
     updateFields.minimumNoticeMinutes = values.minimumNoticeMinutes;

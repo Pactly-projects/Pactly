@@ -40,6 +40,12 @@ export function makeProviderProfile(overrides: Partial<ProviderProfile> = {}): P
     deposit: { amount: "200000000", asset: "USDC" },
     depositRateBps: 2500,
     cancellationWindowHours: 24,
+    cancellationPolicy: {
+      tiers: [{ hoursBefore: 24, refundBps: 10000 }],
+      providerCancelRefundBps: 10000,
+      clientNoShowRefundBps: 0,
+      providerNoShowRefundBps: 10000,
+    },
     maxBookingDaysAhead: null,
     bufferMinutes: 0,
     verifiedSessionCount: 3,
@@ -84,6 +90,18 @@ export function makeHold(overrides: Partial<HoldSlotResponse> = {}): HoldSlotRes
     balance: { amount: "600000000", asset: "USDC" },
     price: { amount: "800000000", asset: "USDC" },
     cancelDeadline: now + 24 * 3600,
+    cancellationPolicy: {
+      tiers: [{ hoursBefore: 24, refundBps: 10000 }],
+      providerCancelRefundBps: 10000,
+      clientNoShowRefundBps: 0,
+      providerNoShowRefundBps: 10000,
+    },
+    cancellationOutcome: {
+      clientAmount: "200000000",
+      providerAmount: "0",
+      refundBps: 10000,
+      tierHoursBefore: 24,
+    },
     serverTime: now,
     provider: { id: "p1", displayName: "Kadıköy Berber", title: "Cut and beard" },
     ...overrides,
@@ -104,6 +122,12 @@ export function makeLocalDeposit(overrides: Partial<LocalDepositView> = {}): Loc
 
 export function makeBookingView(overrides: Partial<BookingView> = {}): BookingView {
   const now = Math.floor(Date.now() / 1000);
+  const cancellationPolicy = {
+    tiers: [{ hoursBefore: 24, refundBps: 10000 }],
+    providerCancelRefundBps: 10000,
+    clientNoShowRefundBps: 0,
+    providerNoShowRefundBps: 10000,
+  };
   return {
     id: "b1",
     escrowState: "locked",
@@ -123,6 +147,13 @@ export function makeBookingView(overrides: Partial<BookingView> = {}): BookingVi
     slotStartsAt: FUTURE_SLOT,
     disputeDeadline: FUTURE_SLOT + 7 * 24 * 3600,
     cancelDeadline: now + 24 * 3600,
+    cancellationPolicy,
+    cancellationOutcome: {
+      clientAmount: "200000000",
+      providerAmount: "0",
+      refundBps: 10000,
+      tierHoursBefore: 24,
+    },
     serverTime: now,
     lastReconciledAt: now,
     provider: { id: "p1", displayName: "Kadıköy Berber", title: "Cut and beard" },

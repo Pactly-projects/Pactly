@@ -56,6 +56,8 @@ export interface NewBooking {
   depositAmount: string;
   balanceAmount?: string;
   cancelDeadline: number;
+  /** Issue #349: JSON-encoded frozen cancellation policy. */
+  cancellationPolicy?: string | null;
   balanceState?: BalanceState;
   /** Story 3.4 (AD-13): the slot this booking holds. `undefined` only for a
    * pre-3.4 caller (existing tests) -- a real hold always sets this. */
@@ -126,6 +128,7 @@ export async function insertBooking(db: Db, values: NewBooking): Promise<void> {
     depositAmount: values.depositAmount,
     balanceAmount: values.balanceAmount ?? "0",
     cancelDeadline: values.cancelDeadline,
+    cancellationPolicy: values.cancellationPolicy ?? null,
     balanceState: values.balanceState ?? "unpaid",
     slotId: values.slotId,
     holdExpiresAt: values.holdExpiresAt,
@@ -159,12 +162,12 @@ export async function insertBookingHoldIfSlotFree(
   const result = db.run(sql`
     INSERT INTO bookings (
       id, provider_profile_id, client_wallet_address, client_email, client_email_hash, token_address,
-      deposit_amount, balance_amount, cancel_deadline, slot_id, hold_expires_at,
+      deposit_amount, balance_amount, cancel_deadline, cancellation_policy, slot_id, hold_expires_at,
       balance_state, intake_answers, staff_id, created_at
     )
     SELECT
       ${values.id}, ${values.providerProfileId}, ${values.clientWalletAddress}, ${email.clientEmail}, ${email.clientEmailHash}, ${values.tokenAddress},
-      ${values.depositAmount}, ${values.balanceAmount ?? "0"}, ${values.cancelDeadline}, ${values.slotId}, ${values.holdExpiresAt},
+      ${values.depositAmount}, ${values.balanceAmount ?? "0"}, ${values.cancelDeadline}, ${values.cancellationPolicy ?? null}, ${values.slotId}, ${values.holdExpiresAt},
       ${values.balanceState ?? "unpaid"}, ${values.intakeAnswers ?? "[]"}, ${values.staffId ?? null}, ${values.createdAt}
     WHERE NOT EXISTS (
       SELECT 1 FROM bookings existing

@@ -98,6 +98,8 @@ export interface BookingCardProps {
   /** Issue #158: the shop's stored receiving address, passed through to
    * {@link BookingActions}. */
   receivingAddress?: string | null;
+  /** Issue #348: marks this occurrence as part of a booking series. */
+  seriesBadge?: boolean;
 }
 
 /** The balance row's own three-state wording (Epic 3 context), read from
@@ -162,6 +164,7 @@ export function BookingCard({
   clientReminderSilenced,
   onToggleSilence,
   receivingAddress,
+  seriesBadge,
 }: BookingCardProps) {
   const { t, locale } = useI18n();
   const declined = declinedAt != null;
@@ -183,7 +186,10 @@ export function BookingCard({
     <article className="booking-card" id={`booking-${id}`}>
       <header className="booking-card__header">
         <div>
-          <p className="booking-card__heading">{heading}</p>
+          <p className="booking-card__heading">
+            {heading}
+            {seriesBadge && <span className="series-badge">{t("card.seriesBadge")}</span>}
+          </p>
           {subheading && <p className="booking-card__subheading">{subheading}</p>}
         </div>
         <StateLabel lifecycle={lifecycle} viewer={viewer} declined={declined} />

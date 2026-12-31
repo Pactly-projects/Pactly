@@ -180,6 +180,7 @@ export interface ProviderRulesInput {
   priceAmount: string;
   depositRateBps: number;
   cancellationWindowHours: number;
+  cancellationPolicy?: T.CancellationPolicy;
   maxBookingDaysAhead: number | null;
   bufferMinutes: number;
   reminderTiming?: "day-before" | "same-morning";
