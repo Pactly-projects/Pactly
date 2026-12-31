@@ -42,6 +42,7 @@ import { LocalCurrencyPanel } from "../../components/LocalCurrencyPanel";
 import { LockButton } from "../../components/LockButton";
 import { IntakeAnswersForm } from "../../components/IntakeAnswersForm";
 import { lockBlockedReason as describeLockBlock } from "../../lib/intakeAnswers";
+import { cancellationDeadlineForPolicy, resolvePolicy, scheduleRows } from "../../lib/cancellationPolicy";
 import { ProviderHeader } from "../../components/ProviderHeader";
 import { Seal } from "../../components/Seal";
 import { TryAmount, useFormatTry } from "../../components/TryAmount";
@@ -405,6 +406,8 @@ export function BookingPage() {
             balance: view.balance,
             price: view.price,
             cancelDeadline: view.cancelDeadline,
+            cancellationPolicy: view.cancellationPolicy,
+            cancellationOutcome: view.cancellationOutcome,
             serverTime: view.serverTime,
             provider: view.provider,
           });
@@ -593,6 +596,8 @@ export function BookingPage() {
           ? {
               ...current,
               cancelDeadline: moved.cancelDeadline,
+              cancellationPolicy: moved.cancellationPolicy,
+              cancellationOutcome: moved.cancellationOutcome,
               holdExpiresAt: moved.holdExpiresAt ?? current.holdExpiresAt,
               deposit: moved.deposit,
               balance: moved.balance,
@@ -675,10 +680,20 @@ export function BookingPage() {
     return null;
   }
 
-  const cancelDeadline = hold?.cancelDeadline ?? slotStartsAt - profile.cancellationWindowHours * 3600;
+  // Issue #349: the schedule comes from the booking (or, before a hold, the
+  // provider) payload -- never recomputed from the shop's current window.
+  const cancellationPolicy = resolvePolicy(
+    hold?.cancellationPolicy ?? booking.data?.cancellationPolicy ?? profile.cancellationPolicy,
+    profile.cancellationWindowHours,
+  );
+  const cancelDeadline =
+    hold?.cancelDeadline ??
+    booking.data?.cancelDeadline ??
+    cancellationDeadlineForPolicy(cancellationPolicy, slotStartsAt);
   const freeCancellationEnded = hold
     ? hold.freeCancellationEnded === true || hold.cancelDeadline <= hold.serverTime
     : false;
+  const cancellationSchedule = scheduleRows(cancellationPolicy);
   const depositAmount = hold?.deposit.amount ?? profile.deposit.amount;
   const balanceAmount = hold?.balance.amount;
   const waitingOn =
@@ -691,6 +706,7 @@ export function BookingPage() {
   const lockInFlight = busy || waitingOn !== undefined;
   const actionLabel = phase === "deployed" ? "Continue funding" : undefined;
   const depositFacts = booking.data ?? bookingFacts;
+  const seriesInfo = booking.data?.series ?? bookingFacts?.series;
 
   return (
     <div className="page booking-page">
@@ -712,6 +728,21 @@ export function BookingPage() {
           <p className="booking-lane__meta">
             {SESSION_FORMAT_LABEL[profile.sessionFormat] ?? profile.sessionFormat} · {profile.sessionLengthMinutes} min
           </p>
+
+          {seriesInfo && (
+            <div className="booking-series-links">
+              <p>
+                Part of a series · session {seriesInfo.position} of {seriesInfo.occurrenceCount}
+              </p>
+              <Link to={`/me/bookings#series-${seriesInfo.id}`}>View series</Link>
+              {seriesInfo.previousBookingId && (
+                <Link to={resumeUrl(seriesInfo.previousBookingId)}>Previous occurrence</Link>
+              )}
+              {seriesInfo.nextBookingId && (
+                <Link to={resumeUrl(seriesInfo.nextBookingId)}>Next occurrence</Link>
+              )}
+            </div>
+          )}
 
           <div className="booking-summary">
             <div className="booking-summary__row">
@@ -770,6 +801,14 @@ export function BookingPage() {
                 : `Your booking policy says cancelling before ${formatDeadline(cancelDeadline)} returns all ${formatTryAmount(depositAmount)} through resolution.`}{" "}
               You (as approver) or the provider may sign the supported resolution; Pactly resolves a dispute only after one is opened on
               chain.
+            </p>
+            <ul aria-label="Cancellation schedule" style={{ margin: "var(--space-2) 0 0", paddingLeft: "1.1rem" }}>
+              {cancellationSchedule.map((row) => (
+                <li key={`${row.hoursBefore}-${row.refundBps}`}>{row.label}</li>
+              ))}
+            </ul>
+            <p style={{ marginTop: "var(--space-2)" }}>
+              If the shop cancels or does not show up, the client gets {formatTryAmount(depositAmount)} back. A client no-show gives the deposit to the shop.
             </p>
           </div>
 
@@ -1059,7 +1098,7 @@ export function BookingPage() {
           <div style={{ marginTop: "var(--space-4)" }}>
             <DepositPill
               amount={depositAmount}
-              cancellationWindowHours={profile.cancellationWindowHours}
+              cancellationWindowHours={cancellationPolicy.tiers[0]?.hoursBefore ?? profile.cancellationWindowHours}
               freeCancellationEnded={freeCancellationEnded || undefined}
             />
           </div>

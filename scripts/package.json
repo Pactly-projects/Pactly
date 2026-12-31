@@ -20,11 +20,11 @@
   },
   "dependencies": {
     "@stellar/stellar-sdk": "17.1.0",
-    "smol-toml": "1.8.0"
+    "smol-toml": "1.9.1"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
-    "tsx": "4.23.13",
+    "tsx": "4.23.16",
     "typescript": "5.9.3"
   }
 }

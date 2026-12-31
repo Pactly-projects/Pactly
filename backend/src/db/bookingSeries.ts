@@ -35,6 +35,8 @@ export interface NewSeriesOccurrence {
   depositAmount: string;
   balanceAmount: string;
   cancelDeadline: number;
+  /** Issue #349: frozen cancellation policy copied from the shop at hold. */
+  cancellationPolicy?: string | null;
   intakeAnswers: string;
   slotId: string;
   holdExpiresAt: number;
@@ -120,6 +122,7 @@ export async function insertBookingSeriesWithOccurrencesIfSlotsFree(
             depositAmount: occurrence.depositAmount,
             balanceAmount: occurrence.balanceAmount,
             cancelDeadline: occurrence.cancelDeadline,
+            cancellationPolicy: occurrence.cancellationPolicy ?? null,
             balanceState: "unpaid",
             intakeAnswers: occurrence.intakeAnswers,
             slotId: occurrence.slotId,

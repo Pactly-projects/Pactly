@@ -9,6 +9,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 
 import { systemClock } from "../clock.js";
+import { cancellationDeadlineForPolicy, resolveBookingCancellationPolicy } from "./cancellationPolicy.js";
 import type { Db } from "../db/client.js";
 import { listStaffForProvider } from "../db/shopStaff.js";
 import { availabilitySlots, bookings } from "../db/schema.js";
@@ -33,7 +34,7 @@ import {
   listClosedDates,
   listLockedBookingsOnDate,
 } from "../db/closedDates.js";
-import { getProviderProfileById, getProviderProfileByWallet } from "../db/providerProfiles.js";
+import { getProviderProfileByWallet } from "../db/providerProfiles.js";
 import {
   BookingEscrowStateError,
   SlotUnavailableError,
@@ -856,11 +857,18 @@ export async function rescheduleLockedBooking(
   if (booking.escrowState !== "locked") {
     throw new BookingEscrowStateError("Only a booking with a locked deposit can move to another time.");
   }
-  if (now >= booking.cancelDeadline) {
-    throw new BookingOutsideCancellationWindowError();
-  }
   if (!booking.slotId) {
     throw new SlotUnavailableError("This booking has no slot to move from.");
+  }
+  const currentSlot = await getSlotById(db, booking.slotId);
+  // Issue #349: the frozen policy decides the deadline, measured from the
+  // booking's current appointment start.
+  const cancellationPolicy = resolveBookingCancellationPolicy(booking, currentSlot?.startsAt ?? null);
+  const cancelDeadline = currentSlot
+    ? cancellationDeadlineForPolicy(cancellationPolicy, currentSlot.startsAt)
+    : booking.cancelDeadline;
+  if (now >= cancelDeadline) {
+    throw new BookingOutsideCancellationWindowError();
   }
   if (!Number.isInteger(newSlotStartsAt)) {
     throw new SlotUnavailableError("Pick a valid slot start time.");
@@ -875,12 +883,9 @@ export async function rescheduleLockedBooking(
     return getBookingView(db, bookingId, walletAddress);
   }
 
-  const profile = await getProviderProfileById(db, booking.providerProfileId);
-  if (!profile) {
-    // Unreachable: `provider_profile_id` is a foreign key.
-    throw new SlotUnavailableError("That shop no longer has a profile.");
-  }
-  const newCancelDeadline = newSlot.startsAt - profile.cancellationWindowHours * 3600;
+  // Rescheduled bookings keep their frozen tiers; only the appointment start
+  // they are measured from moves.
+  const newCancelDeadline = cancellationDeadlineForPolicy(cancellationPolicy, newSlot.startsAt);
 
   const moved = await rescheduleBookingSlot(db, bookingId, booking.slotId, newSlot.id, newCancelDeadline, now);
   if (!moved) {

@@ -63,6 +63,15 @@ import {
 import { listProviderBreaks, replaceProviderBreaks } from "../db/providerBreaks.js";
 import { matchesSearchPrefix, normalizeSearchText } from "../lib/searchText.js";
 import { listActiveStaffByProviders, listStaffForProvider } from "../db/shopStaff.js";
+import {
+  CANCELLATION_BASIS_POINTS,
+  normalizeCancellationPolicy,
+  policyFromCancellationWindow,
+  resolveProviderCancellationPolicy,
+  serializeCancellationPolicy,
+  validateCancellationPolicy,
+  type CancellationPolicy,
+} from "./cancellationPolicy.js";
 
 /** Pactly's only supported asset for now (matches `services/booking.ts`'s
  * own `DEPOSIT_ASSET_SYMBOL`). Every amount this module returns is shaped
@@ -235,6 +244,9 @@ export interface ProviderRulesInput {
    */
   depositRateBps?: number;
   cancellationWindowHours: number;
+  /** Issue #349: optional tiered policy. When omitted, the single window
+   * above becomes a one-tier policy. */
+  cancellationPolicy?: unknown;
   /** Issue #36: minimum notice in minutes (0-10080, i.e. 0-7 days). */
   minimumNoticeMinutes?: number;
   /** Positive whole days, or null/omitted for no booking horizon. */
@@ -292,11 +304,33 @@ export function validateProviderRules(input: ProviderRulesInput): Record<string,
       details.depositRateBps = `Deposit rate must be a whole number of basis points between ${MIN_DEPOSIT_RATE_BPS} and ${MAX_DEPOSIT_RATE_BPS}.`;
     }
   }
+  if (input.cancellationPolicy !== undefined) {
+    const policyErrors = validateCancellationPolicy(input.cancellationPolicy);
+    if (policyErrors.length > 0) {
+      details.cancellationPolicy = policyErrors.join(" ");
+    } else {
+      // A shop sets its own tiers for client cancellations only. What happens
+      // when the shop itself cancels or does not show up is not the shop's to
+      // lower: both stay a full refund to the client.
+      const supplied = input.cancellationPolicy as Record<string, unknown>;
+      for (const key of ["providerCancelRefundBps", "providerNoShowRefundBps"] as const) {
+        if (supplied[key] !== undefined && supplied[key] !== CANCELLATION_BASIS_POINTS) {
+          details.cancellationPolicy = `${key} must be ${CANCELLATION_BASIS_POINTS}: a shop cannot reduce the refund for its own cancellation or no-show.`;
+        }
+      }
+    }
+  }
+  // When a tiered policy is supplied, its first (longest-notice) tier is the
+  // single-window value kept for older readers of the profile.
+  const suppliedPolicy = input.cancellationPolicy !== undefined
+    ? normalizeCancellationPolicy(input.cancellationPolicy)
+    : undefined;
+  const windowHours = suppliedPolicy ? suppliedPolicy.tiers[0]!.hoursBefore : input.cancellationWindowHours;
   if (
-    typeof input.cancellationWindowHours !== "number" ||
-    !Number.isInteger(input.cancellationWindowHours) ||
-    input.cancellationWindowHours < MIN_CANCELLATION_WINDOW_HOURS ||
-    input.cancellationWindowHours > MAX_CANCELLATION_WINDOW_HOURS
+    typeof windowHours !== "number" ||
+    !Number.isInteger(windowHours) ||
+    windowHours < MIN_CANCELLATION_WINDOW_HOURS ||
+    windowHours > MAX_CANCELLATION_WINDOW_HOURS
   ) {
     details.cancellationWindowHours = `Cancellation window must be a whole number of hours between ${MIN_CANCELLATION_WINDOW_HOURS} and ${MAX_CANCELLATION_WINDOW_HOURS}.`;
   }
@@ -466,6 +500,8 @@ export interface ProviderProfileView {
   deposit: { amount: string; asset: string };
   depositRateBps: number;
   cancellationWindowHours: number;
+  /** Issue #349: the tiered schedule plus provider-cancel/no-show terms. */
+  cancellationPolicy: CancellationPolicy;
   /** Issue #36: minimum notice in minutes (0-7 days). */
   minimumNoticeMinutes: number;
   maxBookingDaysAhead: number | null;
@@ -542,6 +578,7 @@ export function buildProviderProfileView(
     deposit: { amount: computeDepositAmount(profile.priceAmount, profile.depositRateBps), asset: ASSET },
     depositRateBps: profile.depositRateBps,
     cancellationWindowHours: profile.cancellationWindowHours,
+    cancellationPolicy: resolveProviderCancellationPolicy(profile),
     minimumNoticeMinutes: profile.minimumNoticeMinutes,
     maxBookingDaysAhead: profile.maxBookingDaysAhead,
     bufferMinutes: profile.bufferMinutes,
@@ -693,10 +730,15 @@ export async function updateProviderRules(
   if (Object.keys(details).length > 0) {
     throw new InvalidProviderRulesError(details);
   }
+  const cancellationPolicy =
+    input.cancellationPolicy !== undefined
+      ? normalizeCancellationPolicy(input.cancellationPolicy)!
+      : policyFromCancellationWindow(input.cancellationWindowHours);
   await updateProviderProfileRules(db, profile.id, {
     priceAmount: input.priceAmount,
     depositRateBps,
-    cancellationWindowHours: input.cancellationWindowHours,
+    cancellationWindowHours: cancellationPolicy.tiers[0]!.hoursBefore,
+    cancellationPolicy: serializeCancellationPolicy(cancellationPolicy),
     maxBookingDaysAhead: input.maxBookingDaysAhead,
     bufferMinutes: input.bufferMinutes ?? 0,
     reminderTiming: input.reminderTiming,

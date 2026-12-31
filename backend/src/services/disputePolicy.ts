@@ -1,32 +1,30 @@
 /**
- * The cancellation and no-show policy (decided 2026-09-18, "who cancels
- * decides"): the provider cancelling, or the provider not showing up, both
- * point at a full refund to the client; the client not showing up points at
- * the full deposit going to the provider; the client cancelling points at a
- * full refund at or before `cancelDeadline`, and the full deposit to the
- * provider after it. `"disagreement"` has no policy-implied outcome at all --
- * `undefined`, never a guessed value.
+ * The suggested dispute outcome, decided by the booking's frozen
+ * cancellation policy (issue #349). Provider cancellation and provider
+ * no-show point at a full refund; client no-show points at the full deposit
+ * for the provider; client cancellation uses the booking's tiered schedule.
+ * `"disagreement"` has no policy-implied outcome at all -- `undefined`,
+ * never a guessed value.
  *
- * Shared by `services/booking.ts` (which states it to the opener before a
- * dispute) and the reconciler (which records it when the chain confirms the
- * dispute), so the two can never derive different suggestions.
+ * Shared by `services/booking.ts` (which states it before a dispute) and
+ * the reconciler (which records it when the chain confirms the dispute),
+ * so the two can never derive different suggestions.
  */
 import type { DisputeOutcome, DisputeReason } from "../db/schema.js";
+import {
+  appointmentForBookingPolicy,
+  disputeOutcomeForRefundBps,
+  refundBpsForReason,
+  resolveBookingCancellationPolicy,
+} from "./cancellationPolicy.js";
 
 export function computeSuggestedOutcome(
   reason: DisputeReason,
-  booking: { cancelDeadline: number },
+  booking: { cancelDeadline: number; cancellationPolicy?: string | null },
   now: number,
 ): DisputeOutcome | undefined {
-  switch (reason) {
-    case "provider-cancel":
-    case "provider-no-show":
-      return "refund-client";
-    case "client-no-show":
-      return "pay-provider";
-    case "client-cancel":
-      return now <= booking.cancelDeadline ? "refund-client" : "pay-provider";
-    case "disagreement":
-      return undefined;
-  }
+  const policy = resolveBookingCancellationPolicy(booking);
+  const appointment = appointmentForBookingPolicy(booking);
+  const refundBps = refundBpsForReason(policy, reason, appointment, now);
+  return refundBps === undefined ? undefined : disputeOutcomeForRefundBps(refundBps);
 }

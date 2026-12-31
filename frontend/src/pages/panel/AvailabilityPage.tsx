@@ -24,7 +24,50 @@ import { AvailabilityGrid } from "../../components/AvailabilityGrid";
 import { buildGridDays } from "../../lib/availabilityGrid";
 import { TryAmount } from "../../components/TryAmount";
 import { currencyToUsdcSmallestUnit, usdcToCurrency } from "../../lib/money";
+import { MAX_CANCELLATION_TIERS, policyFromWindow } from "../../lib/cancellationPolicy";
+import type { CancellationPolicy, CancellationTier } from "../../api/types";
 import { type Session } from "../../wallet";
+
+interface TierInput {
+  hoursBefore: string;
+  refundPercent: string;
+}
+
+function tierInputsFromPolicy(policy: CancellationPolicy | undefined, windowHours: number): TierInput[] {
+  const resolved = policy && policy.tiers.length > 0 ? policy : policyFromWindow(windowHours);
+  return resolved.tiers.map((tier) => ({
+    hoursBefore: String(tier.hoursBefore),
+    refundPercent: String(tier.refundBps / 100),
+  }));
+}
+
+/** Local shape check before the server's own validation. Tiers must be a
+ * small list ordered longest notice first. */
+function parseTierInputs(rows: TierInput[]): { tiers: CancellationTier[]; error?: string } {
+  if (rows.length < 1 || rows.length > MAX_CANCELLATION_TIERS) {
+    return { tiers: [], error: `Add between 1 and ${MAX_CANCELLATION_TIERS} tiers.` };
+  }
+  const tiers: CancellationTier[] = [];
+  let previousHours: number | undefined;
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    const hoursBefore = Number(row.hoursBefore);
+    const percent = Number(row.refundPercent);
+    if (!Number.isInteger(hoursBefore) || hoursBefore < 0 || hoursBefore > 720) {
+      return { tiers: [], error: `Tier ${index + 1}: hours before must be a whole number between 0 and 720.` };
+    }
+    if (previousHours !== undefined && hoursBefore >= previousHours) {
+      return { tiers: [], error: "Order tiers from most hours to fewest. Tiers must not overlap or repeat." };
+    }
+    previousHours = hoursBefore;
+    const refundBps = Math.round(percent * 100);
+    if (!Number.isFinite(percent) || percent < 0 || percent > 100 || Math.abs(percent * 100 - refundBps) > 1e-6) {
+      return { tiers: [], error: `Tier ${index + 1}: refund must be between 0 and 100, with at most two decimals.` };
+    }
+    tiers.push({ hoursBefore, refundBps });
+  }
+  return { tiers };
+}
 
 /** A voice-guide banner for a save failure that carries no field-level
  * `details` to show instead -- a network failure, or a session that
@@ -117,7 +160,8 @@ export function AvailabilityPage() {
   const [priceInput, setPriceInput] = useState("");
   const [priceEdited, setPriceEdited] = useState(false);
   const [depositRatePercentInput, setDepositRatePercentInput] = useState("");
-  const [cancellationWindowInput, setCancellationWindowInput] = useState("");
+  const [cancellationTiers, setCancellationTiers] = useState<TierInput[]>([]);
+  const [tiersError, setTiersError] = useState<string | undefined>();
   const [bufferMinutesInput, setBufferMinutesInput] = useState("");
   const [reminderTimingInput, setReminderTimingInput] = useState<"day-before" | "same-morning">("day-before");
   const [maxBookingDaysInput, setMaxBookingDaysInput] = useState("");
@@ -159,7 +203,8 @@ export function AvailabilityPage() {
       loadedProfileId.current = profileQuery.data.id;
       setPriceEdited(false);
       setDepositRatePercentInput(String(profileQuery.data.depositRateBps / 100));
-      setCancellationWindowInput(String(profileQuery.data.cancellationWindowHours));
+      setCancellationTiers(tierInputsFromPolicy(profileQuery.data.cancellationPolicy, profileQuery.data.cancellationWindowHours));
+      setTiersError(undefined);
       setBufferMinutesInput(String(profileQuery.data.bufferMinutes));
       setReminderTimingInput(profileQuery.data.reminderTiming ?? "day-before");
       setMaxBookingDaysInput(
@@ -200,7 +245,6 @@ export function AvailabilityPage() {
   // Basis points on the wire (`depositRateBps`), a percentage on screen.
   const depositRatePercent = Number(depositRatePercentInput);
   const depositRateBps = Number.isFinite(depositRatePercent) ? Math.round(depositRatePercent * 100) : Number.NaN;
-  const cancellationWindowHours = Number(cancellationWindowInput);
   const bufferMinutes = Number(bufferMinutesInput);
   const shopTimezone = profileQuery.data?.timezone;
   const gridDays = useMemo(() => buildGridDays(now, shopTimezone, bufferMinutes), [now, shopTimezone, bufferMinutes]);
@@ -229,11 +273,25 @@ export function AvailabilityPage() {
     if (!priceSmallestUnit) {
       return;
     }
+    const parsedTiers = parseTierInputs(cancellationTiers);
+    if (parsedTiers.error) {
+      setTiersError(parsedTiers.error);
+      return;
+    }
+    setTiersError(undefined);
+    const currentPolicy = profileQuery.data?.cancellationPolicy;
+    const cancellationPolicy: CancellationPolicy = {
+      tiers: parsedTiers.tiers,
+      providerCancelRefundBps: currentPolicy?.providerCancelRefundBps ?? 10000,
+      clientNoShowRefundBps: currentPolicy?.clientNoShowRefundBps ?? 0,
+      providerNoShowRefundBps: currentPolicy?.providerNoShowRefundBps ?? 10000,
+    };
     try {
       const saved = await updateRules.mutateAsync({
         priceAmount: priceSmallestUnit,
         depositRateBps,
-        cancellationWindowHours,
+        cancellationWindowHours: parsedTiers.tiers[0]!.hoursBefore,
+        cancellationPolicy,
         maxBookingDaysAhead,
         bufferMinutes,
         reminderTiming: reminderTimingInput,
@@ -244,7 +302,7 @@ export function AvailabilityPage() {
       setPriceEdited(false);
       setPriceInput("");
       setDepositRatePercentInput(String(saved.depositRateBps / 100));
-      setCancellationWindowInput(String(saved.cancellationWindowHours));
+      setCancellationTiers(tierInputsFromPolicy(saved.cancellationPolicy, saved.cancellationWindowHours));
       setBufferMinutesInput(String(saved.bufferMinutes));
       setReminderTimingInput(saved.reminderTiming ?? "day-before");
       setMaxBookingDaysInput(
@@ -619,15 +677,65 @@ export function AvailabilityPage() {
             )}
           </div>
           <div className="field">
-            <label htmlFor="cancellationWindowHours">Free-cancellation window (hours)</label>
-            <input
-              id="cancellationWindowHours"
-              inputMode="numeric"
-              value={cancellationWindowInput}
-              onChange={(event) => setCancellationWindowInput(event.target.value)}
-            />
-            {rulesErrorDetails?.cancellationWindowHours && (
-              <span className="field__error">{rulesErrorDetails.cancellationWindowHours}</span>
+            <label>Cancellation schedule</label>
+            <p style={{ margin: 0 }}>
+              List up to {MAX_CANCELLATION_TIERS} tiers from most notice to least. A tier applies when the
+              client cancels at least that many hours before the appointment.
+            </p>
+            {cancellationTiers.map((tier, index) => (
+              <div key={index} style={{ display: "flex", gap: "var(--space-3)", alignItems: "flex-end", flexWrap: "wrap", marginTop: "var(--space-2)" }}>
+                <div className="field" style={{ margin: 0 }}>
+                  <label htmlFor={`tierHours-${index}`}>Hours before (tier {index + 1})</label>
+                  <input
+                    id={`tierHours-${index}`}
+                    inputMode="numeric"
+                    value={tier.hoursBefore}
+                    onChange={(event) =>
+                      setCancellationTiers((current) =>
+                        current.map((entry, at) => (at === index ? { ...entry, hoursBefore: event.target.value } : entry)),
+                      )
+                    }
+                  />
+                </div>
+                <div className="field" style={{ margin: 0 }}>
+                  <label htmlFor={`tierRefund-${index}`}>Client refund % (tier {index + 1})</label>
+                  <input
+                    id={`tierRefund-${index}`}
+                    inputMode="decimal"
+                    value={tier.refundPercent}
+                    onChange={(event) =>
+                      setCancellationTiers((current) =>
+                        current.map((entry, at) => (at === index ? { ...entry, refundPercent: event.target.value } : entry)),
+                      )
+                    }
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="button-ghost"
+                  disabled={cancellationTiers.length <= 1}
+                  onClick={() => setCancellationTiers((current) => current.filter((_, at) => at !== index))}
+                >
+                  Remove tier {index + 1}
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="button-ghost"
+              style={{ marginTop: "var(--space-2)", justifySelf: "start" }}
+              disabled={cancellationTiers.length >= MAX_CANCELLATION_TIERS}
+              onClick={() =>
+                setCancellationTiers((current) => [...current, { hoursBefore: "0", refundPercent: "0" }])
+              }
+            >
+              Add tier
+            </button>
+            {tiersError && (
+              <span className="field__error" role="alert">{tiersError}</span>
+            )}
+            {rulesErrorDetails?.cancellationPolicy && (
+              <span className="field__error">{rulesErrorDetails.cancellationPolicy}</span>
             )}
           </div>
           <div className="field">

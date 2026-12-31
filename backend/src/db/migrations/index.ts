@@ -40,6 +40,7 @@ import { migration as unallocatedAnchorFundsMigration, UNALLOCATED_FUNDS_INDEXES
 import { migration as firmQuoteMigration } from "./0015_firm_quote.js";
 import { migration as resumableCashOutsMigration } from "./0016_resumable_cash_outs.js";
 import { migration as providerLedgerMigration, PROVIDER_LEDGER_INDEXES, ensureProviderLedgerIndexes } from "./0017_provider_ledger.js";
+import { migration as cancellationPolicyMigration } from "./0018_cancellation_policy.js";
 
 export interface Migration {
   /** Monotonically increasing version number. Applied in ascending order. */
@@ -76,6 +77,7 @@ export const MIGRATIONS: readonly Migration[] = [
   firmQuoteMigration,
   resumableCashOutsMigration,
   providerLedgerMigration,
+  cancellationPolicyMigration,
 ];
 export const LATEST = MIGRATIONS[MIGRATIONS.length - 1]!.version;
 

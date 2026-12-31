@@ -920,3 +920,20 @@ test("suggestDiscoverQueries: caps at 8 suggestions total", async () => {
     closeDatabase(result);
   }
 });
+
+test("validateProviderRules refuses a policy that lowers the refund for the shop's own cancellation or no-show", () => {
+  const base = { priceAmount: "10000000", depositRateBps: 2000, cancellationWindowHours: 24 };
+  const tiers = [{ hoursBefore: 24, refundBps: 10000 }];
+  assert.deepEqual(validateProviderRules({ ...base, cancellationPolicy: { tiers } }), {});
+  assert.deepEqual(
+    validateProviderRules({
+      ...base,
+      cancellationPolicy: { tiers, providerCancelRefundBps: 10000, clientNoShowRefundBps: 0, providerNoShowRefundBps: 10000 },
+    }),
+    {},
+  );
+  for (const key of ["providerCancelRefundBps", "providerNoShowRefundBps"]) {
+    const details = validateProviderRules({ ...base, cancellationPolicy: { tiers, [key]: 0 } });
+    assert.match(details.cancellationPolicy ?? "", new RegExp(key));
+  }
+});

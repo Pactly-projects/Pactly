@@ -71,6 +71,8 @@ type StartCashOutResponse = T.StartCashOutResponse;
 type CashOutView = T.CashOutView;
 type DepositWeekTotals = T.DepositWeekTotals;
 type VerifiedSessionsResponse = T.VerifiedSessionsResponse;
+type SeriesEndPreview = T.SeriesEndPreview;
+type EndBookingSeriesResult = T.EndBookingSeriesResult;
 
 // ---------------------------------------------------------------------------
 // Story 3.4: the client booking flow. `BookingPage.tsx` drives lock/fund/
@@ -114,6 +116,28 @@ export function useHoldSlot() {
  * deployed. */
 export function rescheduleBooking(bookingId: string, slotStartsAt: number, session: Session): Promise<BookingView> {
   return apiPost<BookingView>(`/bookings/${bookingId}/reschedule`, { slotStartsAt }, session.token);
+}
+
+/** Issue #348: per-occurrence refund/forfeit preview before ending a series. */
+export function getSeriesEndPreview(seriesId: string, session: Session): Promise<SeriesEndPreview> {
+  return apiGet<SeriesEndPreview>(`/bookings/series/${encodeURIComponent(seriesId)}/end/preview`, session.token);
+}
+
+/** Issue #348: ends the series -- one fresh passkey assertion authorizes the
+ * bulk call; each locked occurrence returns its own unsigned dispute XDR.
+ * `bookingIds` retries only the occurrences that failed. */
+export function endBookingSeries(
+  seriesId: string,
+  session: Session,
+  assertionToken: string,
+  bookingIds?: string[],
+): Promise<EndBookingSeriesResult> {
+  return apiPost<EndBookingSeriesResult>(
+    `/bookings/series/${encodeURIComponent(seriesId)}/end`,
+    bookingIds === undefined ? {} : { bookingIds },
+    session.token,
+    { assertionToken },
+  );
 }
 
 /** A client releases their own still-unfunded hold. */
