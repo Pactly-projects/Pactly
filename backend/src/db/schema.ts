@@ -112,6 +112,10 @@ export const providerProfiles = sqliteTable("provider_profiles", {
   priceAmount: text("price_amount").notNull(),
   depositRateBps: integer("deposit_rate_bps").notNull(),
   cancellationWindowHours: integer("cancellation_window_hours").notNull(),
+  /** Issue #349: JSON-encoded `CancellationPolicy` (tiered schedule plus
+   * provider/no-show terms). Null only on rows created before the policy
+   * existed; those read as the one-tier policy for the window above. */
+  cancellationPolicy: text("cancellation_policy"),
   /** Issue #36: minimum notice in minutes (0-10080, i.e. 0-7 days). Slots
    * sooner than this are not offered/held. Zero means immediate booking.
    * Defaults to 0 for profiles created before this field. */
@@ -388,6 +392,11 @@ export const bookings = sqliteTable("bookings", {
   intakeAnswers: text("intake_answers").notNull().default("[]"),
   /** UTC epoch seconds -- the same unit and value passed to `create_booking`. */
   cancelDeadline: integer("cancel_deadline").notNull(),
+  /** Issue #349: the shop's cancellation policy copied onto this booking
+   * when the hold is created. It never changes afterwards, even if the
+   * shop edits its rules. Null only on pre-change rows, which read as the
+   * one-tier policy derived from their own stored deadline. */
+  cancellationPolicy: text("cancellation_policy"),
   /** `null` until the event worker records this booking's first event. */
   escrowState: text("escrow_state", { enum: ESCROW_STATES }),
   balanceState: text("balance_state", { enum: BALANCE_STATES }).notNull().default("unpaid"),

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useSession } from "../../session/SessionProvider";
 import { Link } from "react-router";
 import { StorefrontIcon } from "@phosphor-icons/react";
@@ -19,6 +19,7 @@ import { shortenStellarId, stellarExplorerContractUrl, stellarExplorerTransactio
 import { formatSlotDay, formatSlotTime } from "../../lib/time";
 import { shouldShowTrustlineWarning } from "../../lib/trustlineWarning";
 import { SignInPanel } from "../../components/SignInPanel";
+import { groupBookingsBySeries, type SeriesSummary } from "../../lib/bookingSeries";
 import { type Session } from "../../wallet";
 import type { ProviderBookingListItem } from "../../api/types";
 
@@ -135,7 +136,153 @@ export function BookingsPage() {
   const bookings = bookingsQuery.items;
   const active = bookings.filter((booking) => !booking.isExpiredHold);
   const expired = bookings.filter((booking) => booking.isExpiredHold);
+  const groupedActive = groupBookingsBySeries(active);
   const showTrustlineWarning = shouldShowTrustlineWarning(bookingsQuery.trustline);
+  const seriesSummaryText = (summary: SeriesSummary) =>
+    `${summary.total} sessions · ${summary.completed} completed · ${summary.upcoming} upcoming · ${summary.cancelled} cancelled · Deposit still held:`;
+
+  const renderTableRow = (booking: ProviderBookingListItem, inSeries: boolean) => (
+    <tr key={booking.id}>
+      <td>
+        {booking.slotStartsAt !== null
+          ? `${formatSlotDay(booking.slotStartsAt)} · ${formatSlotTime(booking.slotStartsAt)}`
+          : "—"}
+        {inSeries && <span className="series-badge">{t("card.seriesBadge")}</span>}
+      </td>
+      <td className="tabular-nums">{shortenStellarId(booking.clientWalletAddress)}</td>
+      <td className="tabular-nums">
+        <TryAmount amount={booking.deposit.amount} />
+        {booking.anchorTransactionId && (
+          <div style={{ overflowWrap: "anywhere", userSelect: "all" }} title="Bank transfer reference">
+            Ref: {booking.anchorTransactionId}
+          </div>
+        )}
+      </td>
+      <td className="tabular-nums">
+        <TryAmount amount={booking.balance.amount} /> · {getBalanceStateLabel(booking.balanceState, t)}
+        {booking.balanceState === "paid_platform" && booking.balancePaymentTxHash && (
+          <>
+            {" · "}
+            <a href={stellarExplorerTransactionUrl(booking.balancePaymentTxHash)} target="_blank" rel="noreferrer">
+              View payment record
+            </a>
+          </>
+        )}
+      </td>
+      <td>
+        <StateLabel lifecycle={booking.lifecycle} viewer="provider" declined={booking.declinedAt !== null} />
+      </td>
+      <td>
+        <Countdown
+          cancelDeadline={booking.cancelDeadline}
+          serverTime={booking.serverTime}
+          depositLocked={booking.escrowState === "locked"}
+        />
+      </td>
+      <td>
+        {booking.contractId && (
+          <>
+            <a href={stellarExplorerContractUrl(booking.contractId)} target="_blank" rel="noreferrer">
+              View escrow record
+            </a>
+            {" · "}
+            <a href={trustlessWorkViewerUrl(booking.contractId)} target="_blank" rel="noreferrer">
+              Escrow Viewer
+            </a>
+          </>
+        )}
+      </td>
+      <td>
+        <ProviderBookingExtras
+          bookingId={booking.id}
+          escrowState={booking.escrowState}
+          intakeAnswers={booking.intakeAnswers ?? []}
+          inPersonBalance={booking.inPersonBalance ?? null}
+          session={session}
+          onChanged={() => bookingsQuery.refetch()}
+          onUnauthorized={handleSignOut}
+        />
+      </td>
+      <td>
+        <BookingActions
+          viewer="provider"
+          id={booking.id}
+          escrowState={booking.escrowState}
+          lifecycle={booking.lifecycle}
+          pendingAction={booking.pendingAction}
+          deposit={booking.deposit}
+          balance={booking.balance}
+          balanceState={booking.balanceState}
+          slotStartsAt={booking.slotStartsAt}
+          disputeDeadline={booking.disputeDeadline}
+          arrivedAt={booking.arrivedAt}
+          cancelDeadline={booking.cancelDeadline}
+          serverTime={booking.serverTime}
+          session={session}
+          receivingAddress={booking.receivingAddress}
+          onActionSubmitted={() => bookingsQuery.refetch()}
+          onUnauthorized={handleSignOut}
+        />
+        {canDeclineHold(booking) && (
+          <DeclineHoldButton
+            id={booking.id}
+            session={session}
+            onDeclined={() => bookingsQuery.refetch()}
+            onUnauthorized={handleSignOut}
+          />
+        )}
+        <ReleaseMailtoLink
+          escrowState={booking.escrowState}
+          clientEmail={booking.clientEmail}
+          shopName={shopName}
+          slotStartsAt={booking.slotStartsAt}
+          bookingId={booking.id}
+        />
+      </td>
+    </tr>
+  );
+
+  const renderBookingCard = (booking: ProviderBookingListItem, inSeries: boolean) => (
+    <div key={booking.id} className="provider-booking-card">
+      <BookingCard
+        viewer="provider"
+        id={booking.id}
+        heading="Client id"
+        subheading={shortenStellarId(booking.clientWalletAddress)}
+        slotStartsAt={booking.slotStartsAt}
+        disputeDeadline={booking.disputeDeadline}
+        deposit={booking.deposit}
+        balance={booking.balance}
+        escrowState={booking.escrowState}
+        lifecycle={booking.lifecycle}
+        pendingAction={booking.pendingAction}
+        balanceState={booking.balanceState}
+        cancelDeadline={booking.cancelDeadline}
+        serverTime={booking.serverTime}
+        arrivedAt={booking.arrivedAt}
+        contractId={booking.contractId}
+        balancePaymentTxHash={booking.balancePaymentTxHash}
+        anchorTransactionId={booking.anchorTransactionId}
+        session={session}
+        onActionSubmitted={() => bookingsQuery.refetch()}
+        onUnauthorized={handleSignOut}
+        clientEmail={booking.clientEmail}
+        shopName={shopName}
+        declinedAt={booking.declinedAt}
+        canDecline={canDeclineHold(booking)}
+        seriesBadge={inSeries}
+      />
+      <ProviderBookingExtras
+        bookingId={booking.id}
+        escrowState={booking.escrowState}
+        intakeAnswers={booking.intakeAnswers ?? []}
+        inPersonBalance={booking.inPersonBalance ?? null}
+        session={session}
+        onChanged={() => bookingsQuery.refetch()}
+        onUnauthorized={handleSignOut}
+      />
+    </div>
+  );
 
   return (
     <div className="page">
@@ -211,155 +358,45 @@ export function BookingsPage() {
                 </tr>
               </thead>
               <tbody>
-                {active.map((booking) => (
-                  <tr key={booking.id}>
-                    <td>
-                      {booking.slotStartsAt !== null
-                        ? `${formatSlotDay(booking.slotStartsAt)} · ${formatSlotTime(booking.slotStartsAt)}`
-                        : "—"}
-                    </td>
-                    <td className="tabular-nums">{shortenStellarId(booking.clientWalletAddress)}</td>
-                    <td className="tabular-nums">
-                      <TryAmount amount={booking.deposit.amount} />
-                      {booking.anchorTransactionId && (
-                        <div style={{ overflowWrap: "anywhere", userSelect: "all" }} title="Bank transfer reference">
-                          Ref: {booking.anchorTransactionId}
-                        </div>
-                      )}
-                    </td>
-                    <td className="tabular-nums">
-                      <TryAmount amount={booking.balance.amount} /> · {getBalanceStateLabel(booking.balanceState, t)}
-                      {/* Review follow-up: lives in this cell, not
-                       * `BookingActions`'s own Actions column, which renders
-                       * nothing once the booking leaves `locked` -- exactly
-                       * the state a settled booking's own link must keep
-                       * showing in. */}
-                      {booking.balanceState === "paid_platform" && booking.balancePaymentTxHash && (
-                        <>
-                          {" · "}
-                          <a href={stellarExplorerTransactionUrl(booking.balancePaymentTxHash)} target="_blank" rel="noreferrer">
-                            View payment record
-                          </a>
-                        </>
-                      )}
-                    </td>
-                    <td>
-                      <StateLabel lifecycle={booking.lifecycle} viewer="provider" declined={booking.declinedAt !== null} />
-                    </td>
-                    <td>
-                      <Countdown
-                        cancelDeadline={booking.cancelDeadline}
-                        serverTime={booking.serverTime}
-                        depositLocked={booking.escrowState === "locked"}
-                      />
-                    </td>
-                    <td>
-                      {booking.contractId && (
-                        <>
-                          <a href={stellarExplorerContractUrl(booking.contractId)} target="_blank" rel="noreferrer">
-                            View escrow record
-                          </a>
-                          {" · "}
-                          <a href={trustlessWorkViewerUrl(booking.contractId)} target="_blank" rel="noreferrer">
-                            Escrow Viewer
-                          </a>
-                        </>
-                      )}
-                    </td>
-                    <td>
-                      <ProviderBookingExtras
-                        bookingId={booking.id}
-                        escrowState={booking.escrowState}
-                        intakeAnswers={booking.intakeAnswers ?? []}
-                        inPersonBalance={booking.inPersonBalance ?? null}
-                        session={session}
-                        onChanged={() => bookingsQuery.refetch()}
-                        onUnauthorized={handleSignOut}
-                      />
-                    </td>
-                    <td>
-                      <BookingActions
-                        viewer="provider"
-                        id={booking.id}
-                        escrowState={booking.escrowState}
-                        lifecycle={booking.lifecycle}
-                        pendingAction={booking.pendingAction}
-                        deposit={booking.deposit}
-                        balance={booking.balance}
-                        balanceState={booking.balanceState}
-                        slotStartsAt={booking.slotStartsAt}
-                        disputeDeadline={booking.disputeDeadline}
-                        arrivedAt={booking.arrivedAt}
-                        cancelDeadline={booking.cancelDeadline}
-                        serverTime={booking.serverTime}
-                        session={session}
-                        receivingAddress={booking.receivingAddress}
-                        onActionSubmitted={() => bookingsQuery.refetch()}
-                        onUnauthorized={handleSignOut}
-                      />
-                      {canDeclineHold(booking) && (
-                        <DeclineHoldButton
-                          id={booking.id}
-                          session={session}
-                          onDeclined={() => bookingsQuery.refetch()}
-                          onUnauthorized={handleSignOut}
-                        />
-                      )}
-                      <ReleaseMailtoLink
-                        escrowState={booking.escrowState}
-                        clientEmail={booking.clientEmail}
-                        shopName={shopName}
-                        slotStartsAt={booking.slotStartsAt}
-                        bookingId={booking.id}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                {groupedActive.map((group) => {
+                  if (group.kind === "series") {
+                    return (
+                      <Fragment key={`series-${group.seriesId}`}>
+                        <tr className="series-group-row" id={`series-${group.seriesId}`}>
+                          <td colSpan={9}>
+                            <strong>Booking series</strong> · {seriesSummaryText(group.summary)}{" "}
+                            <TryAmount amount={group.summary.depositHeld} />
+                          </td>
+                        </tr>
+                        {group.items.map((booking) => renderTableRow(booking, true))}
+                      </Fragment>
+                    );
+                  }
+                  return renderTableRow(group.item, false);
+                })}
               </tbody>
             </table>
           </div>
 
           <div className="booking-list bookings-cards">
-            {active.map((booking) => (
-              <div key={booking.id} className="provider-booking-card">
-              <BookingCard
-                viewer="provider"
-                id={booking.id}
-                heading="Client id"
-                subheading={shortenStellarId(booking.clientWalletAddress)}
-                slotStartsAt={booking.slotStartsAt}
-                disputeDeadline={booking.disputeDeadline}
-                deposit={booking.deposit}
-                balance={booking.balance}
-                escrowState={booking.escrowState}
-                lifecycle={booking.lifecycle}
-                pendingAction={booking.pendingAction}
-                balanceState={booking.balanceState}
-                cancelDeadline={booking.cancelDeadline}
-                serverTime={booking.serverTime}
-                arrivedAt={booking.arrivedAt}
-                contractId={booking.contractId}
-                balancePaymentTxHash={booking.balancePaymentTxHash}
-                anchorTransactionId={booking.anchorTransactionId}
-                session={session}
-                onActionSubmitted={() => bookingsQuery.refetch()}
-                onUnauthorized={handleSignOut}
-                clientEmail={booking.clientEmail}
-                shopName={shopName}
-                declinedAt={booking.declinedAt}
-                canDecline={canDeclineHold(booking)}
-              />
-              <ProviderBookingExtras
-                bookingId={booking.id}
-                escrowState={booking.escrowState}
-                intakeAnswers={booking.intakeAnswers ?? []}
-                inPersonBalance={booking.inPersonBalance ?? null}
-                session={session}
-                onChanged={() => bookingsQuery.refetch()}
-                onUnauthorized={handleSignOut}
-              />
-              </div>
-            ))}
+            {groupedActive.map((group) => {
+              if (group.kind === "series") {
+                return (
+                  <section key={`series-${group.seriesId}`} id={`series-cards-${group.seriesId}`} className="booking-series">
+                    <header className="booking-series__header">
+                      <h2 className="booking-series__heading">Booking series</h2>
+                      <p className="booking-series__summary">
+                        {seriesSummaryText(group.summary)} <TryAmount amount={group.summary.depositHeld} />
+                      </p>
+                    </header>
+                    <div className="booking-list">
+                      {group.items.map((booking) => renderBookingCard(booking, true))}
+                    </div>
+                  </section>
+                );
+              }
+              return renderBookingCard(group.item, false);
+            })}
           </div>
         </>
       )}

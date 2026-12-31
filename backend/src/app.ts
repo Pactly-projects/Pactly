@@ -214,6 +214,7 @@ import {
   type ReconcilePaymentDeps,
   type LockSeriesDeps,
 } from "./services/booking.js";
+import { endBookingSeries, getSeriesEndPreview } from "./services/bookingSeriesManage.js";
 import { getProviderTrustlineStatus } from "./services/providerTrustline.js";
 import { resolveUsdcAsset, type ResolveUsdcAssetOptions, type UsdcAsset } from "./anchor/usdc.js";
 import {
@@ -1545,6 +1546,9 @@ export function createApp(dependencies: AppDependencies): App {
         location: profile?.location ?? "",
       },
       slotStartsAt: slot?.startsAt ?? null,
+      // Issue #348: the proof says this occurrence belongs to a series, and
+      // deliberately lists no other dates.
+      series: booking.seriesId !== null,
       deposit: { amount: booking.depositAmount, asset: "USDC" },
       contractId: booking.escrowContractId,
       // Issue #157: the release's own transaction (once the chain has moved
@@ -1667,6 +1671,7 @@ export function createApp(dependencies: AppDependencies): App {
         depositRateBps: typeof body?.depositRateBps === "number" ? body.depositRateBps : Number.NaN,
         cancellationWindowHours:
           typeof body?.cancellationWindowHours === "number" ? body.cancellationWindowHours : Number.NaN,
+        cancellationPolicy: body?.cancellationPolicy,
         minimumNoticeMinutes: typeof body?.minimumNoticeMinutes === "number" ? body.minimumNoticeMinutes : undefined,
         maxBookingDaysAhead:
           body?.maxBookingDaysAhead === null
@@ -2319,6 +2324,62 @@ export function createApp(dependencies: AppDependencies): App {
     try {
       const view = await getBookingSeries(db, seriesId, c.get("walletAddress"), clock.nowSeconds());
       return c.json(view);
+    } catch (error) {
+      if (error instanceof SeriesNotFoundError) {
+        return c.json({ code: "SERIES_NOT_FOUND", message: error.message }, 404);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #348: per-occurrence preview of "end the series" -- refund or
+   * forfeit for each future occurrence; disputed/released ones are listed
+   * but untouched. */
+  const seriesEndPreviewHandler = async (c: Context<{ Variables: Variables }>) => {
+    const seriesId = c.req.param("id");
+    if (!seriesId) {
+      return c.json({ code: "invalid_request", message: "series id is required." }, 400);
+    }
+    try {
+      const preview = await getSeriesEndPreview(
+        db,
+        seriesId,
+        c.get("walletAddress"),
+        clock.nowSeconds(),
+      );
+      return c.json(preview);
+    } catch (error) {
+      if (error instanceof SeriesNotFoundError) {
+        return c.json({ code: "SERIES_NOT_FOUND", message: error.message }, 404);
+      }
+      throw error;
+    }
+  };
+  app.get("/bookings/series/:id/end/preview", requireAuth, seriesEndPreviewHandler);
+  app.post("/bookings/series/:id/end/preview", requireAuth, seriesEndPreviewHandler);
+
+  /** Issue #348: "end the series" -- applies the normal cancellation rule to
+   * every eligible future occurrence. One fresh passkey assertion authorizes
+   * the bulk call; each locked occurrence still returns its own unsigned
+   * dispute transaction naming exactly one booking. Safe to call again with
+   * only the failed occurrence ids: already-settled or submitted occurrences
+   * are skipped, never repeated. */
+  app.post("/bookings/series/:id/end", requireAuth, requireAssertion, async (c) => {
+    const seriesId = c.req.param("id");
+    if (!seriesId) {
+      return c.json({ code: "invalid_request", message: "series id is required." }, 400);
+    }
+    const body = await c.req.json().catch(() => undefined);
+    const bookingIds = Array.isArray(body?.bookingIds)
+      ? body.bookingIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
+      : undefined;
+    try {
+      const result = await endBookingSeries(db, seriesId, c.get("walletAddress"), {
+        now: clock.nowSeconds(),
+        adapter: escrowAdapter,
+        ...(bookingIds !== undefined ? { bookingIds } : {}),
+      });
+      return c.json(result);
     } catch (error) {
       if (error instanceof SeriesNotFoundError) {
         return c.json({ code: "SERIES_NOT_FOUND", message: error.message }, 404);

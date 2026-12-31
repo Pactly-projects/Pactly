@@ -172,6 +172,16 @@ import { getReviewByBookingId, getReviewsForBookings, toReviewView, type ReviewV
 import { computeDepositAmount, NotAProviderError, ProviderNotFoundError } from "./profile.js";
 import { firmQuoteExpiresAt } from "./depositQuote.js";
 import { computeSuggestedOutcome } from "./disputePolicy.js";
+import {
+  appointmentForBookingPolicy,
+  cancellationDeadlineForPolicy,
+  computeCancellationAmounts,
+  resolveBookingCancellationPolicy,
+  resolveProviderCancellationPolicy,
+  serializeCancellationPolicy,
+  type CancellationAmounts,
+  type CancellationPolicy,
+} from "./cancellationPolicy.js";
 import { readClientUsdcHoldings, requireUsdcTrustline, type ClientUsdcHoldings, type UsdcTrustlineDeps } from "../anchor/trustline.js";
 import { FIAT_AMOUNT_DECIMALS, USDC_AMOUNT_DECIMALS, validatedDecimalAmount } from "../anchor/sep6-deposit.js";
 import {
@@ -431,6 +441,10 @@ export interface HoldSlotResult {
   balance: Money;
   price: Money;
   cancelDeadline: number;
+  /** Issue #349: the tiered policy frozen onto this booking. */
+  cancellationPolicy: CancellationPolicy;
+  /** Issue #349: exact client/provider amounts if cancelled now. */
+  cancellationOutcome: CancellationAmounts;
   /** UTC epoch seconds -- the server clock at response time. The client
    * drives its free-cancellation countdown from this plus
    * `cancelDeadline`, never from the browser clock alone. */
@@ -588,6 +602,7 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
     if (input.clientEmail !== undefined) {
       await updateClientEmail(db, existing.id, input.clientEmail);
     }
+    const existingPolicy = resolveBookingCancellationPolicy(existing, slot.startsAt);
     return {
       bookingId: existing.id,
       holdExpiresAt: existing.holdExpiresAt ?? now,
@@ -595,6 +610,8 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
       balance: { amount: existing.balanceAmount, asset: ASSET },
       price: { amount: (BigInt(existing.depositAmount) + BigInt(existing.balanceAmount)).toString(), asset: ASSET },
       cancelDeadline: existing.cancelDeadline,
+      cancellationPolicy: existingPolicy,
+      cancellationOutcome: computeCancellationAmounts(existingPolicy, slot.startsAt, existing.depositAmount, now),
       serverTime: now,
       provider,
       intakeAnswers: parseIntakeAnswers(existing.intakeAnswers),
@@ -613,6 +630,7 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
       }
     }
     if (expired) {
+      const expiredPolicy = resolveBookingCancellationPolicy(expired, slot.startsAt);
       return {
         bookingId: expired.id,
         holdExpiresAt: expired.holdExpiresAt ?? now,
@@ -620,6 +638,8 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
         balance: { amount: expired.balanceAmount, asset: ASSET },
         price: { amount: (BigInt(expired.depositAmount) + BigInt(expired.balanceAmount)).toString(), asset: ASSET },
         cancelDeadline: expired.cancelDeadline,
+        cancellationPolicy: expiredPolicy,
+        cancellationOutcome: computeCancellationAmounts(expiredPolicy, slot.startsAt, expired.depositAmount, now),
         serverTime: now,
         provider,
         intakeAnswers: parseIntakeAnswers(expired.intakeAnswers),
@@ -658,7 +678,9 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
   const usdc = await resolveUsdc();
   const depositAmount = computeDepositAmount(profile.priceAmount, profile.depositRateBps);
   const balanceAmount = (BigInt(profile.priceAmount) - BigInt(depositAmount)).toString();
-  const cancelDeadline = input.slotStartsAt - profile.cancellationWindowHours * 3600;
+  const cancellationPolicy = resolveProviderCancellationPolicy(profile);
+  const cancelDeadline = cancellationDeadlineForPolicy(cancellationPolicy, input.slotStartsAt);
+  const cancellationOutcome = computeCancellationAmounts(cancellationPolicy, input.slotStartsAt, depositAmount, now);
   const bookingId = generateBookingId();
   const holdExpiresAt = now + HOLD_DURATION_SECONDS;
   const intakeAnswers = snapshotIntakeAnswers(parseIntakeQuestions(profile.intakeQuestions), input.intakeAnswers);
@@ -679,6 +701,7 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
         depositAmount,
         balanceAmount,
         cancelDeadline,
+        cancellationPolicy: serializeCancellationPolicy(cancellationPolicy),
         slotId: candidate.id,
         staffId: candidate.staffId,
         holdExpiresAt,
@@ -721,6 +744,8 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
     balance: { amount: balanceAmount, asset: ASSET },
     price: { amount: profile.priceAmount, asset: ASSET },
     cancelDeadline,
+    cancellationPolicy,
+    cancellationOutcome,
     serverTime: now,
     provider,
     intakeAnswers,
@@ -973,8 +998,10 @@ export async function holdSeries(
     return closedDateCache.get(date)!;
   };
 
-  const cancelDeadlines = occurrenceStarts.map(
-    (startsAt) => startsAt - profile.cancellationWindowHours * 3600,
+  const cancellationPolicy = resolveProviderCancellationPolicy(profile);
+  const serializedPolicy = serializeCancellationPolicy(cancellationPolicy);
+  const cancelDeadlines = occurrenceStarts.map((startsAt) =>
+    cancellationDeadlineForPolicy(cancellationPolicy, startsAt),
   );
   for (let index = 0; index < occurrenceStarts.length; index += 1) {
     const startsAt = occurrenceStarts[index]!;
@@ -1052,6 +1079,7 @@ export async function holdSeries(
     depositAmount,
     balanceAmount,
     cancelDeadline: cancelDeadlines[index]!,
+    cancellationPolicy: serializedPolicy,
     intakeAnswers: serializedIntakeAnswers,
     slotId: slots[index]!.id,
     holdExpiresAt,
@@ -4197,6 +4225,18 @@ export function deriveResumeDescriptor(booking: ResumeDescriptorInput, now: numb
 
 export interface BookingView {
   id: string;
+  /** Issue #348: the booking series this occurrence belongs to, if any. */
+  seriesId?: string | null;
+  /** Issue #348: series link plus previous/next occurrence ids for the
+   * occurrence's booking page. `null` for a single booking. */
+  series?: {
+    id: string;
+    occurrenceCount: number;
+    intervalWeeks: number;
+    position: number;
+    previousBookingId: string | null;
+    nextBookingId: string | null;
+  } | null;
   escrowState: BookingRow["escrowState"];
   /** Issue #269: where this booking's own client resumes signing -- see
    * {@link deriveResumeDescriptor}. Built only inside this view, which
@@ -4250,6 +4290,10 @@ export interface BookingView {
   slotStartsAt: number | null;
   disputeDeadline: number | null;
   cancelDeadline: number;
+  /** Issue #349: the shop's cancellation policy as frozen on this booking. */
+  cancellationPolicy: CancellationPolicy;
+  /** Issue #349: exact client/provider amounts if the client cancels now. */
+  cancellationOutcome: CancellationAmounts;
   /** UTC epoch seconds -- the server clock at response time. Resynced on
    * every refetch so the client's free-cancellation countdown stays
    * aligned with the clock that will actually accept or refuse a cancel. */
@@ -4410,6 +4454,32 @@ export async function getBookingView(
   const slot = booking.slotId ? await getSlotById(db, booking.slotId) : undefined;
   const slotStartsAt = slot?.startsAt ?? null;
 
+  // Issue #348: an occurrence's booking page links to its series and to the
+  // previous and next occurrence (ids only -- dates stay on one screen).
+  let seriesView: {
+    id: string;
+    occurrenceCount: number;
+    intervalWeeks: number;
+    position: number;
+    previousBookingId: string | null;
+    nextBookingId: string | null;
+  } | null = null;
+  if (booking.seriesId) {
+    const seriesRow = await getBookingSeriesById(db, booking.seriesId);
+    const occurrences = await listSeriesOccurrences(db, booking.seriesId);
+    const index = occurrences.findIndex((occurrence) => occurrence.booking.id === booking.id);
+    if (seriesRow) {
+      seriesView = {
+        id: seriesRow.id,
+        occurrenceCount: seriesRow.occurrenceCount,
+        intervalWeeks: seriesRow.intervalWeeks,
+        position: index >= 0 ? index + 1 : 1,
+        previousBookingId: index > 0 ? occurrences[index - 1]!.booking.id : null,
+        nextBookingId: index >= 0 && index < occurrences.length - 1 ? occurrences[index + 1]!.booking.id : null,
+      };
+    }
+  }
+
   // Issue #35 / #152 / #153: check and mark reminder
   let reminderShown = false;
   const isLocked = booking.escrowState === "locked";
@@ -4452,8 +4522,18 @@ export async function getBookingView(
     }
   }
 
+  const cancellationPolicy = resolveBookingCancellationPolicy(booking, slotStartsAt);
+  const cancellationOutcome = computeCancellationAmounts(
+    cancellationPolicy,
+    slotStartsAt ?? appointmentForBookingPolicy(booking),
+    booking.depositAmount,
+    now,
+  );
+
   return {
     id: booking.id,
+    seriesId: booking.seriesId ?? null,
+    series: seriesView,
     escrowState: booking.escrowState,
     resume: deriveResumeDescriptor({ ...booking, lifecycleAction: lifecycle.action }, now),
     lifecycle: { contractId: lifecycle.contractId, action: lifecycle.action, outcome: lifecycle.outcome },
@@ -4478,6 +4558,8 @@ export async function getBookingView(
     slotStartsAt,
     disputeDeadline: getDisputeDeadline(slotStartsAt),
     cancelDeadline: booking.cancelDeadline,
+    cancellationPolicy,
+    cancellationOutcome,
     serverTime: now,
     lastReconciledAt: booking.escrowReconciledAt,
     entryArchived: booking.escrowEntryArchived,
@@ -4801,6 +4883,8 @@ export function expireHolds(
 
 export interface BookingListItemBase {
   id: string;
+  /** Issue #348: the booking series this occurrence belongs to, if any. */
+  seriesId: string | null;
   /** UTC epoch seconds -- `null` only for a pre-3.4 booking with no
    * `slotId`. */
   slotStartsAt: number | null;
@@ -4939,6 +5023,7 @@ function toBookingListItemBase(
 ): BookingListItemBase {
   return {
     id: booking.id,
+    seriesId: booking.seriesId ?? null,
     slotStartsAt,
     disputeDeadline: getDisputeDeadline(slotStartsAt),
     deposit: { amount: booking.depositAmount, asset: ASSET },
